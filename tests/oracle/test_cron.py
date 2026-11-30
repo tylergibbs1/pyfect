@@ -12,7 +12,7 @@ Every title is ported. JavaScript rolls the invalid ``2025-02-29`` over to
 March 1, which is what the leap-year port passes."""
 
 from builtins import next as builtins_next
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -618,6 +618,34 @@ def test_next_skips_the_repeated_interval_when_starting_in_a_three_hour_fold():
     expression = cron.parse_unsafe("* * * * * *", "Antarctica/Casey")
     start = datetime.fromisoformat("2023-03-09T00:00:00+08:00")
     assert next_(expression, start) == datetime.fromisoformat("2023-03-09T03:00:00+08:00")
+
+
+def test_next_and_prev_follow_host_dst_transitions_when_no_time_zone_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """next and prev follow host DST transitions when no time zone is set
+
+    Effect's ``Date`` is an instant without a zone, which here is no ``now``: the
+    current time. ``schedule.cron``'s clock is the other one (``test_schedule.py``)."""
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    # Europe/Berlin falls back from +02:00 to +01:00 on 2026-10-25.
+    expression = cron.parse_unsafe("0 9 10 * *")
+
+    def at(text: str) -> None:
+        class Now(datetime):
+            @classmethod
+            def now(cls, tz: tzinfo | None = None) -> datetime:
+                return datetime.fromisoformat(text).astimezone(tz)
+
+        monkeypatch.setattr("pyfect.cron._search.datetime", Now)
+
+    at("2026-10-20T12:00:00+02:00")
+    assert cron.next(expression) == datetime.fromisoformat("2026-11-10T09:00:00+01:00")
+    at("2026-11-01T12:00:00+01:00")
+    assert cron.prev(expression) == datetime.fromisoformat("2026-10-10T09:00:00+02:00")
+
+    tokyo = datetime(2026, 10, 20, 12, tzinfo=ZoneInfo("Asia/Tokyo"))
+    assert cron.next(expression, tokyo) == datetime.fromisoformat("2026-11-10T09:00:00+09:00")
 
 
 def test_handles_utc_timezone():

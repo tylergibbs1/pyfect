@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from pyfect.cron._model import Cron
 from pyfect.cron._wall import days_in_month, weekday, with_fields
-from pyfect.date_time._zones import make_zoned, zone_of
+from pyfect.date_time._zones import make_zoned, zone_local, zone_of
 
 _SEARCH_BUDGET = 10_000
 
@@ -84,9 +84,9 @@ def sequence(cron: Cron, now: datetime | None = None) -> Iterator[datetime]:
 
 def _start(cron: Cron, now: datetime | None) -> datetime:
     """``now`` in the zone the search runs in: the cron's, else ``now``'s
-    own, else the local offset at the current time."""
+    own, else the system's, whose offset follows its DST changes."""
     if now is None:
-        now = datetime.now(UTC).astimezone()
+        now = datetime.now(UTC).astimezone(zone_local())
     zone_of(now, "now")
     return now if cron.tz is None else now.astimezone(cron.tz)
 

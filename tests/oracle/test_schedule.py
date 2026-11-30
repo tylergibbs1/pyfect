@@ -552,6 +552,16 @@ def test_cron_should_recur_at_time_matching_cron_expression():
 
 
 @testing.effect
+def test_cron_without_a_zone_follows_host_dst_transitions():
+    """Effect #10936, through the schedule's clock: an instant without a zone of its own."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TZ", "Europe/Berlin")
+        # Berlin falls back from +02:00 to +01:00 on 2026-10-25.
+        times = yield from berlin_times(schedule.cron("0 9 10 * *"), "2026-10-20T10:00:00Z")
+    assert times[:2] == ["2026-11-10T08:00:00Z", "2026-12-10T08:00:00Z"]
+
+
+@testing.effect
 def test_cron_does_not_fail_when_the_test_clock_is_adjusted_to_infinity():
     """does not fail when the test clock is adjusted to infinity"""
     latch = yield from fx.Deferred[None].make()

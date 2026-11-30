@@ -12,6 +12,7 @@ from pyfect._core import _Sync
 from pyfect.cause import done
 from pyfect.cron import Cron, CronParseError, DstOverlapPolicy
 from pyfect.date_time._epoch import from_epoch_millis, to_epoch_millis
+from pyfect.date_time._zones import zone_local
 from pyfect.duration import Duration, millis, zero
 from pyfect.effect import from_result
 from pyfect.pull import Pull
@@ -38,8 +39,8 @@ def cron(
     the delay. A string is parsed with ``cron.parse(expression, tz,
     on_dst_overlap=...)`` when the schedule runs, failing it with
     ``CronParseError`` if invalid; a ``Cron`` brings its own zone and DST
-    policy. A cron without a zone runs at the local offset of the current
-    time. A match whose delay rounds to zero is skipped for the next one."""
+    policy. A cron without a zone runs in the system's zone. A match whose
+    delay rounds to zero is skipped for the next one."""
     parsed = (
         Ok(expression)
         if isinstance(expression, Cron)
@@ -53,7 +54,7 @@ def cron(
 
             def decide() -> tuple[Duration, Duration]:
                 # A JavaScript ``Date`` holds whole milliseconds, cut toward zero.
-                start = from_epoch_millis(math.trunc(now)).astimezone()
+                start = from_epoch_millis(math.trunc(now)).astimezone(zone_local())
                 found = cron_module.next(c, start)
                 delay = millis(to_epoch_millis(found) - now)
                 if delay.is_zero():

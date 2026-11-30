@@ -24,12 +24,18 @@ from pyfect import _js_date as js_date
 _READS_ITS_OWN_ISOFORMAT = {"schema/_arbitrary_constraint.py"}
 
 
-def _calls(attr: str) -> Iterator[tuple[str, int]]:
+# Show one instant, or read one wall-clock time, at that time's own offset.
+_LOCAL_AT_ONE_TIME = {"logger/_console.py", "cli/prompt/_date.py", "date_time/_zones.py"}
+
+
+def _calls(attr: str, *, without_arguments: bool = False) -> Iterator[tuple[str, int]]:
     for path in _source.files(SRC):
         if not _source.mentions(path, attr):
             continue
         for node in _source.walk(path):
             if not isinstance(node, ast.Call):
+                continue
+            if without_arguments and (node.args or node.keywords):
                 continue
             func = node.func
             name = (
@@ -50,6 +56,17 @@ def test_no_fromisoformat_outside_its_own_isoformat():
         if path not in _READS_ITS_OWN_ISOFORMAT
     ]
     assert offenders == [], "parse with pyfect._js_date (parse / parse_input)"
+
+
+def test_the_local_zone_is_not_a_fixed_offset():
+    """``astimezone()`` gives the offset at that one time, not a zone, so a time found
+    from it across a DST change is an hour off (Effect #10936)."""
+    offenders = [
+        f"{path}:{line}"
+        for path, line in _calls("astimezone", without_arguments=True)
+        if path not in _LOCAL_AT_ONE_TIME
+    ]
+    assert offenders == [], "use astimezone(zone_local())"
 
 
 @pytest.mark.parametrize("attr", ["parsedate_to_datetime", "parsedate_tz", "parsedate", "strptime"])
