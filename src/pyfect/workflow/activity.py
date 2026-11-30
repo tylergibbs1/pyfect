@@ -36,7 +36,7 @@ from pyfect._effect_base import Step
 from pyfect._fiber import Fiber
 from pyfect.cause import Cause
 from pyfect.context import Context, Reference, TagLike
-from pyfect.effect import die, fail, fail_cause, from_exit, gen, provide_service, suspend
+from pyfect.effect import die, fail, fail_cause, from_exit, gen, provide_service, suspend, sync
 from pyfect.schedule import Metadata as ScheduleMetadata
 from pyfect.schedule import Schedule, exponential, min, spaced
 from pyfect.schema import (
@@ -56,7 +56,7 @@ from pyfect.scope import Scope
 from pyfect.tracer import annotate_current_span
 from pyfect.workflow._activity_hook import ActivityHook, RunningActivity
 from pyfect.workflow._crypto import make_hash_digest
-from pyfect.workflow._result import Suspended
+from pyfect.workflow._result import Result, Suspended
 from pyfect.workflow._services import WorkflowEngine, WorkflowInstance
 from pyfect.workflow._suspension import suspend as suspend_run
 from pyfect.workflow._suspension import wrap_activity_result
@@ -262,12 +262,19 @@ def _make_execute[A, E](activity: Activity[A, E, Any]) -> Effect[A, E, Any]:
         yield from annotate_current_span({"executionId": instance.execution_id})
         hook = yield from ActivityHook()
         run = engine.activity_execute(activity, attempt)
+
+        def record_failed(result: Result[A, E]) -> None:
+            # Before the wait for siblings, which a race can interrupt.
+            if isinstance(result, Suspended) and result.failed:
+                instance.failed = True
+
         result = yield from wrap_activity_result(
-            run if hook is None else hook(activity, run), lambda r: isinstance(r, Suspended)
+            (run if hook is None else hook(activity, run)).tap(
+                lambda result: sync(lambda: record_failed(result))
+            ),
+            lambda r: isinstance(r, Suspended),
         )
         if isinstance(result, Suspended):
-            if result.failed:
-                instance.failed = True
             return (yield from suspend_run(instance))
         return (yield from from_exit(result.exit))
 
