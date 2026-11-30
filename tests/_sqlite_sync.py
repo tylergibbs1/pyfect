@@ -11,6 +11,7 @@ a test runs (pyfect's ``sqlite`` and ``libsql`` drivers both open through it) st
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import sqlite3
 from collections.abc import Callable, Generator
@@ -31,7 +32,11 @@ def _unsynced(connect: Callable[..., sqlite3.Connection]) -> Callable[..., sqlit
         # PEP 249 mode (``autocommit=False``) opens a transaction at once, and SQLite refuses
         # to change the sync inside one.
         if not _keep_sync[0] and not conn.in_transaction:
-            conn.execute("PRAGMA synchronous = OFF")
+            # ``connect`` reads nothing, but this reads the schema. On a file another connection
+            # has locked (or one that is no database) the caller still gets the connection
+            # ``connect`` opened, with the default sync: what it does next waits or fails.
+            with contextlib.suppress(sqlite3.DatabaseError):
+                conn.execute("PRAGMA synchronous = OFF")
         return conn
 
     return connect_unsynced
