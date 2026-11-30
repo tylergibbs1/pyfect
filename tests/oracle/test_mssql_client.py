@@ -15,12 +15,13 @@ is ported as the ``(pyfect)`` "param types".
 
 import threading
 from collections.abc import Callable, Generator
-from typing import Any, TypedDict
+from typing import Any, LiteralString, TypedDict
 
 import pytest
 
 pytest.importorskip("pytds")
 
+from _db_names import fresh_name
 from _timing import wait_until
 
 import pyfect as fx
@@ -32,11 +33,12 @@ from pyfect.sql import SqlClient, mssql
 from pyfect.sql import client as sql_client
 from pyfect.sql import model as sql_model
 from pyfect.sql import statement as st
-from pyfect.sql.error import SqlError
+from pyfect.sql.error import SqlError, UnknownError
 from pyfect.sql.mssql import TYPES, Parameter, ParameterOptions, procedure
+from pyfect.sql.mssql._tds import RequestTimeout
 
 from . import _mssql_fake
-from ._mssql import MssqlServer
+from ._mssql import MssqlServer, query_now
 
 type Body = Callable[[], Generator[Any, Any, Any]]
 
@@ -884,6 +886,111 @@ def test_a_timeout_of_a_zero_duration_reaches_the_driver(monkeypatch: pytest.Mon
     fake = _mssql_fake.install(monkeypatch)
     fx.run_blocking_exit(_build_client(cancel_timeout=timedelta(0)))
     assert fake.options[0].cancel_timeout == fx.duration.zero
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({}, None),
+        ({"request_timeout": None}, None),
+        ({"request_timeout": "30 seconds"}, fx.duration.seconds(30)),
+        ({"request_timeout": 0}, None),
+        ({"request_timeout": "0 seconds"}, None),
+        ({"request_timeout": "Infinity"}, None),
+    ],
+)
+def test_passes_request_timeout_to_the_driver(
+    monkeypatch: pytest.MonkeyPatch, config: dict[str, Any], expected: fx.duration.Duration | None
+):
+    """passes requestTimeout to Tedious (Effect 4.1.7, #10866): without one there is no
+    timeout, where tedious's is 15 seconds"""
+    fake = _mssql_fake.install(monkeypatch)
+    fx.run_blocking_exit(_build_client(**config))
+    assert fake.options[0].request_timeout == expected
+
+
+_HUNG = "WAITFOR DELAY '00:01:00'"
+
+
+def _while_locked(prefix: LiteralString = "") -> Body:
+    """Run ``prefix`` and a read of a row another transaction locks for 2 seconds. The read
+    can return the row only once that transaction commits. The test times the lock itself: on
+    Azure SQL Edge, a 2-second ``WAITFOR DELAY`` can take over 4 seconds on the server's own
+    clock, also with stock pytds."""
+
+    def body():
+        client = yield from mssql.MssqlClient()
+        locked = fx.Deferred[None]()
+        hold = (
+            client("INSERT INTO {} VALUES (1)", client.identifier(table))
+            .and_then(locked.succeed(None))
+            .and_then(fx.sleep("2 seconds"))
+        )
+        yield from client.with_transaction(hold).fork_scoped()
+        yield from locked.wait()
+        rows = yield from client(prefix + " SELECT id FROM {}", client.identifier(table))
+        assert rows == [{"id": 1}]
+
+    table = fresh_name("locked")
+    query_now(f"CREATE TABLE {table} (id INT)")
+    return body
+
+
+@testing.live
+def test_a_request_without_a_response_in_time_fails_and_its_connection_goes_on(
+    mssql_server: MssqlServer,
+):
+    """(pyfect) a request without a response within ``request_timeout`` is cancelled and fails
+    with tedious's message, and its connection runs the next one"""
+
+    def body():
+        client = yield from mssql.MssqlClient()
+        before = yield from client("SELECT @@SPID AS spid")
+        error = yield from client(_HUNG).flip()
+        assert isinstance(error.reason, UnknownError)
+        assert error.reason.operation == "execute"
+        assert isinstance(error.reason.cause, RequestTimeout)
+        assert error.reason.cause.code == "ETIMEOUT"
+        assert str(error.reason.cause) == "Timeout: Request failed to complete in 1000ms"
+        assert (yield from client("SELECT @@SPID AS spid")) == before
+
+    yield from _on_server(mssql_server, body, max_connections=1, request_timeout="1 second")
+
+
+@testing.live
+def test_a_request_timeout_in_a_transaction_rolls_it_back(mssql_server: MssqlServer):
+    """(pyfect) a statement's ``request_timeout`` fails its transaction, which rolls back on
+    the same connection"""
+
+    def body():
+        client = yield from mssql.MssqlClient()
+        insert = client("INSERT INTO {} VALUES (1)", client.identifier(table))
+        error = yield from client.with_transaction(insert.and_then(client(_HUNG))).flip()
+        assert isinstance(error, SqlError)
+        assert isinstance(error.reason.cause, RequestTimeout)
+        assert (yield from client("SELECT id FROM {}", client.identifier(table))) == []
+
+    table = fresh_name("timed")
+    query_now(f"CREATE TABLE {table} (id INT)")
+    yield from _on_server(mssql_server, body, max_connections=1, request_timeout="1 second")
+
+
+@testing.live
+def test_the_first_response_packet_stops_the_request_timeout(mssql_server: MssqlServer):
+    """(pyfect) as in tedious, a request that has started answering may run past
+    ``request_timeout``"""
+
+    body = _while_locked("RAISERROR('started', 0, 1) WITH NOWAIT")
+    yield from _on_server(mssql_server, body, request_timeout="1 second")
+
+
+@testing.live
+@pytest.mark.parametrize("config", [{}, {"request_timeout": 0}], ids=["unset", "zero"])
+def test_a_request_runs_until_it_ends_without_a_request_timeout(
+    mssql_server: MssqlServer, config: dict[str, Any]
+):
+    """(pyfect) without a ``request_timeout`` a request runs until it ends"""
+    yield from _on_server(mssql_server, _while_locked(), **config)
 
 
 def test_interrupting_a_connection_while_it_opens_returns_at_once(
