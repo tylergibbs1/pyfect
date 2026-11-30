@@ -89,6 +89,7 @@ from pyfect.tracer import annotate_current_span, current_span
 from pyfect.workflow._encoded import DeferredState, Encoded, Handler, make_deferred_state
 from pyfect.workflow._encoded import make_unsafe as make_engine_unsafe
 from pyfect.workflow._result import Result, Suspended
+from pyfect.workflow._run_scope import RunScope
 from pyfect.workflow._services import (
     WorkflowEngine,
     WorkflowEngineService,
@@ -208,13 +209,12 @@ class _ActivationState:
     results: dict[str, Exit[Any, Any]]
     # Every run forks its scope from here, so runs that suspended keep their
     # resources and durable finalizers until the execution finishes.
-    scope: CloseableScope
+    scope: RunScope
     # Opens when this activation retires. Paired with ``idle``, so in-flight
     # activities finish before a waiting run hands off to the next owner.
     retired: Latch | None
     idle: Latch = field(default_factory=lambda: Latch(open=True))
     executing: int = 0
-    instances: set[WorkflowInstanceService] = field(default_factory=set[WorkflowInstanceService])
 
     def running[A, E, R](self, effect: Effect[A, E, R]) -> Effect[A, E, R]:
         """``effect`` as an activity body this activation executes, counted
@@ -655,7 +655,7 @@ class ClusterEngine:
             workflow.tag,
             execution_id,
             results,
-            CloseableScope(),
+            RunScope(),
             None if retired is None else retired.value,
         )
         key = id(activation)
@@ -681,10 +681,8 @@ class ClusterEngine:
         def run() -> Effect[None]:
             scope = state.scope
             if abandoned:
-                for instance in state.instances:
-                    instance.abandoned = True
-            state.instances.clear()
-            state.scope = CloseableScope()
+                scope.mark_abandoned()
+            state.scope = RunScope()
             return scope.close(Success(None))
 
         return suspend(run)
@@ -996,12 +994,15 @@ class _Handlers:
         workflow = self.workflow
         execution_id = self.execution_id
         pending = self.pending
+        if self.current_run is not None:
+            # A superseded instance a finalizer retains no longer needs its waits.
+            self.current_run.instance.awaited_deferreds.clear()
+            self.current_run.instance.completed_deferreds.clear()
         # Each run gets a fresh scope under the activation's parent, so
         # replays rebuild compensations while suspended runs keep theirs.
         instance = WorkflowInstanceService.initial(
             workflow, execution_id, scope=pending.scope.fork_unsafe()
         )
-        pending.instances.add(instance)
         self.current_run = _CurrentRun(request, instance, {})
         parent = request.payload.parent
         suspend_on_failure = workflow.annotations.get_unsafe(SuspendOnFailure)

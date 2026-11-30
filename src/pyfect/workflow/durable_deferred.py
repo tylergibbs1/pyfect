@@ -289,9 +289,10 @@ def _register_await(instance: WorkflowInstanceService, name: str) -> None:
 
 def _release_awaits(instance: WorkflowInstanceService, names: list[str]) -> None:
     for name in names:
-        count = instance.awaited_deferreds[name] - 1
-        if count == 0:
-            del instance.awaited_deferreds[name]
+        # A later run of the execution clears the counts of this one.
+        count = instance.awaited_deferreds.get(name, 0) - 1
+        if count <= 0:
+            instance.awaited_deferreds.pop(name, None)
         else:
             instance.awaited_deferreds[name] = count
 

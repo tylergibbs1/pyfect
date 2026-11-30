@@ -60,6 +60,7 @@ from pyfect.scope import CloseableScope, Scope, scoped
 from pyfect.tracer import annotate_current_span
 from pyfect.workflow._crypto import make_hash_digest
 from pyfect.workflow._result import Complete, Result, Suspended, is_result
+from pyfect.workflow._run_scope import is_run_abandoned
 from pyfect.workflow._services import WorkflowEngine, WorkflowInstance, WorkflowInstanceService
 from pyfect.workflow._suspension import suspend as suspend_run
 from pyfect.workflow._suspension import with_pending_activity, wrap_activity_result
@@ -514,7 +515,7 @@ def add_finalizer[R = Never](
         services = yield from context()
 
         def finalizer(ex: Exit[Any, Any]) -> Effect[object, Never, Any]:
-            if instance.abandoned:
+            if instance.abandoned or is_run_abandoned(instance.scope):
                 return succeed(None)
             return f(ex).pipe(provide_context(services))
 
