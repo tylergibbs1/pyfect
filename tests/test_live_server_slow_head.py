@@ -41,10 +41,10 @@ def _inbound(data: bytes) -> Inbound:
 class _Searched(bytearray):
     """Pending bytes that count how many of them ``find`` was asked to search."""
 
-    count = 0
+    searched = 0
 
     def find(self, sub: Any, start: Any = 0, end: Any = None, /) -> int:
-        self.count += (len(self) if end is None else end) - start
+        self.searched += (len(self) if end is None else end) - start
         return super().find(sub, start, end)
 
 
@@ -53,10 +53,10 @@ class _CountedPattern:
 
     def __init__(self, pattern: re.Pattern[bytes]) -> None:
         self.pattern = pattern
-        self.count = 0
+        self.searched = 0
 
     def search(self, data: bytearray, start: int, end: int) -> re.Match[bytes] | None:
-        self.count += end - start
+        self.searched += end - start
         return self.pattern.search(data, start, end)
 
 
@@ -71,10 +71,10 @@ def test_a_dripped_head_is_searched_once(monkeypatch: pytest.MonkeyPatch):
     pending = _Searched()
     inbound._pending = pending  # pyright: ignore[reportPrivateUsage]
     assert fx.run_sync(inbound.read_head(10**7).or_die()) == head
-    assert bare.count >= len(head)
+    assert bare.searched >= len(head)
     # Each byte once, and the three before it that may begin the blank line.
-    assert len(head) <= pending.count <= 4 * (len(head) + 4)
-    assert bare.count <= 2 * (len(head) + 4)
+    assert len(head) <= pending.searched <= 4 * (len(head) + 4)
+    assert bare.searched <= 2 * (len(head) + 4)
 
 
 def test_dripped_heads_and_lines_parse_as_whole_ones():
