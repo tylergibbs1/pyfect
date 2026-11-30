@@ -8,7 +8,7 @@ mapping has no prototype to inherit keys from).
 """
 
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, assert_type
 
 import pyfect as fx
 from pyfect import case, testing
@@ -194,7 +194,10 @@ class _Connection:
 
 
 def _make_client(
-    observe: fx.Effect[None], borrow: bool = False, acquire: fx.Effect[None] | None = None
+    observe: fx.Effect[None],
+    borrow: bool = False,
+    acquire: fx.Effect[None] | None = None,
+    span_attributes: st.SpanAttributes = (),
 ) -> fx.Effect[sql_client.SqlClientService, Any, Any]:
     before = observe if acquire is None else acquire
     connection = _Connection(observe.as_([]))
@@ -207,7 +210,7 @@ def _make_client(
         acquirer=before.as_(connection),
         borrower=borrower if borrow else None,
         compiler=st.make_compiler_sqlite(),
-        span_attributes=[],
+        span_attributes=span_attributes,
     )
 
 
@@ -335,3 +338,98 @@ def test_passes_the_client_that_built_a_statement_to_the_current_transformer():
         sql("select 1"), sql.unsafe("select 1"), copy("select 1"), copy.unsafe("select 1")
     ).pipe(fx.provide_service(st.CurrentTransformer, transformer))
     assert clients == ["sql", "sql", "copy", "copy"]
+
+
+@testing.effect
+def test_overrides_statement_span_names_with_span_name_generator_while_keeping_attributes():
+    """overrides statement span names with SpanNameGenerator while keeping attributes
+    (Effect 4.1.7, #10961)"""
+    tracer, spans = _recording_tracer()
+    attributes = (("db.namespace", "app_staging"), ("server.address", "db.internal"))
+    sql = yield from _make_client(fx.void, span_attributes=attributes).pipe(
+        fx.provide(reactivity_layer)
+    )
+    query = sql("select 1")
+    run_statements = fx.all(query, query.raw, query.stream.run_drain())
+
+    yield from run_statements.with_tracer(tracer)
+
+    received: list[st.SpanAttributes] = []
+
+    def generate(span_attributes: st.SpanAttributes) -> str:
+        received.append(span_attributes)
+        return "sql.execute"
+
+    yield from (
+        run_statements.and_then(sql.with_transaction(fx.void))
+        .pipe(fx.provide_service(st.SpanNameGenerator, generate))
+        .with_tracer(tracer)
+    )
+
+    assert [span.name for span in spans] == [
+        "app_staging",
+        "app_staging",
+        "app_staging",
+        "sql.execute",
+        "sql.execute",
+        "sql.execute",
+        "sql.transaction",
+        "BEGIN app_staging",
+        "COMMIT app_staging",
+    ]
+    for span in spans:
+        assert span.attributes.get("db.namespace") == "app_staging"
+        assert span.attributes.get("server.address") == "db.internal"
+    assert received == [attributes, attributes, attributes]
+
+
+@testing.effect
+def test_every_way_to_run_a_statement_reads_the_span_name_generator_when_it_runs():
+    """(pyfect) every way to run a statement reads SpanNameGenerator when it runs, also for an
+    effect made before it was provided, and a raise in it is a defect"""
+    tracer, spans = _recording_tracer()
+    sql = yield from _make_client(fx.void).pipe(fx.provide(reactivity_layer))
+    query = sql("select 1")
+    runs: list[fx.Effect[Any, SqlError]] = [
+        query,
+        query.without_transform,
+        query.raw,
+        query.values,
+        query.values_unprepared,
+        query.unprepared,
+        query.stream.run_drain(),
+    ]
+
+    def generate(_attributes: st.SpanAttributes) -> str:
+        return "custom"
+
+    def broken(_attributes: st.SpanAttributes) -> str:
+        raise ValueError("no name")
+
+    for run in runs:
+        yield from run.with_tracer(tracer)
+        yield from run.pipe(fx.provide_service(st.SpanNameGenerator, generate)).with_tracer(tracer)
+        ex = yield from run.pipe(fx.provide_service(st.SpanNameGenerator, broken)).exit()
+        assert isinstance(ex, fx.Failure)
+        assert isinstance(ex.cause.squash(), ValueError)
+    assert [span.name for span in spans] == ["sql.execute", "custom"] * len(runs)
+
+
+def test_span_name_generator_types() -> None:
+    """(pyfect) ``SpanNameGenerator`` is a reference, so reading or providing it needs nothing"""
+
+    def generate(_attributes: st.SpanAttributes) -> str:
+        return "custom"
+
+    def wrong(_attributes: st.SpanAttributes) -> int:
+        return 1
+
+    assert_type(
+        st.SpanNameGenerator().map(lambda name: name([])),
+        fx.Effect[str],
+    )
+    assert_type(
+        fx.succeed(1).pipe(fx.provide_service(st.SpanNameGenerator, generate)),
+        fx.Effect[int],
+    )
+    fx.provide_service(st.SpanNameGenerator, wrong)  # pyright: ignore[reportArgumentType]

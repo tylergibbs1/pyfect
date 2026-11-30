@@ -285,20 +285,21 @@ def test_should_defect_on_transactions():
     yield from _on_fake(body)
 
 
+def _empty_results(request: HttpClientRequest) -> fx.Effect[Any]:
+    body = request.body
+    assert isinstance(body, http_body.Bytes)
+    sent: dict[str, Any] = json.loads(body.body)
+    entries: list[object] = [
+        {"results": [], "success": True, "meta": {}} for _ in sent.get("batch", [sent])
+    ]
+    answer = json.dumps({"result": entries, "success": True, "errors": []})
+    return fx.succeed(http_response.make(request, answer))
+
+
 @testing.effect
 def test_names_batches_with_the_configured_target():
-    """names batches with the configured target"""
-
-    def empty(request: HttpClientRequest) -> fx.Effect[Any]:
-        body = request.body
-        assert isinstance(body, http_body.Bytes)
-        sent: dict[str, list[object]] = json.loads(body.body)
-        entries: list[object] = [
-            {"results": [], "success": True, "meta": {}} for _ in sent["batch"]
-        ]
-        answer = json.dumps({"result": entries, "success": True, "errors": []})
-        return fx.succeed(http_response.make(request, answer))
-
+    """names batches with the configured target (Effect 4.1.5's title);
+    names batches with the configured target and SpanNameGenerator (4.1.7's, #10961)"""
     spans: list[NativeSpan] = []
 
     def make_span(request: SpanRequest) -> NativeSpan:
@@ -306,13 +307,27 @@ def test_names_batches_with_the_configured_target():
         spans.append(span)
         return span
 
+    def generate(_attributes: st.SpanAttributes) -> str:
+        return "sql.execute"
+
+    tracer = Tracer(make_span)
     sql = (
         yield from d1.make(FakeD1().config(span_attributes={"db.namespace": "app"}))
         .pipe(fx.provide(reactivity.layer))
-        .pipe(fx.provide(http_client.layer_test(empty)))
+        .pipe(fx.provide(http_client.layer_test(_empty_results)))
     )
-    yield from sql.batch((sql("SELECT 1"), sql("SELECT 2"))).with_tracer(Tracer(make_span))
-    assert [span.name for span in spans] == ["BATCH app"]
+    batch = sql.batch((sql("SELECT 1"), sql("SELECT 2")))
+    single = sql.batch((sql("SELECT 1"),))
+    yield from batch.with_tracer(tracer)
+    yield from single.with_tracer(tracer)
+    yield from single.pipe(fx.provide_service(st.SpanNameGenerator, generate)).with_tracer(tracer)
+    yield from batch.pipe(fx.provide_service(st.SpanNameGenerator, generate)).with_tracer(tracer)
+    assert [(span.name, span.attributes.get("db.namespace")) for span in spans] == [
+        ("BATCH app", "app"),
+        ("app", "app"),
+        ("sql.execute", "app"),
+        ("BATCH app", "app"),
+    ]
     assert spans[0].attributes.get("db.operation.name") == "BATCH"
     assert spans[0].attributes.get("db.operation.batch.size") == 2
     assert spans[0].attributes.get("db.query.text") == "SELECT 1; SELECT 2"

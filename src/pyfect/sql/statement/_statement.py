@@ -3,9 +3,9 @@
 
 A ``Statement`` is a fragment that runs: yielding it executes it on a
 connection from the client's acquirer (or borrower) inside a client span
-named after the database (``db.namespace``, ``server.address[:port]``,
-``db.system.name``, else ``sql.execute``) with the client's span
-attributes, ``effect.sql.method`` and ``db.query.text``.
+named by ``SpanNameGenerator`` (by default after the database:
+``db.namespace``, ``server.address[:port]``, ``db.system.name``, else
+``sql.execute``) with the client's span attributes, ``effect.sql.method`` and ``db.query.text``.
 """
 # pyright: reportPrivateUsage=false
 
@@ -117,6 +117,29 @@ def span_name(attributes: SpanAttributes) -> str:
     if target is not None:
         return target
     return _non_empty_string(_span_attribute(attributes, "db.system.name")) or "sql.execute"
+
+
+type SpanNames = Callable[[SpanAttributes], str]
+"""Names a statement's span, given the span attributes of its client."""
+
+
+class SpanNameGenerator(Reference[SpanNames], key="effect/sql/Statement/SpanNameGenerator"):
+    """Names each statement's span when the statement runs (``span_name`` by
+    default); the span's attributes stay the same::
+
+        eff.pipe(fx.provide_service(SpanNameGenerator, lambda _: "sql.execute"))
+    """
+
+    @classmethod
+    def default(cls) -> SpanNames:
+        return span_name
+
+
+def with_span_name[A, E, R](
+    attributes: SpanAttributes, f: Callable[[str], Effect[A, E, R]]
+) -> Effect[A, E, R]:
+    """``f`` of the name the running fiber's ``SpanNameGenerator`` gives."""
+    return _WithFiber(lambda fiber: f(fiber.get_ref(SpanNameGenerator)(attributes)))
 
 
 def _wait_clock(fiber: Fiber[Any, Any]) -> ClockService | None:
@@ -273,7 +296,9 @@ class Statement[A = Row](Fragment, Effect[list[A], SqlError, Never]):
 
             return cast("Effect[Stream[A, SqlError]]", _with_statement(self, span, body))
 
-        span = make_span_scoped(span_name(self.span_attributes), kind="client")
+        span = with_span_name(
+            self.span_attributes, lambda name: make_span_scoped(name, kind="client")
+        )
         return stream.unwrap(span.flat_map(with_span))
 
     # --- running on a connection ---------------------------------------------------
@@ -287,10 +312,13 @@ class Statement[A = Row](Fragment, Effect[list[A], SqlError, Never]):
     def _with_connection[X](
         self, operation: str, f: _Run[X], without_transform: bool
     ) -> Effect[X, SqlError]:
-        return use_span(
-            span_name(self.span_attributes),
-            lambda span: self._with_connection_span(operation, f, without_transform, span),
-            kind="client",
+        return with_span_name(
+            self.span_attributes,
+            lambda name: use_span(
+                name,
+                lambda span: self._with_connection_span(operation, f, without_transform, span),
+                kind="client",
+            ),
         )
 
     def _with_connection_span[X](
@@ -528,10 +556,13 @@ __all__ = [
     "Constructor",
     "CurrentTransformer",
     "SpanAttributes",
+    "SpanNameGenerator",
+    "SpanNames",
     "SpanPropagationEnabled",
     "Statement",
     "Transformer",
     "make",
     "span_name",
     "span_target",
+    "with_span_name",
 ]

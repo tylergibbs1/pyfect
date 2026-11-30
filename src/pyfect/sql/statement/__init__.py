@@ -21,8 +21,8 @@ helpers placed as they are). The text must be a string literal: its type is
   ``default_escape``: rendering fragments for a dialect
 - ``default_transforms``: renaming result columns (``fx.case`` has the
   usual renamings)
-- ``CurrentTransformer``, ``SpanPropagationEnabled``: references that steer
-  how statements run
+- ``CurrentTransformer``, ``SpanPropagationEnabled``, ``SpanNameGenerator``:
+  references that steer how statements run and how their spans are named
 """
 
 from pyfect.sql.statement._compiler import (
@@ -73,6 +73,8 @@ from pyfect.sql.statement._statement import (
     Constructor,
     CurrentTransformer,
     SpanAttributes,
+    SpanNameGenerator,
+    SpanNames,
     SpanPropagationEnabled,
     Statement,
     Transformer,
@@ -109,6 +111,8 @@ __all__ = [
     "RowTransforms",
     "Segment",
     "SpanAttributes",
+    "SpanNameGenerator",
+    "SpanNames",
     "SpanPropagationEnabled",
     "SqlText",
     "Statement",
