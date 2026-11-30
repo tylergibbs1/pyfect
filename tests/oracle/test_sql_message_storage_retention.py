@@ -210,10 +210,13 @@ def test_delete_processed_forgets_request_families_completed_before_the_cutoff(
 
 
 @testing.live
-def test_does_not_store_an_ack_chunk_or_interrupt_for_a_request_delete_processed_removed(
+def test_does_not_store_late_envelopes_or_replies_for_a_request_delete_processed_removed(
     backend: Backend,
 ):
-    """does not store an AckChunk or Interrupt for a request deleteProcessed removed"""
+    """does not store late envelopes or replies for a request deleteProcessed removed
+
+    Effect #10985's title. Before it, Effect's was:
+    does not store an AckChunk or Interrupt for a request deleteProcessed removed"""
 
     def body(env: Env) -> Body:
         storage = env.storage
@@ -224,11 +227,14 @@ def test_does_not_store_an_ack_chunk_or_interrupt_for_a_request_delete_processed
         yield from storage.save_reply((yield from make_reply(request, CUTOFF - 1)))
         assert (yield from _delete(env, CUTOFF)) == 1
 
-        # a late acknowledgement and cancellation, such as ones that waited behind the delete
+        # late writes, such as ones that waited behind the delete
         yield from storage.save_envelope((yield from make_ack_chunk(request, chunk)))
         yield from storage.save_envelope((yield from _interrupt(request)))
+        yield from storage.save_reply((yield from make_chunk_reply(request)))
+        yield from storage.save_reply((yield from make_reply(request)))
         shards = [request.envelope.address.shard_id]
         assert (yield from storage.unprocessed_messages(shards)) == []
+        assert list((yield from _ids(env, "replies", request))) == []
         assert list((yield from _ids(env, "messages", request))) == []
 
     yield from run(backend, body)
@@ -616,19 +622,17 @@ def test_rejects_duplicate_exit_replies_when_another_table_has_the_same_index_na
         yield from sql(
             "CREATE INDEX {} ON {} (id)", sql.identifier(f"{prefix}_replies_one_exit"), other
         )
-        storage = yield from SqlMessageStorage.make_encoded_storage(prefix=prefix).pipe(
+        encoded = yield from SqlMessageStorage.make_encoded_storage(prefix=prefix).pipe(
             fx.provide_service(SqlClient, sql)
         )
         yield from SqlMessageStorage.run_migrations(prefix=prefix).pipe(
             fx.provide_service(SqlClient, sql)
         )
-        exit: Any = {"_tag": "Success", "value": None}
-        yield from storage.save_reply(
-            {"_tag": "WithExit", "id": "1", "requestId": "1", "exit": exit}
-        )
-        error = yield from storage.save_reply(
-            {"_tag": "WithExit", "id": "2", "requestId": "1", "exit": exit}
-        ).flip()
+        storage = yield from make_encoded(encoded)
+        request = yield from make_request()
+        yield from storage.save_request(request)
+        yield from storage.save_reply((yield from make_reply(request)))
+        error = yield from storage.save_reply((yield from make_reply(request))).flip()
         assert isinstance(error, PersistenceError)
 
     yield from run(backend, body)
