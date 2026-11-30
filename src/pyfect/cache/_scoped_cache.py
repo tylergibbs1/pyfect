@@ -356,13 +356,13 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
             entries = self._entries
             if entries is None:
                 return interrupt()
-            found = entries.get(key)
+            # Out first: whichever entry goes back in is the most recently used.
+            found = entries.pop(key, None)
             if found is not None and not is_expired(found.expires_at, _now(fiber)):
-                del entries[key]
-                entries[key] = hit = found  # the most recently used now
+                entries[key] = hit = found
                 hit.awaiters += 1
             else:
-                entries[key] = entry  # an expired entry is replaced in place
+                entries[key] = entry
                 entry.awaiters = 1
                 evicted = self._overflow(entries)
         if hit is not None:

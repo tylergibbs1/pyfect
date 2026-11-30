@@ -1356,6 +1356,21 @@ def test_lru_access_order_determines_eviction():
 
 
 @testing.effect
+def test_lru_reloading_an_expired_entry_makes_it_most_recently_used():
+    """reloading an expired entry makes it most recently used"""
+    tracker = _Tracker()
+    cache = yield from fx.ScopedCache.make(tracker.lookup, capacity=2, time_to_live="1 second")
+    yield from cache.get("a")
+    yield from testing.adjust("500 millis")
+    yield from cache.get("b")
+    yield from testing.adjust("600 millis")
+    yield from cache.get("a")
+    yield from cache.get("c")
+    assert (yield from cache.keys()) == ["a", "c"]
+    assert tracker.cleaned_up == ["a", "b"]
+
+
+@testing.effect
 def test_lru_capacity_of_1():
     """capacity of 1"""
     cache = yield from _length_cache(1)
