@@ -20,7 +20,7 @@ from pyfect._fiber import Fiber
 from pyfect._json_text import stringify
 from pyfect.cause import Cause, Interrupt
 from pyfect.cluster import _cluster_abandon as cluster_abandon
-from pyfect.cluster._entity_activation import CurrentActivationScope
+from pyfect.cluster._entity_activation import CurrentActivationScope, CurrentRetirementLatch
 from pyfect.cluster.cluster_error import EntityNotAssignedToRunner, PersistenceError
 from pyfect.cluster.cluster_schema import Dynamic, ShardGroup, WithTransaction
 from pyfect.cluster.cluster_workflow_engine._entities import (
@@ -74,6 +74,7 @@ from pyfect.effect import (
     void,
 )
 from pyfect.exit import Exit, Failure, Success
+from pyfect.latch import Latch
 from pyfect.logger import log_warning
 from pyfect.rc_map import RcMap
 from pyfect.rpc import wrap as rpc_wrap
@@ -208,7 +209,32 @@ class _ActivationState:
     # Every run forks its scope from here, so runs that suspended keep their
     # resources and durable finalizers until the execution finishes.
     scope: CloseableScope
+    # Opens when this activation retires. Paired with ``idle``, so in-flight
+    # activities finish before a waiting run hands off to the next owner.
+    retired: Latch | None
+    idle: Latch = field(default_factory=lambda: Latch(open=True))
+    executing: int = 0
     instances: set[WorkflowInstanceService] = field(default_factory=set[WorkflowInstanceService])
+
+    def running[A, E, R](self, effect: Effect[A, E, R]) -> Effect[A, E, R]:
+        """``effect`` as an activity body this activation executes, counted
+        from this call: a retirement before its fiber starts must not find
+        the activation idle. Run the result uninterruptibly, exactly once."""
+        self.executing += 1
+        self.idle.close_unsafe()
+
+        def end() -> None:
+            self.executing -= 1
+            if self.executing == 0:
+                self.idle.open_unsafe()
+
+        return effect.ensuring(sync(end))
+
+    def handed_off(self) -> Effect[None]:
+        """Waits until this activation has retired and runs no activity."""
+        if self.retired is None:
+            return never
+        return self.retired.wait().and_then(self.idle.wait())
 
 
 @dataclass(slots=True, eq=False)
@@ -624,7 +650,14 @@ class ClusterEngine:
         ).or_die()
         if interrupt is not None:
             results[INTERRUPT_SIGNAL.name] = _deferred_exit(interrupt)
-        pending = _ActivationState(workflow.tag, execution_id, results, CloseableScope())
+        retired = yield from service_option(CurrentRetirementLatch)
+        pending = _ActivationState(
+            workflow.tag,
+            execution_id,
+            results,
+            CloseableScope(),
+            None if retired is None else retired.value,
+        )
         key = id(activation)
 
         def forget() -> None:
@@ -758,15 +791,28 @@ class ClusterEngine:
                 return sync(run)
 
             entry = yield from acquire_release(sync(register), release)
+            state = yield from self.current_state()
+            handoff: Effect[None] = (
+                state.handed_off()
+                if state is not None
+                and state.workflow_name == instance.workflow.tag
+                and state.execution_id == instance.execution_id
+                else never
+            )
             while True:
                 payload = ActivityPayload(
                     name=activity.name,
                     attempt=attempt,
                     withTransaction=activity.annotations.get(WithTransaction),
                 )
-                result: Result[Any, Any] = yield from _retry_persistence(
+                result: Result[Any, Any] | None = yield from _retry_persistence(
                     partial(client.activity, payload)
-                )
+                ).race_first(handoff)
+                # The retired entity will not run this activity. Leave the run
+                # for the next owner, which replays it and reads the saved
+                # results.
+                if result is None:
+                    return (yield from cluster_abandon.interrupt)
                 # If the activity has suspended and did not execute, resume it
                 # by resetting the attempt and executing it again.
                 if (
@@ -1073,7 +1119,7 @@ class _Handlers:
             .pipe(provide_service(WorkflowInstance, instance))
             .pipe(provide_service(CurrentAttempt, payload.attempt))
         )
-        return rpc_wrap(fork=True, uninterruptible=True)(effect)
+        return rpc_wrap(fork=True, uninterruptible=True)(self.pending.running(effect))
 
     def deferred(self, request: Request[DeferredPayload]) -> Effect[Any, Any, Any]:
         payload = request.payload

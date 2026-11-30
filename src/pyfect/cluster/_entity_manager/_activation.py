@@ -13,7 +13,7 @@ from pyfect import exit as Exit
 from pyfect._concurrency import for_each
 from pyfect._core import Effect, _Locally
 from pyfect.cluster import _cluster_abandon, cluster_metrics
-from pyfect.cluster._entity_activation import CurrentActivationScope
+from pyfect.cluster._entity_activation import CurrentActivationScope, CurrentRetirementLatch
 from pyfect.cluster._interruptors import acquire_entity, release_entity
 from pyfect.cluster._resource_ref import ResourceRef
 from pyfect.cluster.cluster_error import (
@@ -203,6 +203,7 @@ class _Activation:
                 .add(CurrentRunnerAddress, options.runner_address)
                 .add(KeepAliveLatch, activation.keep_alive_latch)
                 .add(CurrentActivationScope, activation.scope)
+                .add(CurrentRetirementLatch, activation.retired)
                 .add(Scope, handler_scope)
                 .add(CurrentLogAnnotations, {})
             )
@@ -403,9 +404,10 @@ class _Activation:
 
         def body() -> Effect[None]:
             core.active_servers.pop(address.entity_id, None)
-            activation.retired.open_unsafe()
             activation.close_latches.closing = True
             acquire_entity(address)
+            # Resumes its waiters at once, so the closing state is set first.
+            activation.retired.open_unsafe()
             core.draining_servers[address.entity_id] = state
 
             @gen
