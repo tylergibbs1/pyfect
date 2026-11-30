@@ -6,13 +6,16 @@ CPU, and a few such connections could stall every other request. llhttp parses
 incrementally; each byte is now searched once.
 """
 
+import re
 from collections.abc import Callable
+from typing import Any
 
-from _growth import assert_near_linear
+import pytest
 from _guards import guards
 
 import pyfect as fx
 from pyfect.effect import Effect, succeed
+from pyfect.http.live_server import _inbound as _inbound_module
 from pyfect.http.live_server._inbound import BareLineFeed, Inbound
 
 
@@ -35,22 +38,43 @@ def _inbound(data: bytes) -> Inbound:
     return Inbound(_Drip(data))  # pyright: ignore[reportArgumentType]
 
 
-def _head(size: int) -> bytes:
-    return b"GET / HTTP/1.1\r\nhost: a\r\nx: " + b"a" * size
+class _Searched(bytearray):
+    """Pending bytes that count how many of them ``find`` was asked to search."""
+
+    count = 0
+
+    def find(self, sub: Any, start: Any = 0, end: Any = None, /) -> int:
+        self.count += (len(self) if end is None else end) - start
+        return super().find(sub, start, end)
 
 
-def _read(size: int) -> Callable[[], None]:
-    def work() -> None:
-        inbound = _inbound(_head(size) + b"\r\n\r\n")
-        assert fx.run_sync(inbound.read_head(10**7).or_die()) == _head(size)
+class _CountedPattern:
+    """``_BARE_LF``, counting the bytes it was asked to search."""
 
-    return work
+    def __init__(self, pattern: re.Pattern[bytes]) -> None:
+        self.pattern = pattern
+        self.count = 0
+
+    def search(self, data: bytearray, start: int, end: int) -> re.Match[bytes] | None:
+        self.count += end - start
+        return self.pattern.search(data, start, end)
 
 
 @guards("5c8d2280", "live-server-head-rescanned")
-def test_a_dripped_head_costs_linear_time():
-    # Four times the bytes: about four times the work when linear, sixteen when quadratic.
-    assert_near_linear(_read, 8 * 1024, 32 * 1024, factor=4, bound=8)
+def test_a_dripped_head_is_searched_once(monkeypatch: pytest.MonkeyPatch):
+    # Counted, not timed: against the bug a timed run took the hang alarm's whole minute and
+    # passed when it ended just before it.
+    bare = _CountedPattern(_inbound_module._BARE_LF)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(_inbound_module, "_BARE_LF", bare)
+    head = b"GET / HTTP/1.1\r\nhost: a\r\nx: " + b"a" * 2048
+    inbound = _inbound(head + b"\r\n\r\n")
+    pending = _Searched()
+    inbound._pending = pending  # pyright: ignore[reportPrivateUsage]
+    assert fx.run_sync(inbound.read_head(10**7).or_die()) == head
+    assert bare.count >= len(head)
+    # Each byte once, and the three before it that may begin the blank line.
+    assert len(head) <= pending.count <= 4 * (len(head) + 4)
+    assert bare.count <= 2 * (len(head) + 4)
 
 
 def test_dripped_heads_and_lines_parse_as_whole_ones():
