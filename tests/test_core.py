@@ -229,3 +229,10 @@ def test_dataclass_tagged_errors_survive_copy_and_pickle(error: fx.TaggedError):
         assert type(clone) is type(error)
         assert clone == error
         assert str(clone) == str(error)
+
+
+def test_an_effects_repr_says_how_to_run_it():
+    assert repr(fx.succeed(1)) == (
+        "<Effect, not run: run it with fx.run_blocking(effect), "
+        "or with `yield from effect` inside an effect generator>"
+    )

@@ -9,7 +9,9 @@ from _timing import wait_until
 
 import pyfect as fx
 from pyfect import testing
+from pyfect._wake_tracking import WakeTracker
 from pyfect.cause import Interrupt
+from pyfect.duration import millis
 from pyfect.testing import run_test as run
 
 
@@ -323,3 +325,33 @@ def test_a_join_from_another_thread_sees_an_exit_landing_as_it_registers():
     ex = fx.run_blocking_exit(fiber.await_exit().timeout("2 seconds"))
     thread.join(5)
     assert ex == fx.Success(fx.Success(7))
+
+
+def test_a_fibers_dispatcher_runs_delayed_tasks_unless_cancelled():
+    ran: list[str] = []
+
+    @fx.fn
+    def program():
+        dispatcher = yield from fx.with_fiber_succeed(lambda fiber: fiber.dispatcher())
+        cancel = dispatcher.call_later(millis(1), lambda: ran.append("cancelled"), daemon=True)
+        dispatcher.call_later(millis(1), lambda: ran.append("ran"))
+        cancel()
+        yield from fx.sleep("20 millis")
+
+    fx.run_blocking(program())
+    assert ran == ["ran"]
+
+
+def test_a_fibers_dispatcher_tracks_the_tasks_it_schedules():
+    tracker = WakeTracker()
+    ran: list[str] = []
+
+    @fx.fn
+    def program():
+        dispatcher = yield from fx.with_fiber_succeed(lambda fiber: fiber.dispatcher())
+        dispatcher.track(tracker, lambda: dispatcher.schedule(lambda: ran.append("task")))
+        assert (tracker.pending, ran) == (1, [])
+        yield from fx.sleep("1 millis")
+
+    fx.run_blocking(program())
+    assert (tracker.pending, ran) == (0, ["task"])

@@ -60,6 +60,9 @@ class Group:
 _RUNTIME_TESTS = (
     "test_fibers.py",
     "test_core.py",
+    "test_blocking_watchdog.py",
+    "cross_run/test_forced_races.py",
+    "cross_run/test_run_ownership.py",
     "test_primitives.py",
     "test_decided_results.py",
     "test_interrupt_delivery.py",
@@ -128,15 +131,18 @@ _SCHEMA_DESELECT = tuple(
     )
 )
 
+_RUNTIME_DESELECT = (
+    "interleave/test_harness.py::test_a_simulated_thread_resumes_through_the_scheduler",
+    # Reads a process-wide metric, which mutmut's second in-process run finds updated.
+    "oracle/test_effect_section4.py::test_frequency_state_is_the_live_map",
+)
+
 GROUPS: dict[str, Group] = {
+    "fiber": Group(sources=("_fiber.py",), tests=_RUNTIME_TESTS, deselect=_RUNTIME_DESELECT),
     "runtime": Group(
-        sources=("_fiber.py", "_core.py", "_primitives.py", "_waiters.py", "_for_each.py"),
+        sources=("_core.py", "_primitives.py", "_waiters.py", "_for_each.py"),
         tests=_RUNTIME_TESTS,
-        deselect=(
-            "interleave/test_harness.py::test_a_simulated_thread_resumes_through_the_scheduler",
-            # Reads a process-wide metric, which mutmut's second in-process run finds updated.
-            "oracle/test_effect_section4.py::test_frequency_state_is_the_live_map",
-        ),
+        deselect=_RUNTIME_DESELECT,
     ),
     "cause": Group(
         sources=("_cause_election.py", "cause.py", "exit.py"),
