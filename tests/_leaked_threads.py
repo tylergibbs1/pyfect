@@ -31,7 +31,7 @@ import pytest
 from _threads import PROCESS_WIDE, live_threads
 
 import pyfect
-from pyfect._frames import current_frames
+from pyfect._frames import current_frames, free_threaded
 
 _BEFORE = pytest.StashKey[frozenset[threading.Thread]]()
 _LEFT = pytest.StashKey[dict[threading.Thread, str]]()
@@ -82,22 +82,26 @@ def _parked(thread: threading.Thread, frame: FrameType) -> bool:
     return False
 
 
+def _frame(thread: threading.Thread) -> FrameType | None:
+    with current_frames() as frames:
+        return None if frames is None else frames.get(thread.ident or -1)
+
+
 def _running(thread: threading.Thread) -> str | None:
     """Where ``thread`` is running once it settles, or None once it ends or parks."""
     for _ in range(_SETTLE_TRIES):
-        frames = current_frames()
+        frame = _frame(thread)
         if not thread.is_alive():
             return None
-        if frames is None:
+        if free_threaded():
             if thread.name.startswith("pyfect-"):
                 return None
-        elif (frame := frames.get(thread.ident or -1)) is None or _parked(thread, frame):
+        elif frame is None or _parked(thread, frame):
             return None
         thread.join(_SETTLE_STEP)
-    frames = current_frames()
-    if frames is None:
+    if free_threaded():
         return _NO_FRAMES if thread.is_alive() else None
-    frame = frames.get(thread.ident or -1)
+    frame = _frame(thread)
     return None if frame is None else _where(frame)
 
 

@@ -7,14 +7,24 @@ Each child here takes itself for a free-threaded build, so these run on every bu
 the process if anything calls ``sys._current_frames()``: raising there could go unseen, on a
 watchdog's thread."""
 
+# pyright: reportPrivateUsage=false
+
+import gc
 import subprocess
 import sys
 import textwrap
+import threading
+import weakref
+from collections.abc import Callable
 from pathlib import Path
 
+import _leaked_threads
+import _stalls
 import pytest
-from _stalls import _NO_SAMPLES  # pyright: ignore[reportPrivateUsage]
+from _stalls import _NO_SAMPLES
 from _subprocess import SUBPROCESS_TIMEOUT
+
+from pyfect import _blocking_watchdog
 
 _READ_FRAMES = 70
 
@@ -54,7 +64,7 @@ def test_the_child_sees_a_read_of_every_threads_frames():
 
 
 def test_the_helper_has_no_frames():
-    result = _run("from pyfect._frames import current_frames; print(current_frames())")
+    result = _run("from pyfect._frames import current_frames\nwith current_frames() as f: print(f)")
     assert (result.returncode, result.stdout) == (0, "None\n"), result.stderr
 
 
@@ -158,3 +168,45 @@ def test_a_leaked_thread_is_named_without_its_frames(
     out = _inner(pytester, monkeypatch, "_leaked_threads", test)
     assert "left thread 'left' running past its file: its frames are not available" in out
     assert "thread 'pyfect-" not in out
+
+
+class _Held:
+    pass
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda _: _stalls._current_threads(),
+        lambda thread: _blocking_watchdog._running(thread.ident or -1, sys._getframe()),
+        _leaked_threads._running,
+    ],
+    ids=["stalls", "blocking_watchdog", "leaked_threads"],
+)
+def test_reading_the_frames_keeps_no_threads_values_alive(
+    read: Callable[[threading.Thread], object],
+):
+    """The frames have the reader's own among them: kept in a local they are a cycle, and
+    hold what every thread's frames hold until the garbage collector runs."""
+    ready, finish = threading.Event(), threading.Event()
+    held: list[weakref.ref[_Held]] = []
+
+    def hold():
+        value = _Held()
+        held.append(weakref.ref(value))
+        ready.set()
+        finish.wait()
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    ready.wait()
+    gc.collect()
+    gc.disable()
+    try:
+        read(thread)
+        finish.set()
+        thread.join()
+        assert held[0]() is None
+    finally:
+        finish.set()
+        gc.enable()

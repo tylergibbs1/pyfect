@@ -181,9 +181,8 @@ def _watchdog(
     if done.wait(config.shutdown_limit):
         return
     stacks = config.out.with_suffix(".stacks.txt")
-    with stacks.open("w") as file:
-        # Read under the GIL, not faulthandler's lock-free dump of threads that may be running.
-        frames = current_frames()
+    # Read under the GIL, not faulthandler's lock-free dump of threads that may be running.
+    with stacks.open("w") as file, current_frames() as frames:
         if frames is None:
             file.write("The threads' stacks are not available on free-threaded Python.\n")
         for ident, frame in (frames or {}).items():

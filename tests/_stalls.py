@@ -163,21 +163,21 @@ def _current_threads() -> list[DumpedThread] | None:
     """Every thread's stack, through ``sys._current_frames()``, read under the GIL; ``None`` on
     a free-threaded build. As text (``Frame``): holding the frames would keep what a finished
     step handled alive."""
-    current = current_frames()
-    if current is None:
-        return None
-    me = threading.get_ident()
-    threads: list[DumpedThread] = []
-    for ident, top in current.items():
-        frames: list[Frame] = []
-        frame: FrameType | None = top
-        while frame is not None and len(frames) < _MOST_FRAMES:
-            code = frame.f_code
-            frames.append(Frame(code.co_filename, frame.f_lineno or 0, code.co_name))
-            frame = frame.f_back
-        if frames:
-            threads.append(DumpedThread(f"{ident:#018x}", ident == me, tuple(frames)))
-    return threads
+    with current_frames() as current:
+        if current is None:
+            return None
+        me = threading.get_ident()
+        threads: list[DumpedThread] = []
+        for ident, top in current.items():
+            frames: list[Frame] = []
+            frame: FrameType | None = top
+            while frame is not None and len(frames) < _MOST_FRAMES:
+                code = frame.f_code
+                frames.append(Frame(code.co_filename, frame.f_lineno or 0, code.co_name))
+                frame = frame.f_back
+            if frames:
+                threads.append(DumpedThread(f"{ident:#018x}", ident == me, tuple(frames)))
+        return threads
 
 
 def _cpu_wanted(ident: int) -> float | None:

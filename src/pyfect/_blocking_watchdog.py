@@ -102,8 +102,8 @@ def _step(innermost: FrameType) -> tuple[Fiber[Any, Any], FrameType] | None:
 
 def _running(ident: int, step: FrameType) -> bool:
     """Whether ``step`` is still the running step of thread ``ident``."""
-    frames = current_frames()
-    innermost = None if frames is None else frames.get(ident)
+    with current_frames() as frames:
+        innermost = None if frames is None else frames.get(ident)
     found = None if innermost is None else _step(innermost)
     return found is not None and found[1] is step
 
@@ -116,26 +116,25 @@ def _watch(threshold: float) -> None:
     while True:
         time.sleep(interval)
         now = time.monotonic()
-        stacks = current_frames()
-        if stacks is None:
-            return
-        running: dict[int, tuple[FrameType, float, bool]] = {}
-        for ident, innermost in stacks.items():
-            found = None if ident == me else _step(innermost)
-            if found is None:
-                continue
-            fiber, step = found
-            previous = seen.get(ident)
-            if previous is None or previous[0] is not step:
-                running[ident] = (step, now, False)
-                continue
-            _, since, reported = previous
-            if not reported and now - since >= threshold:
-                _report(fiber, ident, innermost, step, now - since)
-                reported = True
-            running[ident] = (step, since, reported)
-        seen = running
-        del stacks
+        with current_frames() as stacks:
+            if stacks is None:
+                return
+            running: dict[int, tuple[FrameType, float, bool]] = {}
+            for ident, innermost in stacks.items():
+                found = None if ident == me else _step(innermost)
+                if found is None:
+                    continue
+                fiber, step = found
+                previous = seen.get(ident)
+                if previous is None or previous[0] is not step:
+                    running[ident] = (step, now, False)
+                    continue
+                _, since, reported = previous
+                if not reported and now - since >= threshold:
+                    _report(fiber, ident, innermost, step, now - since)
+                    reported = True
+                running[ident] = (step, since, reported)
+            seen = running
 
 
 def _report(
