@@ -1,6 +1,6 @@
 """The entities a cluster workflow engine runs workflows as: one per
 workflow (``Workflow/<name>``: ``run``, ``deferred``, ``resume``,
-``activity``), a partial one for a workflow not registered on this runner,
+``parent``, ``activity``), a partial one for a workflow not registered on this runner,
 and the durable clock entity."""
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, NotRequired, TypedDict, cast
 
+from pyfect._js import js_length
 from pyfect.cluster.cluster_schema import Dynamic, Persisted, Uninterruptible, WithTransaction
 from pyfect.cluster.entity import Entity
 from pyfect.cluster.envelope import Request
@@ -72,6 +73,21 @@ class ResumePayload(Class, identifier="ResumePayload"):
         return self.childExecutionId or ""
 
 
+class ParentPayload(Class, identifier="ParentPayload"):
+    """A run that awaits this execution, woken when it completes."""
+
+    workflowName: str
+    executionId: str
+    # Lets a runner without the parent's workflow address its wake. Parents in
+    # the default group, or saved before this key existed, omit it.
+    shardGroup: str | None = field(Union(String, Undefined), default=None)
+
+    def primary_key(self) -> str:
+        # Length-prefixed so an execution id containing a separator cannot
+        # collide. The shard group only routes the wake.
+        return f"{js_length(self.workflowName)}:{self.workflowName}:{self.executionId}"
+
+
 def _with_transaction(annotations: Context[Any], request: Request[Any]) -> Context[Any]:
     payload = cast("ActivityPayload", request.payload)
     return annotations.add(WithTransaction, True) if payload.withTransaction else annotations
@@ -99,6 +115,12 @@ ResumeRpc = (
     .annotate(Uninterruptible, "server")
 )
 
+ParentRpc = (
+    make_rpc("parent", payload=ParentPayload)
+    .annotate(Persisted, True)
+    .annotate(Uninterruptible, "server")
+)
+
 
 # --- the run payload: the workflow's payload with its parent ---------------------------
 
@@ -106,6 +128,7 @@ ResumeRpc = (
 class Parent(TypedDict):
     workflowName: str
     executionId: str
+    shardGroup: NotRequired[str]
     detached: NotRequired[bool]
 
 
@@ -114,6 +137,7 @@ _ParentSchema: Bottom[Any] = Union(
         Parent,
         workflowName=String,
         executionId=String,
+        shardGroup=cast("Any", Union(String, Undefined)),
         detached=cast("Any", Union(Boolean, Undefined)),
     ),
     Undefined,
@@ -222,7 +246,13 @@ def make_workflow_entity(workflow: AnyWorkflow) -> builtins.type[Entity]:
     return builtins.type(
         f"Workflow[{workflow.tag}]",
         (Entity,),
-        {"run": run, "deferred": DeferredRpc, "resume": ResumeRpc, "activity": ActivityRpc},
+        {
+            "run": run,
+            "deferred": DeferredRpc,
+            "resume": ResumeRpc,
+            "parent": ParentRpc,
+            "activity": ActivityRpc,
+        },
         type=f"Workflow/{workflow.tag}",
         annotations=workflow.annotations,
     )
@@ -232,7 +262,7 @@ def make_partial_workflow_entity(workflow_name: str) -> builtins.type[Entity]:
     return builtins.type(
         f"Workflow[{workflow_name}]",
         (Entity,),
-        {"deferred": DeferredRpc, "resume": ResumeRpc, "activity": ActivityRpc},
+        {"deferred": DeferredRpc, "activity": ActivityRpc},
         type=f"Workflow/{workflow_name}",
     )
 
@@ -274,6 +304,8 @@ __all__ = [
     "DeferredPayload",
     "DeferredRpc",
     "Parent",
+    "ParentPayload",
+    "ParentRpc",
     "ResumePayload",
     "ResumeRpc",
     "RunPayload",

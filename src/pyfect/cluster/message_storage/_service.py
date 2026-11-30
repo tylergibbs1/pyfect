@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Never, Protocol
+from typing import Any, Never, Protocol, runtime_checkable
 
 from pyfect._concurrency import for_each
 from pyfect._core import Effect
@@ -18,6 +18,7 @@ from pyfect.cluster.cluster_error import (
 )
 from pyfect.cluster.cluster_schema import ABANDON_ANNOTATION
 from pyfect.cluster.entity_address import EntityAddress
+from pyfect.cluster.envelope import PartialRequestEncoded
 from pyfect.cluster.message import (
     Incoming,
     IncomingRequest,
@@ -58,6 +59,24 @@ class SaveDuplicate:
 
 
 type SaveResult = SaveSuccess | SaveDuplicate
+
+
+@runtime_checkable
+class RequestsForAddress(Protocol):
+    """A storage (``StorageBase`` or ``EncodedStorage``) that can list the
+    requests saved for an address. Every storage pyfect ships is one. On a
+    storage that is not, a shared child workflow on a cluster wakes only the
+    parent that started it."""
+
+    def requests_for_address(
+        self, *, address: EntityAddress, tag: str
+    ) -> Effect[list[PartialRequestEncoded], PersistenceError]:
+        """Every request saved for ``address`` under the RPC ``tag``,
+        processed or not, in no particular order (Effect's
+        ``requestsForAddress``). The entity type, entity id and tag match
+        exactly, including case; the shard is ignored, so requests saved
+        before a shard reassignment are included."""
+        ...
 
 
 class StorageBase(Protocol):
@@ -288,6 +307,26 @@ class MessageStorageService:
         ``PersistenceError`` when the storage cannot be read."""
         return self.base.request_id_for_primary_key(address=address, tag=tag, id=id)
 
+    @property
+    def lists_requests(self) -> bool:
+        """Whether the storage implements ``RequestsForAddress``."""
+        return isinstance(self.base, RequestsForAddress)
+
+    def requests_for_address(
+        self, *, address: EntityAddress, tag: str
+    ) -> Effect[list[PartialRequestEncoded], PersistenceError]:
+        """Every request saved for ``address`` under the RPC ``tag``, as
+        ``RequestsForAddress`` gives them. Fails with ``PersistenceError``
+        when the storage cannot be read or does not implement it."""
+        base = self.base
+        if not isinstance(base, RequestsForAddress):
+            return fail(
+                PersistenceError(
+                    cause=f"{type(base).__name__} does not implement requests_for_address"
+                )
+            )
+        return base.requests_for_address(address=address, tag=tag)
+
     def unprocessed_messages(
         self,
         shard_ids: Iterable[ShardId],
@@ -480,6 +519,7 @@ __all__ = [
     "MessageStorage",
     "MessageStorageService",
     "Notification",
+    "RequestsForAddress",
     "SaveDuplicate",
     "SaveResult",
     "SaveSuccess",

@@ -1801,7 +1801,10 @@ def test_runs_a_child_workflow_once_after_a_transient_failure_saving_its_request
     storage = yield from W.make_shared_storage()
     storage_layer, state = _transient_save(
         storage,
-        lambda envelope: envelope.envelope.address.entity_type == f"Workflow/{child.tag}",
+        lambda envelope: (
+            envelope.envelope.address.entity_type == f"Workflow/{child.tag}"
+            and envelope.envelope.tag == "run"
+        ),
         ack_lost,
     )
     runs = [0]

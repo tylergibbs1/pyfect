@@ -1202,12 +1202,21 @@ def test_layer_memory_closes_finalizers_registered_before_suspension():
 
 @testing.effect
 def test_layer_memory_closes_every_suspended_run_scope_when_a_finalizer_dies():
-    """WorkflowEngine / layerMemory closes every suspended run scope when a finalizer dies"""
+    """WorkflowEngine / layerMemory closes every suspended run scope and wakes its parent when a
+    finalizer dies
+
+    Effect #10885's title. Before it, Effect's was:
+    WorkflowEngine / layerMemory closes every suspended run scope when a finalizer dies"""
     gate = durable_deferred.make("WorkflowEngine/SuspendedScopeDefect/Gate")
     finalized: list[int] = []
     runs = 0
     Suspends = workflow.make(
         "WorkflowEngine/SuspendedScopeDefect", payload=EMPTY, idempotency_key=lambda _: "one"
+    )
+    Parent = workflow.make(
+        "WorkflowEngine/SuspendedScopeDefect/Parent",
+        payload=EMPTY,
+        idempotency_key=lambda _: "parent",
     )
 
     def handler(_p: Empty, _id: str):
@@ -1230,6 +1239,8 @@ def test_layer_memory_closes_every_suspended_run_scope_when_a_finalizer_dies():
     def program():
         execution_id = yield from Suspends.execute({}, discard=True)
         yield from _poll_until_suspended(Suspends, execution_id)
+        parent_id = yield from Parent.execute({}, discard=True)
+        yield from _poll_until_suspended(Parent, parent_id)
 
         yield from Suspends.resume(execution_id)
         result = yield from Suspends.poll(execution_id)
@@ -1249,7 +1260,22 @@ def test_layer_memory_closes_every_suspended_run_scope_when_a_finalizer_dies():
         assert isinstance(ex, fx.Failure) and ex.cause.has_dies
         assert finalized == [3, 2, 1]
 
-    yield from fx.gen(program).pipe(_with_engine(Suspends.to_layer(handler)))
+        # The parent is woken despite the dying finalizer and observes the defect.
+        woken = yield from Parent.poll(parent_id)
+        for _ in range(100):
+            if isinstance(woken, Complete):
+                break
+            yield from fx.yield_now()
+            woken = yield from Parent.poll(parent_id)
+        assert isinstance(woken, Complete), "the parent must be woken"
+        assert isinstance(woken.exit, fx.Failure) and woken.exit.cause.has_dies
+
+    def parent_handler(_p: Empty, _id: str):
+        return Suspends.execute({})
+
+    yield from fx.gen(program).pipe(
+        _with_engine(fx.layer.merge(Suspends.to_layer(handler), Parent.to_layer(parent_handler)))
+    )
 
 
 @testing.effect
