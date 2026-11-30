@@ -218,7 +218,7 @@ def test_an_interrupt_from_an_unrelated_fiber_is_a_difference(monkeypatch: pytes
     case = oracle.case_from_json(stuck)
     effect = _answer("interrupt")
     assert oracle.difference(case, effect) is None
-    record = fiber_module.Fiber._record_interrupt  # pyright: ignore[reportPrivateUsage]
+    record = fiber_module.Fiber[object, object]._record_interrupt  # pyright: ignore[reportPrivateUsage]
 
     def with_unrelated(
         fiber: fx.Fiber[object, object], by: int | None, annotations: fx.Context | None
