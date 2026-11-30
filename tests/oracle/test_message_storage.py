@@ -5,12 +5,15 @@ storage). Each test's docstring is the Effect test title. The memory titles of
 The encoded envelopes are Effect's JSON (camelCase keys, snowflakes as
 strings); ``unprocessed_messages`` takes ``limit=`` and ``addresses=``.
 """
+# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable
 from typing import Any, TypeIs
+
+import pytest
 
 import pyfect as fx
 from pyfect import schema as S
@@ -446,6 +449,63 @@ def test_register_reply_handler():
         yield from storage.save_reply((yield from make_reply(request)))
         yield from latch.wait()
         yield from fiber.await_exit()
+
+    yield from fx.gen(body).pipe(fx.provide(memory))
+
+
+@testing.effect
+def test_interrupting_reply_handlers_preserves_remaining_and_later_waiters():
+    """interrupting reply handlers preserves remaining and later waiters"""
+
+    def body():
+        storage = yield from MessageStorage()
+        request = yield from make_request()
+        yield from storage.save_request(request)
+
+        def wait():
+            return storage.register_reply_handler(request).fork(start_immediately=True)
+
+        first = yield from wait()
+        yield from first.interrupt()
+
+        kept = yield from wait()
+        interrupted = yield from wait()
+        yield from interrupted.interrupt()
+
+        yield from storage.save_reply((yield from make_reply(request)))
+        yield from kept.join()
+
+    yield from fx.gen(body).pipe(fx.provide(memory))
+
+
+@pytest.mark.parametrize("end", ["interrupted", "answered", "unregistered", "shard unregistered"])
+@testing.effect
+def test_reply_handlers_leave_nothing_behind(end: str):
+    """Not an Effect title: however the waiters of a request end (Effect #10812: by
+    interruption), no index keeps an entry for it."""
+
+    def body():
+        storage = yield from MessageStorage()
+        request = yield from make_request()
+        yield from storage.save_request(request)
+        wait = storage.register_reply_handler(request).fork(start_immediately=True)
+        fibers = [(yield from wait), (yield from wait)]
+        assert all(fiber.poll_unsafe() is None for fiber in fibers), (
+            "the waiters must be registered"
+        )
+        match end:
+            case "interrupted":
+                yield from fx.Fiber.interrupt_all(fibers)
+            case "answered":
+                yield from storage.save_reply((yield from make_reply(request)))
+            case "unregistered":
+                yield from storage.unregister_reply_handler(request.envelope.request_id)
+            case _:
+                shard = request.envelope.address.shard_id
+                yield from storage.unregister_shard_reply_handlers(shard)
+        for fiber in fibers:
+            yield from fiber.await_exit()
+        assert len(storage._handlers) == 0
 
     yield from fx.gen(body).pipe(fx.provide(memory))
 

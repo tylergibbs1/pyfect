@@ -389,7 +389,7 @@ def override_storage(storage: MessageStorageService, **overrides: Any) -> Messag
     methods replaced, sharing its reply handlers."""
     methods = {name: staticmethod(f) for name, f in overrides.items()}
     cls = type("OverriddenStorage", (MessageStorageService,), methods)
-    return cls(storage.base, storage._handlers, storage._handlers_by_shard)  # pyright: ignore[reportPrivateUsage]
+    return cls(storage.base, storage._handlers)  # pyright: ignore[reportPrivateUsage]
 
 
 def storage_layer_of(storage: MessageStorageService) -> fx.Layer[MessageStorage]:
