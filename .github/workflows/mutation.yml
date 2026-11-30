@@ -44,11 +44,11 @@ jobs:
         run: uv sync --locked --python 3.13.18
 
       - name: Mutate and test
-        run: uv run python scripts/mutation.py run ${{ matrix.group }}
+        run: uv run --no-sync python scripts/mutation.py run ${{ matrix.group }}
 
       - name: Scores and survivors
         if: always()
-        run: uv run python scripts/mutation.py report ${{ matrix.group }}
+        run: uv run --no-sync python scripts/mutation.py report ${{ matrix.group }}
 
       - name: Compare with the baseline
-        run: uv run python scripts/mutation.py check ${{ matrix.group }}
+        run: uv run --no-sync python scripts/mutation.py check ${{ matrix.group }}

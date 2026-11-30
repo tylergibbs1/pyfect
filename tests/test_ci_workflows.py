@@ -497,6 +497,30 @@ def test_every_workflow_names_an_exact_cpython_patch():
     assert set(ci.values()) <= set(nightly), (nightly, ci)
 
 
+def _resyncs(job: str) -> list[str]:
+    """The `uv run`s of a job that replace the Python its `uv sync --python` installed."""
+    if "uv sync" not in job or "--python" not in job or "UV_PYTHON:" in job:
+        return []
+    return re.findall(r"uv run (?!--no-sync|--python)[^\n]*", job)
+
+
+def test_a_job_runs_the_python_it_installed():
+    """A plain `uv run` syncs again, for .python-version's Python: the mutation and guard jobs
+    installed 3.13.18, and then removed that environment and ran the runner's own 3.14.4."""
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for name in re.findall(
+            r"(?m)^  ([\w-]+):$", path.read_text("utf-8").partition("\njobs:")[2]
+        ):
+            assert _resyncs(_job(path.name, name)) == [], f"{path.name} {name}"
+
+
+def test_the_resync_check_sees_a_plain_uv_run():
+    sync = "run: uv sync --locked --python 3.13.18\n"
+    assert _resyncs(f"{sync}run: uv run python x.py\n") == ["uv run python x.py"]
+    assert _resyncs(f"{sync}run: uv run --no-sync python x.py\n") == []
+    assert _resyncs(f"UV_PYTHON: 3.13.18\n{sync}run: uv run python x.py\n") == []
+
+
 def test_the_python_request_finder_sees_every_form():
     found = _python_requests(
         "        run: uv sync --locked --python 3.13 --group fuzz\n"
