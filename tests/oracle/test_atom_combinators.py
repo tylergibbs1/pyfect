@@ -5,7 +5,7 @@ as in ``test_atom.py``."""
 import math
 
 import pyfect as fx
-from pyfect.reactivity import async_result, atom
+from pyfect.reactivity import async_result, atom, atom_registry
 from pyfect.reactivity.atom_registry import AtomRegistry
 from pyfect.subscription_ref import SubscriptionRef
 
@@ -60,6 +60,36 @@ def test_subscription_ref_runtime(timers: FakeTimers) -> None:
     timers.flush()
     assert r.get(mirrored) == async_result.success(1, waiting=True)
     unmount()
+
+
+def test_subscription_ref_queues_contended_writes() -> None:
+    """SubscriptionRef queues contended writes"""
+
+    @fx.gen
+    def program():
+        ref = yield from SubscriptionRef.make(0)
+        plain = atom.subscription_ref(ref)
+        runtime = counter_runtime.subscription_ref(fx.succeed(ref))
+        r = atom_registry.make()
+        yield from fx.add_finalizer(lambda _: fx.sync(r.dispose))
+        release = yield from fx.Latch.make()
+        r.mount(plain)
+        r.mount(runtime)
+        changes = yield from ref.changes().take(5).run_collect().fork(start_immediately=True)
+
+        r.set(plain, 1)
+        assert r.get(plain) == 1
+
+        update = ref.update_effect(lambda value: release.wait().as_(value + 10))
+        yield from update.fork(start_immediately=True)
+
+        r.set(plain, 5)
+        r.set(runtime, 6)
+
+        yield from release.open()
+        assert (yield from changes.join()) == [0, 1, 11, 5, 6]
+
+    fx.run_blocking(fx.scoped(program))
 
 
 def test_subscription_ref_runtime_scoped(timers: FakeTimers) -> None:
