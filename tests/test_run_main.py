@@ -32,11 +32,14 @@ _PRELUDE = """\
 import faulthandler
 import signal
 import sys
+import sysconfig
 from dataclasses import dataclass
 from typing import ClassVar
 import pyfect as fx
 
-faulthandler.register(signal.SIGUSR1, all_threads=True)
+# Without the GIL the handler would read frames other threads are changing.
+gil = not sysconfig.get_config_var("Py_GIL_DISABLED")
+faulthandler.register(signal.SIGUSR1, all_threads=gil)
 
 def ready():
     print("ready", flush=True)

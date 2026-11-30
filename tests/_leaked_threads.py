@@ -14,6 +14,10 @@ loop threads) start on first use and outlive the test that started them; parked 
 idle point they run nothing, so they are not reported. A runtime thread still running a
 test's work, such as an abandoned blocking call, is. Test peers kept for the whole process
 name their threads with ``_threads.process_wide`` and are skipped too.
+
+On a free-threaded build no other thread's frames can be read (``pyfect._frames``), so an idle
+runtime thread can't be told from a working one: none (``pyfect-*``) is reported there. Any
+other thread still alive is, without its frames.
 """
 
 import concurrent.futures.thread
@@ -63,8 +67,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-def _frame(thread: threading.Thread) -> FrameType | None:
-    return current_frames().get(thread.ident or -1)
+_NO_FRAMES = "its frames are not available on free-threaded Python"
 
 
 def _parked(thread: threading.Thread, frame: FrameType) -> bool:
@@ -79,14 +82,23 @@ def _parked(thread: threading.Thread, frame: FrameType) -> bool:
     return False
 
 
-def _running(thread: threading.Thread) -> FrameType | None:
-    """The frame ``thread`` is running once it settles, or None once it ends or parks."""
+def _running(thread: threading.Thread) -> str | None:
+    """Where ``thread`` is running once it settles, or None once it ends or parks."""
     for _ in range(_SETTLE_TRIES):
-        frame = _frame(thread)
-        if not thread.is_alive() or frame is None or _parked(thread, frame):
+        frames = current_frames()
+        if not thread.is_alive():
+            return None
+        if frames is None:
+            if thread.name.startswith("pyfect-"):
+                return None
+        elif (frame := frames.get(thread.ident or -1)) is None or _parked(thread, frame):
             return None
         thread.join(_SETTLE_STEP)
-    return _frame(thread)
+    frames = current_frames()
+    if frames is None:
+        return _NO_FRAMES if thread.is_alive() else None
+    frame = frames.get(thread.ident or -1)
+    return None if frame is None else _where(frame)
 
 
 def _where(frame: FrameType) -> str:
@@ -112,9 +124,9 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
     if nextitem is not None and nextitem.path == item.path:
         return
     item.stash[_LEAKED] = [
-        f"{test} left thread {thread.name!r} running past its file: {_where(frame)}"
+        f"{test} left thread {thread.name!r} running past its file: {where}"
         for thread, test in left.items()
-        if (frame := _running(thread)) is not None
+        if (where := _running(thread)) is not None
     ]
     left.clear()
 
