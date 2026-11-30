@@ -24,7 +24,7 @@ from pathlib import Path
 ENV = "PYFECT_EFFECT_REF"
 UPSTREAM = "https://github.com/Effect-TS/effect.git"
 SHARED = Path.home() / "pyfect-ref" / "effect"
-_CI = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
+CI = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
 
 
 class NoCheckout(Exception):
@@ -35,7 +35,7 @@ class WrongCommit(Exception):
     """The Effect checkout is at another commit than the pin."""
 
 
-def pinned_commit(workflow: Path = _CI) -> str:
+def pinned_commit(workflow: Path = CI) -> str:
     """The ``EFFECT_COMMIT`` the workflow pins (one commit; tests/test_ci_workflows.py keeps
     every workflow on it)."""
     commits = set(re.findall(r"EFFECT_COMMIT: ([0-9a-f]{40})", workflow.read_text("utf-8")))

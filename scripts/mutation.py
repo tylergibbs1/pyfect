@@ -41,6 +41,8 @@ ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / ".mutation"
 BASELINE = ROOT / "scripts" / "mutation_baseline.json"
 PYRIGHT = Path(sys.executable).parent / "pyright"
+COPIED = (".github",)
+"""What the tests read outside ``src`` and ``tests``, which mutmut copies beside them."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +144,7 @@ GROUPS: dict[str, Group] = {
             "test_cause_*.py",
             "test_exit*.py",
             "test_error_combinators.py",
+            "test_raised_tagged_error_hint.py",
             "oracle/test_cause*.py",
             "oracle/test_exit.py",
             "oracle/test_effect_errors.py",
@@ -229,8 +232,9 @@ def prepare(name: str) -> Path:
     group = GROUPS[name]
     work = WORK / name
     work.mkdir(parents=True, exist_ok=True)
-    for linked in ("src", "tests"):
+    for linked in ("src", "tests", *COPIED):
         link = work / linked
+        link.parent.mkdir(parents=True, exist_ok=True)
         if not link.is_symlink():
             link.symlink_to(ROOT / linked, target_is_directory=True)
     selection = _test_paths(group)
@@ -246,6 +250,7 @@ def prepare(name: str) -> Path:
             "[tool.mutmut]",
             'source_paths = ["src/"]',
             f"only_mutate = {_toml_list([f'src/pyfect/{s}' for s in group.sources])}",
+            f"also_copy = {_toml_list(list(COPIED))}",
             f"pytest_add_cli_args_test_selection = {_toml_list(selection)}",
             # One hypothesis seed, so every mutant meets the same examples.
             (
