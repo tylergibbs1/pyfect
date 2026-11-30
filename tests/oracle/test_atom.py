@@ -1662,6 +1662,24 @@ def test_stream_empty_produces_no_such_element_error(timers: FakeTimers) -> None
     cancel()
 
 
+def test_stream_completion_keeps_a_value_set_after_the_last_emission(timers: FakeTimers) -> None:
+    """stream completion keeps a value set after the last emission"""
+
+    def read(get: atom.AtomContext) -> stream.Stream[str]:
+        saved = fx.sync(lambda: get.set_self(async_result.success("saved")))
+        return stream.make("draft").ensuring(saved)
+
+    drafts = atom.make(read)
+    r = timers.registry()
+    cancel = r.mount(drafts)
+    timers.advance(0)
+    result = r.get(drafts)
+    assert isinstance(result, Success)
+    assert result.value == "saved"
+    assert not result.waiting
+    cancel()
+
+
 def test_option_is_not_an_effect(timers: FakeTimers) -> None:
     """Option is not an Effect"""
     r = timers.registry()
