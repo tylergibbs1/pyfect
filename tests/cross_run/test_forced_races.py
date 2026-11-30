@@ -121,6 +121,48 @@ def test_a_wake_from_a_run_that_ends_at_once_reaches_the_waiter(case: Callable[[
     case()
 
 
+@pytest.mark.parametrize("parked", [["other"], ["own", "other"], ["other", "own"]], ids="-".join)
+def test_an_offer_wakes_another_runs_taker_now_and_its_own_runs_in_a_task(parked: list[str]):
+    """The offering step waits for the other run's taker, so a wake left for a later task of
+    the offerer's run fails here, as does one that resumes its own taker in that step."""
+    own_got: list[int] = []
+    other_parked, other_got = threading.Event(), threading.Event()
+    threads: list[threading.Thread] = []
+
+    @fx.fn
+    def program():
+        queue = fx.Queue[int]()
+        own: list[fx.Fiber[None, Any]] = []
+        for run in parked:
+            if run == "own":
+                own.append(
+                    (yield from queue.take().map(own_got.append).fork(start_immediately=True))
+                )
+            else:
+                taker = queue.take().and_then(fx.sync(other_got.set))
+                started = taker.fork(start_immediately=True).flat_map(
+                    lambda fiber: fx.sync(other_parked.set).and_then(fiber.join())
+                )
+                thread = threading.Thread(target=fx.run_blocking, args=(started,), daemon=True)
+                threads.append(thread)
+                thread.start()
+                assert other_parked.wait(5), "the other run's taker never parked"
+
+        def offer() -> tuple[bool, list[int]]:
+            queue.offer_all_unsafe(range(len(parked)))
+            return other_got.wait(5), list(own_got)
+
+        during_the_step = yield from fx.sync(offer)
+        for fiber in own:
+            yield from fiber.join()
+        return during_the_step
+
+    assert fx.run_blocking(program()) == (True, [])
+    assert len(own_got) == parked.count("own")
+    for thread in threads:
+        thread.join(5)
+
+
 def test_a_borrower_that_takes_an_item_wakes_the_one_asleep_behind_it():
     owner = fx.run_blocking(scope.make())
     pool = fx.run_blocking(fx.Pool.make(fx.succeed(1), size=2).pipe(scope.provide(owner)))

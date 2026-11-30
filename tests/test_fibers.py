@@ -5,13 +5,17 @@ import threading
 from collections.abc import Callable
 from typing import Never
 
-from _timing import wait_until
+import pytest
+from _timing import PAST_ANY_TEST, wait_until
 
 import pyfect as fx
 from pyfect import testing
+from pyfect._fiber import root_fiber
 from pyfect._wake_tracking import WakeTracker
 from pyfect.cause import Interrupt
+from pyfect.context import Context
 from pyfect.duration import millis
+from pyfect.scheduler import StalledError, SyncScheduler
 from pyfect.testing import run_test as run
 
 
@@ -355,3 +359,38 @@ def test_a_fibers_dispatcher_tracks_the_tasks_it_schedules():
 
     fx.run_blocking(program())
     assert (tracker.pending, ran) == (0, ["task"])
+
+
+def test_a_fibers_dispatcher_counts_a_delayed_task_as_work_unless_it_is_a_daemon():
+    ran: list[str] = []
+    scheduler = SyncScheduler()
+    dispatcher = root_fiber(scheduler, Context.empty()).dispatcher()
+    dispatcher.call_later(millis(50), lambda: ran.append("ran"))
+    scheduler.run_until(lambda: bool(ran), stall_timeout=0.001)
+
+    dispatcher.call_later(PAST_ANY_TEST, lambda: ran.append("daemon"), daemon=True)
+    with pytest.raises(StalledError):
+        scheduler.run_until(lambda: len(ran) > 1, stall_timeout=0.001)
+
+
+def test_a_commit_wakes_a_transaction_on_the_committing_fibers_dispatcher():
+    """The committer's batch was queued before the other fiber's, so the wake that joins it
+    runs first, as Effect's ``fiber.currentDispatcher.scheduleTask`` does."""
+    log: list[str] = []
+
+    def says(word: str) -> fx.Effect[None]:
+        return fx.sync(lambda: log.append(word))
+
+    @fx.gen
+    def program():
+        ref = fx.TxRef[int](0)
+        woken = fx.tx(ref.get().flat_map(lambda v: fx.tx_retry if v == 0 else fx.succeed(v)))
+        yield from woken.and_then(says("woken")).fork(start_immediately=True)
+        yield from says("committer's child").fork()
+        other = says("other's child").fork().flat_map(lambda child: child.join())
+        yield from other.fork(start_immediately=True)
+        yield from ref.set(1)
+        yield from fx.for_each(range(5), lambda _: fx.yield_now())
+
+    fx.run_blocking(program)
+    assert log == ["committer's child", "woken", "other's child"]
