@@ -1,0 +1,1 @@
+- Tests only: a legacy event log server that does not start fails its test with its exit.
