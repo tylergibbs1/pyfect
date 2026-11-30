@@ -342,13 +342,16 @@ def _run(  # noqa: PLR0917 (the runner's options, passed on once)
         )
 
         def with_current(
-            latest_id: int, current: Sequence[ResolvedMigration]
+            recorded: MigrationRecord | None, current: Sequence[ResolvedMigration]
         ) -> Effect[list[tuple[int, str]], Any, Any]:
             if len({id_ for id_, _, _ in current}) != len(current):
                 return fail(
                     MigrationError(kind="Duplicates", message="Found duplicate migration id's")
                 )
-            pending = [resolved for resolved in current if resolved[0] > latest_id]
+            # With nothing recorded every migration is new, id 0 too.
+            pending = [
+                resolved for resolved in current if recorded is None or resolved[0] > recorded.id
+            ]
             required: list[tuple[int, str, Migration]] = []
 
             def load_all() -> Effect[None, MigrationError]:
@@ -407,9 +410,7 @@ def _run(  # noqa: PLR0917 (the runner's options, passed on once)
 
         return lock.and_then(
             latest.flat_map(
-                lambda record: loader.flat_map(
-                    lambda current: with_current(0 if record is None else record.id, current)
-                )
+                lambda record: loader.flat_map(lambda current: with_current(record, current))
             )
         )
 

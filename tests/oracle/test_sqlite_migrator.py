@@ -38,6 +38,28 @@ def test_fails_with_a_typed_migration_error_and_rolls_back_failed_migrations(tmp
 
 
 @testing.effect
+def test_runs_migration_id_0_on_a_fresh_database(tmp_path: Path):
+    """runs migration id 0 on a fresh database (Effect 4.1.7, #10834)"""
+    migrator_client = yield from make_client(tmp_path)
+
+    def init():
+        sql = yield from SqlClient()
+        yield from sql("CREATE TABLE items (id integer)")
+
+    run = sqlite_migrator.run(loader=sqlite_migrator.from_record({"0000_init": fx.gen(init)})).pipe(
+        fx.provide_service(SqlClient, migrator_client)
+    )
+
+    assert (yield from run) == [(0, "init")]
+    assert (yield from migrator_client("SELECT id FROM items")) == []
+    assert (yield from migrator_client("SELECT migration_id, name FROM effect_sql_migrations")) == [
+        {"migration_id": 0, "name": "init"}
+    ]
+
+    assert (yield from run) == []
+
+
+@testing.effect
 def test_fails_on_lock_errors(tmp_path: Path):
     """fails on lock errors"""
     lock_client = yield from make_client(tmp_path)
