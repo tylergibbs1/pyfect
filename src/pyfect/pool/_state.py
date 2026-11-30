@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from pyfect._core import Effect
 from pyfect.exit import Exit, Failure
-from pyfect.pool._waiters import PoolWaiters
+from pyfect.pool._waiters import PoolWaiters, Waiter
 
 if TYPE_CHECKING:
     from pyfect.pool._pool import Pool
@@ -28,7 +28,8 @@ class PoolItem[A, E]:
     """One acquisition: its exit, its finalizer, and how it is used.
 
     ``ref_count`` counts the leases on it, ``reservations`` the ``reserve``
-    calls holding it out of circulation. ``idle_since`` is the pool clock's
+    calls holding it out of circulation. ``failed_at`` is the pool's failure
+    count when a failure was kept, 0 for an item. ``idle_since`` is the pool clock's
     wall time, in whole nanoseconds, when its last lease returned (or when
     it was acquired)."""
 
@@ -38,6 +39,7 @@ class PoolItem[A, E]:
         "available_previous",
         "disable_reclaim",
         "exit",
+        "failed_at",
         "finalizer",
         "idle_since",
         "is_available",
@@ -51,6 +53,7 @@ class PoolItem[A, E]:
         self.idle_since = idle_since
         self.ref_count = 0
         self.reservations = 0
+        self.failed_at = 0
         self.disable_reclaim = False
         self.is_available = False
         self.available_previous: PoolItem[A, E] | None = None
@@ -64,6 +67,8 @@ class PoolState[A, E]:
     which is let go only to resume a fiber."""
 
     __slots__ = (
+        "_failures",
+        "_resize_pending",
         "available_head",
         "available_tail",
         "invalidated",
@@ -81,6 +86,10 @@ class PoolState[A, E]:
         self.resize_semaphore = resize_semaphore
         self.is_shutting_down = False
         self.usage = 0
+        # How many acquisitions have failed.
+        self._failures = 0
+        # Whether a borrower forked a resize that has not read the target yet.
+        self._resize_pending = False
         self.items: dict[PoolItem[A, E], None] = {}
         self.invalidated: dict[PoolItem[A, E], None] = {}
         self.lock = threading.Lock()
@@ -132,6 +141,23 @@ class PoolState[A, E]:
         while item is not None and isinstance(item.exit, Failure):
             item = item.available_next
         return item
+
+    def _take_failure_after(self, failures: int) -> Failure[E] | None:
+        """Take out the first kept failure recorded after ``failures``."""
+        item = self.available_head
+        while item is not None:
+            if isinstance(item.exit, Failure) and item.failed_at > failures:
+                self._remove(item)
+                return item.exit
+            item = item.available_next
+        return None
+
+    def _failure_recipient(self) -> Waiter | None:
+        """Who a failed acquisition is handed to: the first borrower asleep,
+        unless a healthy item can serve it instead."""
+        if self._first_healthy_available() is not None:
+            return None
+        return self.waiters.first_sleeping()
 
     def _remove(self, item: PoolItem[A, E]) -> None:
         """Take ``item`` out of the pool (its finalizer is the caller's)."""

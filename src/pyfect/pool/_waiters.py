@@ -32,11 +32,16 @@ type Resume = Callable[[Effect[None, Any]], None]
 
 class Waiter:
     """One parked borrower. Calling it wakes the borrower (or hands it
-    ``failure``); a borrower already woken is not woken again."""
+    ``failure``); a borrower already woken is not woken again.
 
-    __slots__ = ("fiber", "resume")
+    ``seen_failures`` is the pool's failure count at the borrower's last check. A
+    failure while the borrower is awake is not handed to it, so it compares
+    the count before it sleeps."""
+
+    __slots__ = ("fiber", "resume", "seen_failures")
 
     def __init__(self) -> None:
+        self.seen_failures = 0
         self.resume: Resume | None = None
         # The parked fiber, while asleep.
         self.fiber: Fiber[Any, Any] | None = None
@@ -150,19 +155,6 @@ class PoolWaiters:
         wakes = [w.take() or _nothing for w in picked if not of_this_run(w.fiber)]
         unlocked(self._lock, wakes)
         return len(wakes)
-
-    def wake_all(self, scheduler: Scheduler) -> None:
-        """Wake everyone in line now to retry (Effect's ``wakeAll``)."""
-        if not self._line:
-            return
-        self._wake_other_runs(len(self._line), lambda: True)
-
-        def wake() -> None:
-            with self._lock:
-                for waiter in list(self._line):
-                    unlocked(self._lock, [waiter.take() or _nothing])
-
-        scheduler.schedule(wake)
 
     def release_all(self) -> None:
         """Empty the line, waking everyone at once (the pool shuts down)."""

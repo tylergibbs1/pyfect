@@ -219,6 +219,58 @@ def test_retry_on_failed_acquire_should_not_exhaust_pool():
     assert result == "error"
 
 
+@pytest.mark.parametrize("borrowers", [1, 3])
+@testing.live
+def test_every_borrower_gets_a_failed_acquisition_wherever_it_yields(borrowers: int):
+    """every borrower gets a failed acquisition wherever it yields"""
+    for budget in range(1, 33):
+        pool = yield from fx.Pool.make_with_ttl(
+            fx.fail("error"), min=0, max=1, time_to_live="Infinity"
+        )
+        get = fx.scoped(pool.get()).flip().pipe(fx.provide_service(fx.MaxOpsBeforeYield, budget))
+        fibers = yield from get.fork(start_immediately=True).replicate_effect(borrowers)
+        results = yield from fx.Fiber.join_all(fibers).timeout_option("1 second")
+        assert results == fx.Some(["error"] * borrowers), f"MaxOpsBeforeYield {budget}"
+
+
+@testing.live
+def test_a_borrower_gets_its_own_failed_acquisition_not_an_earlier_one():
+    """a borrower gets its own failed acquisition, not an earlier one"""
+    for budget in range(1, 33):
+        acquired: list[None] = []
+
+        def acquire(acquired: list[None] = acquired) -> fx.Effect[int, str]:
+            acquired.append(None)
+            return fx.fail("stale" if len(acquired) == 1 else "fresh")
+
+        pool = yield from fx.Pool.make_with_ttl(
+            fx.suspend(acquire), min=1, max=2, target_utilization=0.5, time_to_live="Infinity"
+        )
+        yield from _wait_until(lambda pool=pool: pool.state.available_head is not None)
+        get = fx.scoped(pool.get()).flip().pipe(fx.provide_service(fx.MaxOpsBeforeYield, budget))
+        error = yield from get.timeout_option("1 second")
+        assert error == fx.Some("fresh"), f"MaxOpsBeforeYield {budget}"
+
+
+@testing.live
+def test_a_failure_acquired_beside_a_healthy_item_still_settles_its_borrower():
+    """a failure acquired beside a healthy item still settles its borrower"""
+    gate = yield from fx.Deferred[None].make()
+    acquired: list[None] = []
+
+    def acquire() -> fx.Effect[int, str]:
+        acquired.append(None)
+        return fx.fail("error") if len(acquired) == 2 else fx.succeed(len(acquired))
+
+    pool = yield from fx.Pool.make(gate.wait().and_then(fx.suspend(acquire)), size=2)
+    fibers = yield from pool.get().exit().fork(start_immediately=True).replicate_effect(2)
+    yield from _wait_until(lambda: len(pool.state.waiters) == 2)
+    yield from gate.succeed(None)
+    # The first lease stays open, so the second borrower cannot wait for it.
+    settled = yield from fx.Fiber.join_all(fibers).timeout_option("1 second")
+    assert settled is not None
+
+
 @testing.effect
 def test_compositional_retry():
     """compositional retry"""

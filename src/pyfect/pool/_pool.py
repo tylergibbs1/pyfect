@@ -449,14 +449,21 @@ class Pool[A = Unsubscripted, E = Never]:
         state = self.state
 
         def register(resume: Callable[[Effect[None, Any]], None]) -> Effect[None] | None:
+            now: Effect[None, Any] | None = None
             with state.lock:
-                go_on = state.is_shutting_down or (
+                if state.is_shutting_down or (
                     state.waiters.is_next(waiter) and state._first_healthy_available() is not None
-                )
-                if not go_on:
+                ):
+                    now = _VOID
+                elif waiter.seen_failures != state._failures:
+                    # An acquisition failed since the last check: take the kept
+                    # failure, or check the pool again.
+                    failed = state._take_failure_after(waiter.seen_failures)
+                    now = _VOID if failed is None else _FailCause(failed.cause)
+                else:
                     state.waiters.park(waiter, resume, current_fiber())
-            if go_on:
-                resume(_VOID)
+            if now is not None:
+                resume(now)
                 return None
             return _Sync(lambda: self._cancel(waiter))
 
@@ -552,22 +559,13 @@ class Pool[A = Unsubscripted, E = Never]:
         return _WithFiber(body)
 
     def _resize(self) -> Effect[None]:
-        resize = self.state.resize_semaphore.with_permits(self._resize_loop())
-        return resize.and_then(_WithFiber(self._after_resize))
-
-    def _after_resize(self, fiber: Fiber[Any, Any]) -> Effect[None]:
-        # A borrower that found this resize running parked without starting
-        # one. Effect resumes the resize as its acquisitions finish, so it is
-        # done by then; here it resumes later, so if the pool still needs to
-        # grow, the borrowers retry and start the next resize.
-        with self.state.lock:
-            if self._target_size() > self._active_size():
-                self.state.waiters.wake_all(fiber.dispatcher())
-        return _VOID
+        return self.state.resize_semaphore.with_permits(self._resize_loop())
 
     def _resize_loop(self) -> Effect[None]:
         def body() -> Effect[None]:
             with self.state.lock:
+                # The target read here counts every borrower so far.
+                self.state._resize_pending = False
                 active = self._active_size()
                 target = self._target_size()
             if math.isnan(target):
@@ -578,25 +576,24 @@ class Pool[A = Unsubscripted, E = Never]:
                 return _VOID
             to_acquire = int(target - active)
             acquire_one = self._acquire_one()
-            fixed = self.config.is_fixed
             if to_acquire == 1:
-                if fixed:
-                    return acquire_one.as_void()
                 return acquire_one.flat_map(
-                    lambda item: _VOID if isinstance(item.exit, Failure) else self._resize_loop()
+                    lambda item: self._resize_on(isinstance(item.exit, Failure))
                 )
-            acquired = acquire_one.replicate_effect(to_acquire, concurrency=to_acquire)
-            if fixed:
-                return acquired.as_void()
-            return acquired.flat_map(
-                lambda items: (
-                    _VOID
-                    if any(isinstance(i.exit, Failure) for i in items)
-                    else self._resize_loop()
-                )
+            return acquire_one.replicate_effect(to_acquire, concurrency=to_acquire).flat_map(
+                lambda items: self._resize_on(any(isinstance(i.exit, Failure) for i in items))
             )
 
         return _Suspend(body)
+
+    def _resize_on(self, failed: bool) -> Effect[None]:
+        """Go on resizing: after a failure, only while a borrower is asleep to
+        take the next result. Each failure is handed to one, so this ends."""
+        if failed:
+            with self.state.lock:
+                if self.state._failure_recipient() is None:
+                    return _VOID
+        return self._resize_loop()
 
     def _acquire_one(self) -> Effect[PoolItem[A, E]]:
         """One item, reclaimed or acquired. Waiters are woken as each item
@@ -616,33 +613,33 @@ class Pool[A = Unsubscripted, E = Never]:
         item = self._allocate() if strategy is _NOOP else strategy.reclaim(self).flat_map(rejoin)
 
         def wake(fiber: Fiber[Any, Any], item: PoolItem[A, E]) -> Effect[None]:
-            # A failed acquisition wakes everyone to retry it. A new item
-            # serves as many waiters as it has slots.
-            with self.state.lock:
-                if isinstance(item.exit, Failure):
-                    self.state.waiters.wake_all(fiber.dispatcher())
-                else:
+            # A new item serves as many waiters as it has slots; ``_track``
+            # handed on a failure.
+            if isinstance(item.exit, Success):
+                with self.state.lock:
                     self._wake_waiters(fiber, self.config.concurrency)
             return _VOID
 
         return item.tap(lambda i: _WithFiber(lambda fiber: wake(fiber, i)))
 
     def _allocate(self) -> Effect[PoolItem[A, E]]:
-        def body(restore: Restore) -> Effect[PoolItem[A, E]]:
+        def body(restore: Restore, fiber: Fiber[Any, Any]) -> Effect[PoolItem[A, E]]:
             scope = CloseableScope()
             context = self._context.add(Scope, scope)
             acquire: Effect[A, E] = _Locally(self._acquire, lambda _: context)
             # Only the acquire is interruptible: ``_track`` claims the item
             # (puts it in the pool), so its result must reach ``on_exit``
             # without a pause in which an interrupt closes the item's scope.
-            acquired = restore(acquire.exit()).flat_map(lambda ex: self._track(ex, scope))
+            acquired = restore(acquire.exit()).flat_map(lambda ex: self._track(ex, scope, fiber))
             return acquired.on_exit(
                 lambda ex: scope.close(ex) if isinstance(ex, Failure) else _VOID
             )
 
-        return uninterruptible_mask(body)
+        return uninterruptible_mask(lambda restore: _WithFiber(lambda fiber: body(restore, fiber)))
 
-    def _track(self, ex: Exit[A, E], scope: CloseableScope) -> Effect[PoolItem[A, E]]:
+    def _track(
+        self, ex: Exit[A, E], scope: CloseableScope, fiber: Fiber[Any, Any]
+    ) -> Effect[PoolItem[A, E]]:
         state = self.state
         strategy = self.config.strategy
         item = PoolItem(
@@ -662,15 +659,18 @@ class Pool[A = Unsubscripted, E = Never]:
             return _Succeed(item) if strategy is _NOOP else _Suspend(on_acquire).as_(item)
         # Hand a waiting borrower its own failure; otherwise keep the slot.
         with state.lock:
-            waiter = (
-                state.waiters.first_sleeping() if state._first_healthy_available() is None else None
-            )
+            state._failures += 1
+            waiter = state._failure_recipient()
             if waiter is not None:
                 handed = waiter.take(_FailCause(ex.cause))
             else:
                 handed = None
+                item.failed_at = state._failures
                 state.items[item] = None
                 state._add_available(item)
+                # Wake one sleeper to take or replace the failure: wakes from a
+                # healthy item beside it may not reach that sleeper.
+                self._wake_waiters(fiber, 1)
         if handed is not None:
             handed()
         # Cleanup must not delay a replacement acquisition.
@@ -761,6 +761,10 @@ class _SlowGet[A, E, X, R]:
                 return self._wait()
             ex = item.exit
             if isinstance(ex, Failure):
+                # A failure kept since the last check is this borrower's:
+                # waiting hands it over.
+                if waiter.seen_failures != state._failures:
+                    return self._wait()
                 state._remove(item)
                 return self.loop()
             pool._bookkeep(item)
@@ -774,12 +778,14 @@ class _SlowGet[A, E, X, R]:
             if state.is_shutting_down:
                 state.usage -= 1
                 return _FailCause(interrupt_cause(fiber.id).annotate(closed("Pool")))
-            if pool._target_size() <= pool._active_size():
+            self.waiter.seen_failures = state._failures
+            # A pending resize has yet to read the target, so it will count
+            # this borrower. A running one may not.
+            if state._resize_pending or pool._target_size() <= pool._active_size():
                 return _WithFiber(self._attempt)
+            state._resize_pending = True
         resize = pool._fork(pool._resize().interruptible())
-        return state.resize_semaphore.with_permits_if_available(resize).and_then(
-            _WithFiber(self._attempt)
-        )
+        return resize.and_then(_WithFiber(self._attempt))
 
 
 class _Release(Frame):

@@ -10,7 +10,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Never
 
 from _timing import HANG_SECONDS
 
@@ -185,6 +185,26 @@ def _pool_case(
         )
 
     return run
+
+
+def _failing_pool_case() -> list[str]:
+    """Every acquisition fails: each borrower, whichever run it is in, gets a failure, and
+    none is left counted or in line (Effect #10988)."""
+    got: list[str | None] = []
+
+    def go(pool: fx.Pool[Never, str]) -> list[str]:
+        borrow = pool.use(lambda _: fx.void).catch_all(fx.succeed)
+
+        def work(_: int) -> None:
+            got.extend(fx.run_blocking(borrow) for _ in range(N))
+
+        problems = on_threads(work)
+        state = pool.state
+        return problems + expect("left over", (state.usage, len(state.waiters)), (0, 0))
+
+    failing = fx.yield_now().and_then(fx.fail("error"))
+    problems = _owned(fx.Pool.make_with_ttl(failing, min=0, max=2, time_to_live="1 minute"), go)
+    return problems + expect("failures", Counter(got), Counter(error=THREADS * N))
 
 
 def _cache_case() -> list[str]:
@@ -398,6 +418,7 @@ CASES = [
             lambda acquire: fx.Pool.make_with_ttl(acquire, min=0, max=3, time_to_live="1 minute"), 3
         ),
     ),
+    Case("Pool.use when every acquisition fails", (fx.Pool,), _failing_pool_case),
     Case("Cache.get", (fx.Cache,), _cache_case),
     Case("ScopedCache.get", (fx.ScopedCache,), _scoped_cache_case),
     Case("fx.cached", (), _memoized_case),
