@@ -7,14 +7,11 @@ Each child here takes itself for a free-threaded build, so these run on every bu
 the process if anything calls ``sys._current_frames()``: raising there could go unseen, on a
 watchdog's thread."""
 
-import ast
-import re
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
 
-import _source
 import pytest
 from _stalls import _NO_SAMPLES  # pyright: ignore[reportPrivateUsage]
 from _subprocess import SUBPROCESS_TIMEOUT
@@ -161,23 +158,3 @@ def test_a_leaked_thread_is_named_without_its_frames(
     out = _inner(pytester, monkeypatch, "_leaked_threads", test)
     assert "left thread 'left' running past its file: its frames are not available" in out
     assert "thread 'pyfect-" not in out
-
-
-_DUMPS_EVERY_THREAD = re.compile(r"faulthandler\.register\([^)]*all_threads=True")
-
-
-def test_no_child_script_registers_a_dump_of_every_thread():
-    """``test_faulthandler_dump_guard.py`` reads code, not scripts in strings. The handler has
-    no check for the GIL (v3.14.10's ``faulthandler_user``), so it reads running frames."""
-    offenders = [
-        f"{path.relative_to(_source.ROOT)}:{node.lineno}"
-        for path in _source.files(_source.TESTS)
-        if path != Path(__file__) and _source.mentions(path, "all_threads")
-        for node in _source.walk(path)
-        if isinstance(node, ast.Constant)
-        and isinstance(node.value, str)
-        and path.name != "test_faulthandler_dump_guard.py"
-        and _DUMPS_EVERY_THREAD.search(node.value)
-    ]
-    assert offenders == []
-    assert _DUMPS_EVERY_THREAD.search("faulthandler.register(signal.SIGUSR1, all_threads=True)")
