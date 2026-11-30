@@ -17,6 +17,7 @@ from typing import Never
 import pytest
 
 import pyfect as fx
+import pyfect._fiber as fiber_module
 from pyfect.cause import Cause, Interrupt
 
 from . import generate, interpret, oracle, program
@@ -205,3 +206,40 @@ def test_one_interrupt_counted_twice_by_the_hold_is_a_difference(monkeypatch: py
     assert oracle.parity_149(found.answer, effect)
     assert found.repeats_an_interrupt()
     assert oracle.difference(_DECIDED_INTERRUPT, effect) is not None
+
+
+def test_an_interrupt_from_an_unrelated_fiber_is_a_difference(monkeypatch: pytest.MonkeyPatch):
+    """It has the accepted difference's shape and an id of its own, so only the run without
+    the hold tells it apart: nothing here is held, and it is there without the hold too."""
+    stuck: dict[str, program.Json] = {
+        "program": {"op": "QueueHandoff", "id": 1, "capacity": 1, "items": 0, "takes": 1},
+        "budget": oracle.UNLIMITED,
+    }
+    case = oracle.case_from_json(stuck)
+    effect = _answer("interrupt")
+    assert oracle.difference(case, effect) is None
+    record = fiber_module.Fiber._record_interrupt  # pyright: ignore[reportPrivateUsage]
+
+    def with_unrelated(
+        fiber: fx.Fiber[object, object], by: int | None, annotations: fx.Context | None
+    ) -> Cause[Never]:
+        found = record(fiber, by, annotations)
+        fiber._interrupt = Cause((Interrupt(-1), *found.reasons))  # pyright: ignore[reportPrivateUsage]
+        return fiber._interrupt  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(fiber_module.Fiber, "_record_interrupt", with_unrelated)
+    found = interpret.observe(*case)
+    assert oracle.parity_149(found.answer, effect)
+    assert not found.repeats_an_interrupt()
+    assert oracle.difference(case, effect) is not None
+
+
+def test_a_missing_interrupt_is_a_difference():
+    """pyfect may only have more reasons than Effect, never fewer."""
+    case = oracle.case_from_json(
+        {"program": {"op": "Interrupt", "id": 1}, "budget": oracle.UNLIMITED}
+    )
+    assert interpret.answer(*case) == _answer("interrupt", stuck=False)
+    assert oracle.difference(case, _answer("interrupt", "interrupt", stuck=False)) is not None
+    assert oracle.difference(_DECIDED_INTERRUPT, _answer("interrupt", "interrupt")) is None
+    assert oracle.difference(_DECIDED_INTERRUPT, _answer(*["interrupt"] * 3)) is not None
