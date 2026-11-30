@@ -101,6 +101,19 @@ def test_a_fork_into_a_closed_scope_is_interrupted_by_the_forking_fiber_naming_t
     )
 
 
+@testing.effect
+def test_tying_a_fiber_to_a_closed_scope_interrupts_it_naming_the_scope():
+    closed = scope.CloseableScope()
+    yield from closed.close(exit.void)
+    fiber = yield from fx.never.fork(start_immediately=True)
+    fiber.run_in(closed)
+    ex = yield from fiber.await_exit()
+    assert isinstance(ex, Failure)
+    assert ex.cause.interruptors == {fiber.id}
+    (note,) = ex.cause.raisable().__notes__
+    assert note.startswith(f"interrupted by fiber #{fiber.id} because the Scope is closed")
+
+
 def test_tying_a_fiber_to_a_scope_again_moves_it_to_close_first():
     log: list[str] = []
 

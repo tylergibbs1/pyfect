@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 import pyfect as fx
+from pyfect import cause as fx_cause
 from pyfect import exit as fx_exit
 from pyfect import layer
 from pyfect.cause import Die
@@ -275,3 +276,65 @@ def test_async_managed_raises_a_failed_acquire() -> None:
     [(_, ex)] = seen
     assert isinstance(ex, fx.Failure)
     assert ex.cause.squash() is error
+
+
+def test_a_raise_in_an_async_scopes_block_is_the_scopes_defect() -> None:
+    seen, resource = recorder()
+    error = Boom("block")
+
+    async def main() -> None:
+        async with CloseableScope() as scope:
+            await fx.run_async(resource("a").pipe(provide(scope)))
+            raise error
+
+    with pytest.raises(Boom) as raised:
+        asyncio.run(main())
+    assert raised.value is error
+    assert seen == [("a", fx.Failure(fx_cause.die(error)))]
+
+
+def test_async_managed_takes_the_services_the_effect_needs() -> None:
+    class Prefix(fx.Tag[str]):
+        pass
+
+    async def main() -> str:
+        eff = Prefix().map(lambda p: p + "!")
+        async with managed(eff, context=fx.Context.make(Prefix, "hi")) as value:
+            return value
+
+    assert asyncio.run(main()) == "hi!"
+
+
+def test_cancelling_an_async_managed_while_it_acquires_closes_its_scope_as_interrupted() -> None:
+    seen, resource = recorder()
+
+    async def main() -> None:
+        acquiring = asyncio.Event()
+
+        async def block() -> None:
+            waiting = fx.sync(acquiring.set).and_then(fx.never)
+            async with managed(resource("a").and_then(waiting)):
+                pytest.fail("the block must not run")
+
+        task = asyncio.create_task(block())
+        await acquiring.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(main())
+    [(name, ex)] = seen
+    assert name == "a"
+    assert isinstance(ex, fx.Failure)
+    assert ex.cause.has_interrupts_only
+
+
+def test_managed_names_what_it_was_given_instead_of_an_effect() -> None:
+    with pytest.raises(TypeError, match=r"^eff must be an Effect, got int: 5$"):
+        managed(5)  # pyright: ignore[reportArgumentType]
+
+
+def test_exiting_a_managed_that_was_never_entered_says_so() -> None:
+    with pytest.raises(RuntimeError) as raised:
+        managed(fx.succeed(1)).__exit__(None, None, None)
+    assert str(raised.value) == "managed(...) exited before it was entered"
