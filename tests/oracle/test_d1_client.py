@@ -7,7 +7,11 @@ process over a real SQLite database, sent with ``http_client.layer_test``.
 Adapted: "classifies native errors without stable sqlite codes" fails the
 request itself (a ``TransportError``), the HTTP API's equivalent of a
 binding that throws; "names batches with the configured target" answers
-every request with empty results, as Effect's stub binding does.
+every request with empty results, as Effect's stub binding does. The HTTP
+API has no ``prepare`` to throw, so "fails with SqlError when prepare throws
+on raw and unprepared queries" refuses a statement in the two places it can
+be refused: by D1, which answers with an error, and before the request, for
+a parameter that can't be bound; both fail with ``operation`` "execute".
 """
 
 from __future__ import annotations
@@ -86,6 +90,32 @@ def test_classifies_native_errors_without_stable_sqlite_codes_as_unknown_error()
     error = yield from client("SELECT 1").flip()
     assert isinstance(error, SqlError)
     assert isinstance(error.reason, UnknownError)
+
+
+@testing.effect
+def test_fails_with_sql_error_when_prepare_fails_on_raw_and_unprepared_queries():
+    """fails with SqlError when prepare throws on raw and unprepared queries (Effect 4.1.7,
+    #10867)"""
+
+    def body():
+        sql = yield from d1.D1Client()
+        refused = sql("SELECT FROM")
+        queries: list[fx.Effect[object, SqlError]] = [refused.raw, refused.unprepared]
+        for query in queries:
+            error = yield from query.flip()
+            assert isinstance(error.reason, UnknownError)
+            assert error.reason.operation == "execute"
+            assert isinstance(error.reason.cause, d1.D1ApiError)
+
+        unbindable = sql("SELECT {}", object())
+        queries = [unbindable.raw, unbindable.unprepared]
+        for query in queries:
+            error = yield from query.flip()
+            assert isinstance(error.reason, UnknownError)
+            assert error.reason.operation == "execute"
+            assert isinstance(error.reason.cause, TypeError)
+
+    yield from _on_fake(body)
 
 
 @testing.effect
