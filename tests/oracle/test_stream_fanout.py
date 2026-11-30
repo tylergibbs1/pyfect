@@ -550,6 +550,82 @@ class _Flag:
 
 
 @testing.effect(asyncio=True)
+def test_to_async_iterable_overlapping_reads_preserve_buffered_values():
+    """toAsyncIterable - overlapping reads preserve buffered values"""
+    iterator = aiter(stream.range(1, 6, chunk_size=2).to_async_iterable())
+
+    async def both() -> list[int]:
+        return list(await asyncio.gather(anext(iterator), anext(iterator)))
+
+    assert (yield from fx.from_async(both)) == [1, 2]
+
+
+@testing.effect(asyncio=True)
+def test_to_async_iterable_overlapping_reads_of_a_stream_that_waits_drop_nothing():
+    """Effect #10891 where pyfect showed it: a pull that is ready at once never overlaps."""
+    waiting = fx.from_async(lambda: asyncio.sleep(0))
+    source = stream.transform_pull(
+        stream.range(1, 6, chunk_size=2), lambda pull, _: fx.succeed(waiting.and_then(pull))
+    )
+    iterator = aiter(source.to_async_iterable())
+
+    async def six() -> list[int]:
+        return await asyncio.gather(*(anext(iterator) for _ in range(6)))
+
+    assert (yield from fx.from_async(six)) == [1, 2, 3, 4, 5, 6]
+
+
+@testing.effect(asyncio=True)
+def test_to_async_iterable_a_close_made_by_the_first_pull_interrupts_it():
+    """The pull's fiber is known to ``aclose`` before it runs."""
+    interrupted = _Flag()
+    closing: list[asyncio.Task[None]] = []
+
+    def close() -> None:
+        loop = asyncio.get_running_loop()
+        closing.append(asyncio.Task(iterator.aclose(), loop=loop, eager_start=True))
+
+    waiting = fx.never.on_interrupt(fx.sync(interrupted.raise_))
+    source = stream.from_effect(fx.sync(close).and_then(waiting))
+    iterator = aiter(source.to_async_iterable())
+
+    assert (yield from fx.from_async(lambda: _outcome(anext(iterator)))) is _ENDED
+    yield from fx.from_async(lambda: closing[0])
+    assert interrupted.raised
+
+
+@testing.effect(asyncio=True)
+def test_to_async_iterable_closing_ends_every_overlapping_read():
+    """Effect #10891: a read queued behind another ends with it, not never."""
+    started = yield from fx.Deferred[None].make()
+    iterator = aiter(_waiting_forever(started, lambda: None).to_async_iterable())
+
+    reads = [asyncio.ensure_future(_outcome(anext(iterator))) for _ in range(3)]
+    yield from started.wait()
+    yield from fx.from_async(iterator.aclose)
+    outcomes = yield from fx.from_async(lambda: asyncio.gather(*reads))
+    assert all(outcome is _ENDED for outcome in outcomes)
+
+
+@testing.effect(asyncio=True)
+def test_to_async_iterable_a_cancelled_queued_read_lets_the_next_one_read():
+    """A task cancelled while it waits for its turn passes the turn on."""
+    gate = yield from fx.Deferred[None].make()
+    source = stream.from_effect(gate.wait()).flat_map(lambda _: stream.range(1, 3, chunk_size=2))
+    iterator = aiter(source.to_async_iterable())
+
+    async def reads() -> tuple[int, int]:
+        first, cancelled, last = (asyncio.ensure_future(anext(iterator)) for _ in range(3))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        await asyncio.sleep(0)
+        await fx.run_async(gate.succeed(None))
+        return await first, await last
+
+    assert (yield from fx.from_async(reads)) == (1, 2)
+
+
+@testing.effect(asyncio=True)
 def test_to_async_iterable_return_interrupts_an_in_flight_pull():
     """toAsyncIterable - return interrupts an in-flight pull"""
     started = yield from fx.Deferred[None].make()

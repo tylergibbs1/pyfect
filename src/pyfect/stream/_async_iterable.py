@@ -2,10 +2,11 @@
 
 Each ``__aiter__`` starts a fresh run of the stream with a scope of its
 own. ``__anext__`` runs one pull on a root fiber of the running asyncio
-loop; ``aclose()`` (Effect's ``return``) interrupts a pull in flight and
-closes the scope, and ``athrow(error)`` closes it with ``error`` as a
-defect, then raises ``error``. ``async for`` does not close an iterator it
-leaves early: use ``contextlib.aclosing`` for that.
+loop, and overlapping calls take turns; ``aclose()`` (Effect's ``return``)
+interrupts a pull in flight and closes the scope, and ``athrow(error)``
+closes it with ``error`` as a defect, then raises ``error``. ``async for``
+does not close an iterator it leaves early: use ``contextlib.aclosing`` for
+that.
 """
 # pyright: reportPrivateUsage=false
 
@@ -15,7 +16,7 @@ import asyncio
 from collections.abc import Iterator
 from typing import Any, Generic, NoReturn, TypeVar
 
-from pyfect._core import Effect, _Succeed
+from pyfect._core import Effect, _Succeed, _WithFiber
 from pyfect._fiber import Fiber
 from pyfect.context import Context
 from pyfect.exit import Exit, Failure, Success, die
@@ -49,7 +50,16 @@ class StreamAsyncIterable(Generic[A_co]):
 class StreamAsyncIterator(Generic[A_co]):
     """One run of a stream, read item by item. ``aclose()`` stops it."""
 
-    __slots__ = ("_channel", "_chunk", "_closing", "_context", "_fiber", "_pull", "_scope")
+    __slots__ = (
+        "_channel",
+        "_chunk",
+        "_closing",
+        "_context",
+        "_fiber",
+        "_pull",
+        "_reading",
+        "_scope",
+    )
 
     def __init__(self, chunks: StreamChannel[A_co, Any, Any], context: Context) -> None:
         self._channel = chunks
@@ -57,26 +67,29 @@ class StreamAsyncIterator(Generic[A_co]):
         self._scope = CloseableScope()
         self._pull: Effect[tuple[A_co, ...], Any, Any] | None = None
         self._chunk: Iterator[A_co] | None = None
-        self._fiber: Fiber[tuple[A_co, ...], Any] | None = None
+        self._fiber: Fiber[Any, Any] | None = None
+        # Overlapping reads take turns, in order. Closing does not wait for one.
+        self._reading = asyncio.Lock()
         self._closing: asyncio.Task[None] | None = None
 
     def __aiter__(self) -> StreamAsyncIterator[A_co]:
         return self
 
     async def __anext__(self) -> A_co:
+        async with self._reading:
+            return await self._read()
+
+    async def _read(self) -> A_co:
         if self._closing is not None:
             return await self._ended()
         if self._chunk is not None:
             for item in self._chunk:
                 return item
             self._chunk = None
-        fiber = run_fork(self._next_pull(), context=self._context)
-        self._fiber = fiber
         try:
-            ex = await await_fiber(fiber)
+            ex = await await_fiber(run_fork(_WithFiber(self._next_pull), context=self._context))
         finally:
-            if self._fiber is fiber:
-                self._fiber = None
+            self._fiber = None
         if isinstance(ex, Success):
             self._chunk = iter(ex.value)
             return next(self._chunk)
@@ -99,7 +112,9 @@ class StreamAsyncIterator(Generic[A_co]):
         await self._close_reporting(die(error))
         raise error
 
-    def _next_pull(self) -> Effect[tuple[A_co, ...], Any, Any]:
+    def _next_pull(self, fiber: Fiber[Any, Any]) -> Effect[tuple[A_co, ...], Any, Any]:
+        # Set before it pulls, so a close made by the pull itself interrupts it.
+        self._fiber = fiber
         if self._pull is not None:
             return self._pull
 
