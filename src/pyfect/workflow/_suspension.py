@@ -144,8 +144,9 @@ def wrap_activity_result[A, E, R](
 
 def with_pending_activity[A, E, R](effect: Effect[A, E, R]) -> Effect[A, E, R]:
     """Count ``effect`` (a child workflow's execution) as in flight before
-    any of it runs; ``wrap_activity_result`` adopts the registration once
-    the execution is dispatched."""
+    any of it runs. ``wrap_activity_result`` adopts the registration of an
+    awaited child once it is dispatched; a discarded one's is released when
+    its dispatch returns."""
     require_effect(effect, "effect")
 
     def with_context(ctx: Context[Any]) -> Effect[A, E, R]:

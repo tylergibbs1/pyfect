@@ -654,6 +654,35 @@ def test_layer_memory_releases_a_pending_child_registration(mode: str):
 
 
 @testing.effect
+def test_layer_memory_dispatches_a_discarded_child_forked_beside_a_durable_wait():
+    """layerMemory dispatches a discarded child forked beside a durable wait before suspending"""
+    gate = durable_deferred.make("WorkflowEngine/BesideWaitGate")
+    started = False
+    Parent = workflow.make(
+        "WorkflowEngine/BesideWaitParent", payload=EMPTY, idempotency_key=lambda _: "parent"
+    )
+    Child = workflow.make(
+        "WorkflowEngine/BesideWaitChild", payload=EMPTY, idempotency_key=lambda _: "child"
+    )
+
+    def child(_p: Empty, _id: str) -> fx.Effect[None]:
+        nonlocal started
+        started = True
+        return fx.never
+
+    parent_layer = Parent.to_layer(
+        lambda _p, _id: fx.all(
+            [Child.execute({}, discard=True).as_void(), gate.wait()], concurrency="unbounded"
+        ).as_void()
+    )
+
+    def program():
+        execution_id = yield from Parent.execute({}, discard=True)
+        yield from _poll_until_suspended(Parent, execution_id)
+        assert started, "the discarded child must be dispatched"
+
+    yield from fx.gen(program).pipe(_with_engine(parent_layer, Child.to_layer(child)))
+@testing.effect
 def test_discard_returns_the_deterministic_execution_id():
     """WorkflowEngine / discard returns the deterministic execution ID"""
 

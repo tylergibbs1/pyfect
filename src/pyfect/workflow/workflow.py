@@ -225,7 +225,7 @@ class Workflow[P, A, E]:
             run = suspend_effect(lambda: self._execution_id_of(made)).flat_map(run_on)
             # Count the child with its parent before its id is computed, so
             # a sibling that suspends first waits for it to be dispatched.
-            return run if discard else with_pending_activity(run)
+            return with_pending_activity(run)
 
         return suspend_effect(body).with_span(f"{self.tag}.execute", capture_stack_trace=False)
 
