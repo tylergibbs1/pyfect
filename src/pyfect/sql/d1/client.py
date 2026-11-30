@@ -49,9 +49,9 @@ from pyfect.sql.statement import (
     Statement,
     default_transforms,
     make_compiler_sqlite,
-    span_name,
     span_target,
 )
+from pyfect.sql.statement._statement import with_span_name
 from pyfect.tracer._model import Span
 from pyfect.tracer._spans import use_span
 
@@ -215,9 +215,13 @@ class D1ClientService(SqlClientService):
         if not statements:
             return succeed(())
         attributes = self.span_attributes
-        is_batch = len(statements) > 1
-        name = _batch_span_name(attributes) if is_batch else span_name(attributes)
-        return use_span(name, lambda span: self._batch(statements, span), kind="client")
+
+        def named(name: str) -> Effect[tuple[Any, ...], SqlError]:
+            return use_span(name, lambda span: self._batch(statements, span), kind="client")
+
+        if len(statements) > 1:
+            return named(_batch_span_name(attributes))
+        return with_span_name(attributes, named)
 
     def _batch(
         self, statements: Sequence[Statement[Any]], span: Span
