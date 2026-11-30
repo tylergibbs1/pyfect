@@ -291,6 +291,14 @@ class TransactionOptions:
     on_commit_failure: Control | None = None
 
 
+def _entering(
+    services: Context[Any], inner: Context[Any]
+) -> Callable[[Context[Any]], Context[Any]]:
+    """Enter ``inner``, which extends ``services``, keeping what ``begin``
+    added to the fiber's context (a merge would copy an unchanged one)."""
+    return lambda current: inner if current is services else current.merge(inner)
+
+
 class WithTransaction:
     """Runs effects in a transaction (see ``SqlClientService.with_transaction``)."""
 
@@ -363,7 +371,7 @@ class WithTransaction:
             if found_reactivity:
                 inner = inner.add(Reactivity, _DeferredReactivity(reactivity, self._after_commit))
             inner = inner.add(self._semaphore_tag, Semaphore(1)).add(ParentSpan, span)
-            body: Effect[A, E, R] = _Locally(restore(effect), lambda _: inner)
+            body: Effect[A, E, R] = _Locally(restore(effect), _entering(services, inner))
 
             def finish(exit_: Exit[A, E]) -> Effect[A, E | SqlError, R]:
                 buffer.open = False
