@@ -12,10 +12,14 @@ import json
 import re
 import shutil
 from pathlib import Path
+from typing import Never
 
 import pytest
 
-from . import generate, oracle, program
+import pyfect as fx
+from pyfect.cause import Cause, Interrupt
+
+from . import generate, interpret, oracle, program
 
 _CORPUS = oracle.read_corpus()
 
@@ -113,6 +117,22 @@ def test_parity_149_accepts_a_defect_pyfect_keeps_beside_effects_interrupt():
     assert {json.dumps(oracle.case_json(case))} == oracle.PARITY_149
 
 
+@pytest.mark.parametrize("decided", ["Interrupt", "Fail", "Die"])
+def test_parity_149_accepts_any_failure_a_race_decided(decided: str):
+    """The race's racer fails as it starts, so the race is decided in the step that pauses.
+    Effect drops whichever failure it holds there (the pinned Effect answers one interrupt
+    for all three); fuzz run 45118083238 found the interrupt."""
+    case = oracle.case_from_json(
+        {
+            "program": {"op": "RaceAll", "id": 1, "items": [{"op": decided, "id": 2}]},
+            "budget": 6,
+        }
+    )
+    oracle.PARITY_149.clear()
+    assert oracle.difference(case, _answer("interrupt")) is None
+    assert {json.dumps(oracle.case_json(case))} == oracle.PARITY_149
+
+
 def test_parity_149_accepts_nothing_else():
     accepted = oracle.parity_149
     assert accepted(_answer("die:d1", "interrupt"), _answer("interrupt"))
@@ -120,7 +140,68 @@ def test_parity_149_accepts_nothing_else():
     assert not accepted(_answer("die:d1"), _answer())
     assert not accepted(_answer("die:d1", "fail:e1"), _answer("fail:e1"))
     assert not accepted(_answer("die:d1", "die:d2", "interrupt"), _answer("die:d1", "interrupt"))
-    assert not accepted(_answer("fail:e1", "interrupt"), _answer("interrupt"))
+    assert not accepted(_answer("interrupt", "fail:e1"), _answer("interrupt"))
+    assert not accepted(_answer("interrupt"), _answer("interrupt", "interrupt"))
     assert not accepted(_answer("die:d1", "interrupt", stuck=False), _answer("interrupt"))
     log: list[program.Json] = [[0, "", 1, "log", None]]
     assert not accepted(_answer("die:d1", "interrupt", log=log), _answer("interrupt"))
+
+
+# The smallest case: the racer interrupts itself as it starts, deciding the race, and the
+# harness interrupts the starved program in the pause that follows.
+_DECIDED_INTERRUPT = oracle.case_from_json(
+    {
+        "program": {"op": "RaceAll", "id": 1, "items": [{"op": "Interrupt", "id": 2}]},
+        "budget": 6,
+    }
+)
+
+
+def test_a_decided_interrupt_and_the_one_in_the_pause_are_two_fibers():
+    """The two interrupts are the racer's own and the harness's, not one counted twice."""
+    found = interpret.observe(*_DECIDED_INTERRUPT)
+    assert isinstance(found.exit, fx.Failure)
+    by = [r.fiber_id for r in found.exit.cause.reasons if isinstance(r, Interrupt)]
+    assert len(by) == len(set(by)) == 2
+    assert None not in by
+    assert not found.repeats_an_interrupt()
+
+
+def test_without_the_hold_pyfect_drops_a_decided_interrupt_as_effect_does():
+    """The hold is all that makes the answers differ, and is back on afterwards."""
+    with interpret.dropping_decided():
+        assert interpret.answer(*_DECIDED_INTERRUPT) == _answer("interrupt")
+    assert interpret.answer(*_DECIDED_INTERRUPT) == _answer("interrupt", "interrupt")
+
+
+def test_an_interrupt_the_hold_does_not_explain_is_a_difference(monkeypatch: pytest.MonkeyPatch):
+    """A second interrupt with no decided result held is a bug, whatever its shape."""
+    case = oracle.case_from_json(
+        {"program": {"op": "Interrupt", "id": 1}, "budget": oracle.UNLIMITED}
+    )
+    effect = _answer("interrupt", stuck=False)
+    assert oracle.difference(case, effect) is None
+    doubled = interpret.Observed(_answer("interrupt", "interrupt", stuck=False), None)
+    assert oracle.parity_149(doubled.answer, effect)
+    monkeypatch.setattr(oracle, "observe", lambda *_: doubled)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    assert oracle.difference(case, effect) is not None
+
+
+def test_one_interrupt_counted_twice_by_the_hold_is_a_difference(monkeypatch: pytest.MonkeyPatch):
+    """Dropping the hold makes the answers agree here too, so the fiber ids decide: a held
+    failure that gains its own interrupt again isn't the accepted difference."""
+
+    merge = Cause[object].add_interrupts
+
+    def twice(cause: Cause[object], interrupts: Cause[Never]) -> Cause[object]:
+        merged = merge(cause, interrupts)
+        return merged if merged is cause else Cause((*merged.reasons, *interrupts.reasons))
+
+    monkeypatch.setattr(Cause, "add_interrupts", twice)
+    effect = _answer("interrupt")
+    with interpret.dropping_decided():
+        assert interpret.answer(*_DECIDED_INTERRUPT) == effect
+    found = interpret.observe(*_DECIDED_INTERRUPT)
+    assert oracle.parity_149(found.answer, effect)
+    assert found.repeats_an_interrupt()
+    assert oracle.difference(_DECIDED_INTERRUPT, effect) is not None

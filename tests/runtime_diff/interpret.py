@@ -12,12 +12,18 @@ once the clock had passed every sleep (it is interrupted then).
 from __future__ import annotations
 
 from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import reduce
 from typing import Any, cast
 
+import pytest
+
 import pyfect as fx
+import pyfect._fiber as fiber_module
 from pyfect import testing
-from pyfect.cause import Cause, Die, Fail
+from pyfect._effect_base import Step
+from pyfect.cause import Cause, Die, Fail, Interrupt
 from pyfect.errors import TaggedError
 
 from .program import (
@@ -486,10 +492,50 @@ class _Run:
         return go
 
 
+@dataclass(frozen=True, slots=True)
+class Observed:
+    """A run's answer, and its exit with the fiber ids the answer leaves out (``None`` when
+    the program never ended)."""
+
+    answer: Json
+    exit: fx.Exit[Any, Any] | None
+
+    def repeats_an_interrupt(self) -> bool:
+        """Whether one fiber's interrupt is in the exit's cause more than once."""
+        if not isinstance(self.exit, fx.Failure):
+            return False
+        cause = cast("fx.Failure[object]", self.exit).cause
+        by = [r.fiber_id for r in cause.reasons if isinstance(r, Interrupt)]
+        return len(set(by)) < len(by)
+
+
+class _Undecided(fiber_module._Yielded):  # pyright: ignore[reportPrivateUsage]
+    """A pause whose result an interrupt drops, decided or not, as Effect's are."""
+
+    __slots__ = ()
+
+    def __init__(self, step: Step, *, ops: int, decided: bool) -> None:
+        super().__init__(step, ops=ops, decided=False)
+
+
+@contextmanager
+def dropping_decided() -> Generator[None]:
+    """Only pyfect's hold on a decided result (``_Yielded.decided``) is off."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fiber_module, "_Yielded", _Undecided)
+        yield
+
+
 def answer(program: Expr, budget: int) -> Json:
+    """``observe``'s answer."""
+    return observe(program, budget).answer
+
+
+def observe(program: Expr, budget: int) -> Observed:
     """Run ``program`` under ``MaxOpsBeforeYield`` ``budget`` as the oracle
     does and answer as it does."""
     run = _Run()
+    ended: list[fx.Exit[Any, Any]] = []
 
     @fx.gen
     def main() -> Generator[Eff, Any, Json]:
@@ -509,6 +555,8 @@ def answer(program: Expr, budget: int) -> Json:
         # here: a starved program still running goes on logging after this, while
         # ``run_blocking_exit`` runs the tasks already queued, and in Effect after it answers.
         log = list(run.log)
+        if done is not None:
+            ended.append(done)
         return {"exit": None if done is None else exit_json(done), "log": log, "stuck": stuck}
 
     eff = main.pipe(fx.provide_service(fx.MaxOpsBeforeYield, 2**53 - 1)).pipe(
@@ -516,5 +564,6 @@ def answer(program: Expr, budget: int) -> Json:
     )
     ex = fx.run_blocking_exit(eff)
     if isinstance(ex, fx.Success):
-        return cast("Json", cast("fx.Success[object]", ex).value)
-    return {"crashed": str(cast("fx.Failure[object]", ex).cause.pretty())}
+        found = cast("Json", cast("fx.Success[object]", ex).value)
+        return Observed(found, ended[0] if ended else None)
+    return Observed({"crashed": str(cast("fx.Failure[object]", ex).cause.pretty())}, None)

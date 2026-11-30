@@ -16,7 +16,7 @@ from typing import IO, Self, cast
 
 import _effect_ref
 
-from .interpret import answer
+from .interpret import Observed, dropping_decided, observe
 from .program import Case, Json, from_json, to_json
 
 INTERPRETER = Path(__file__).with_name("effect_interpreter.ts")
@@ -87,11 +87,12 @@ PARITY_149: set[str] = set()
 
 
 def parity_149(mine: Json, effect: Json) -> bool:
-    """Whether the answers differ only as docs/PARITY.md's "A decided result lost at a
-    step-budget pause" says they may: Effect can auto-yield holding a decided defect and an
-    interrupt drops it, while pyfect never pauses there. So Effect's cause has an interrupt
-    and no defect, pyfect's is the same with one or more defects added, and nothing else
-    differs."""
+    """Whether the answers have the shape of docs/PARITY.md's "A decided result lost at a
+    step-budget pause": Effect can auto-yield holding a decided failure (of any kind) and an
+    interrupt drops it, while pyfect keeps it. So pyfect's cause is the decided reasons and
+    then Effect's, which has an interrupt and no defect, and nothing else differs.
+
+    Any extra reason has this shape, so ``difference`` also asks for its cause."""
     if not (isinstance(mine, dict) and isinstance(effect, dict)):
         return False
     mine_exit, effect_exit = mine.get("exit"), effect.get("exit")
@@ -102,32 +103,36 @@ def parity_149(mine: Json, effect: Json) -> bool:
         return False
     if {**mine, "exit": None} != {**effect, "exit": None}:
         return False
-
-    def died(reason: Json) -> bool:
-        return isinstance(reason, list) and reason[:1] == ["die"]
-
-    kept = [reason for reason in mine_cause if not died(reason)]
     return (
         ["interrupt"] in effect_cause
-        and not any(died(reason) for reason in effect_cause)
-        and len(kept) < len(mine_cause)
-        and kept == effect_cause
+        and not any(isinstance(r, list) and r[:1] == ["die"] for r in effect_cause)
+        and len(mine_cause) > len(effect_cause)
+        and mine_cause[-len(effect_cause) :] == effect_cause
     )
+
+
+def _held_a_decided_failure(case: Case, mine: Observed, effect: Json) -> bool:
+    """Whether pyfect's hold on decided results is what makes ``mine`` differ: it has the
+    difference's shape, the same run without the hold answers exactly as Effect, and no
+    fiber's interrupt is counted twice, which the hold itself could be what does."""
+    if not parity_149(mine.answer, effect) or mine.repeats_an_interrupt():
+        return False
+    with dropping_decided():
+        return observe(*case).answer == effect
 
 
 def difference(case: Case, effect: Json) -> str | None:
     """How pyfect's answer for ``case`` differs from Effect's, if it does, apart from the
-    difference ``parity_149`` accepts (counted in ``PARITY_149``)."""
-    program, budget = case
-    mine = answer(program, budget)
-    if mine == effect:
+    difference docs/PARITY.md accepts (counted in ``PARITY_149``)."""
+    mine = observe(*case)
+    if mine.answer == effect:
         return None
-    if parity_149(mine, effect):
+    if _held_a_decided_failure(case, mine, effect):
         PARITY_149.add(json.dumps(case_json(case)))
         return None
     return (
         f"case:    {json.dumps(case_json(case))}\n"
-        f"pyfect:  {json.dumps(mine)}\n"
+        f"pyfect:  {json.dumps(mine.answer)}\n"
         f"Effect:  {json.dumps(effect)}"
     )
 
