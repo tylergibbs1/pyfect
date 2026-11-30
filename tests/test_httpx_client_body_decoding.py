@@ -49,9 +49,14 @@ def _get(body: bytes, encoding: str, limit: int | None) -> tuple[Result[bytes, A
         return (yield from response.bytes_)
 
     layer = httpx_client.layer_with(transport=httpx.MockTransport(handler))
+
+    def run() -> Result[bytes, Any]:
+        return fx.run_blocking(fx.scoped(read()).pipe(fx.provide(layer)).result())
+
+    run()  # the first request in a process imports modules, which are no part of its peak
     tracemalloc.start()
     try:
-        outcome = fx.run_blocking(fx.scoped(read()).pipe(fx.provide(layer)).result())
+        outcome = run()
         _current, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
