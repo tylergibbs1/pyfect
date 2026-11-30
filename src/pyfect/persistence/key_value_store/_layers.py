@@ -7,6 +7,7 @@ import urllib.parse
 from collections.abc import Callable, Generator, MutableMapping
 from typing import Any
 
+from pyfect._binary_codecs import utf8_text
 from pyfect._concurrency import for_each
 from pyfect._core import Effect
 from pyfect._js import text_encode
@@ -118,7 +119,12 @@ def layer_file_system(
             return with_key_path(
                 "get",
                 key,
-                lambda p: fs.read_file_string(p).catch_all(missing_or_fail("get", key)),
+                # Not ``read_file_string``, which drops a leading U+FEFF.
+                lambda p: (
+                    fs.read_file(p)
+                    .map(lambda data: utf8_text(data, ignore_bom=True))
+                    .catch_all(missing_or_fail("get", key))
+                ),
             )
 
         def get_bytes(key: str) -> Effect[bytes | None, KeyValueStoreError]:
