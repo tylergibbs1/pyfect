@@ -13,7 +13,7 @@ from pyfect.deferred import Deferred
 from pyfect.exit import Failure
 from pyfect.schema import getter as G
 from pyfect.schema import transformation as T
-from pyfect.schema.issue import InvalidValue
+from pyfect.schema.issue import Composite, InvalidValue
 
 
 def _decoding(getter: G.Getter[str, str]) -> S.Bottom[str, str]:
@@ -73,6 +73,29 @@ def test_a_child_that_wakes_the_deciding_one_and_mismatches_adds_nothing():
 
     assert isinstance(exit, Failure)
     assert _messages(exit.cause) == ["first\n  at [0]"]
+
+
+# Recorded from Effect 4.1.5 under Node with the same schema: the deciding mismatch first.
+@testing.live
+def test_an_uninterruptible_child_that_dies_after_the_deciding_one_adds_its_defect():
+    boom = RuntimeError("boom")
+
+    def mismatch(value: str, _: object) -> fx.Effect[str, InvalidValue]:
+        return fx.yield_now().and_then(fx.fail(InvalidValue({"message": "bad"})))
+
+    def die_late(value: str, _: object) -> fx.Effect[str]:
+        return fx.sleep("20 millis").and_then(fx.die(boom)).uninterruptible()
+
+    schema = S.Tuple(
+        _decoding(G.transform_effect(mismatch)), _decoding(G.transform_effect(die_late))
+    )
+    exit = yield from S.decode_unknown_effect(schema)(("a", "b"), concurrency=2).exit()
+
+    assert isinstance(exit, Failure)
+    decided, late = exit.cause.reasons
+    assert isinstance(decided, Die)
+    assert isinstance(decided.defect, Composite)
+    assert late == Die(boom)
 
 
 def test_synchronous_children_after_the_last_effectful_one_are_parsed_once():
