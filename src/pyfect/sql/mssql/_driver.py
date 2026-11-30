@@ -50,6 +50,9 @@ class ConnectOptions:
     trust_server: bool
     connect_timeout: Duration
     cancel_timeout: Duration
+    request_timeout: Duration | None
+    """How long a request waits for its first response packet; ``None``: no
+    limit."""
     connection_retry_interval: Duration
     max_retries_on_transient_errors: int
 
