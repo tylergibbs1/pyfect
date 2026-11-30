@@ -2,11 +2,16 @@
 a fiber that has not started never runs its body, a fiber that interrupts
 itself stops at its next step, and a parked fiber is woken at once."""
 
+import threading
 from collections.abc import Callable
 from typing import Never, assert_type
 
+import pytest
+
 import pyfect as fx
+from pyfect._fiber import _MAX_NESTED_RUNS  # pyright: ignore[reportPrivateUsage]
 from pyfect.cause import Fail, Interrupt
+from pyfect.scope import fork_in, fork_scoped
 from pyfect.testing import run_test as run
 
 
@@ -280,3 +285,105 @@ def test_an_uninterruptible_wait_resumed_before_an_interrupt_finishes_its_run():
         return (yield from fiber.await_exit())
 
     assert run(program) == fx.Success("done")
+
+
+# --- every way a start waits (Effect #10819) ------------------------------------------------
+
+type _Body = fx.Effect[None]
+type _Forked = fx.Effect[fx.Fiber[None, Never], Never, fx.Scope]
+
+
+_DEFERRED: dict[str, Callable[[_Body], _Forked]] = {
+    "fork": lambda body: body.fork(),
+    "fork_daemon": lambda body: body.fork_daemon(),
+    "fork_in": lambda body: fx.Scope().flat_map(lambda scope: fork_in(body, scope)),
+    "fork_scoped": fork_scoped,
+}
+
+
+def _on_another_thread(f: Callable[[], None]) -> None:
+    thread = threading.Thread(target=f)
+    thread.start()
+    thread.join()
+
+
+class _ChildrenYield(fx.MixedScheduler):
+    """Pauses every fiber but the first one it is asked about before each op, so the
+    interrupt's evaluation would pause as in Effect's test, and the parent never does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._parent: int | None = None
+
+    def should_yield(self, fiber: fx.Fiber[object, object]) -> bool:
+        if self._parent is None:
+            self._parent = fiber.id
+        return fiber.id != self._parent
+
+
+@pytest.mark.parametrize("children_yield", [False, True])
+@pytest.mark.parametrize("how", list(_DEFERRED))
+def test_no_deferred_start_runs_a_body_interrupted_on_its_own_thread(
+    how: str, children_yield: bool
+):
+    """However the child's start waits, and though the child pauses before every op, its
+    body never runs and it exits interrupted (Effect #10819)."""
+    ran: list[str] = []
+    body = fx.sync(lambda: ran.append("body"))
+    at_interrupt: list[list[str]] = []
+
+    def interrupt(fiber: fx.Fiber[None, Never]) -> fx.Fiber[None, Never]:
+        at_interrupt.append(list(ran))
+        fiber.interrupt_as_unsafe(None)
+        return fiber
+
+    program = fx.scoped(_DEFERRED[how](body).map(interrupt).flat_map(lambda f: f.await_exit()))
+    if children_yield:
+        program = program.pipe(fx.provide_service(fx.CurrentScheduler, _ChildrenYield()))
+    ex = run(program)
+    assert at_interrupt == [[]], "the child had started"
+    assert ran == []
+    assert isinstance(ex, fx.Failure) and ex.cause.reasons == (Interrupt(None),)
+
+
+def test_a_start_past_the_nesting_limit_does_not_run_an_interrupted_body():
+    """As above, for a root fiber whose immediate start waits for the innermost run."""
+    ran: list[str] = []
+    body = fx.sync(lambda: ran.append("body"))
+
+    def fork_and_interrupt() -> fx.Fiber[None, Never]:
+        fiber = fx.run_fork(body)
+        assert ran == []
+        fiber.interrupt_as_unsafe(None)
+        return fiber
+
+    def nested(depth: int) -> fx.Effect[fx.Fiber[None, Never]]:
+        if depth == 0:
+            return fx.sync(fork_and_interrupt)
+        inner = fx.suspend(lambda: nested(depth - 1))
+        return inner.fork_daemon(start_immediately=True).flat_map(lambda f: f.join())
+
+    ex = run(nested(_MAX_NESTED_RUNS + 1).flat_map(lambda fiber: fiber.await_exit()))
+    assert ran == []
+    assert isinstance(ex, fx.Failure) and ex.cause.reasons == (Interrupt(None),)
+
+
+@pytest.mark.parametrize("budget", [1, 2, 3, 2048])
+@pytest.mark.parametrize("how", list(_DEFERRED))
+def test_an_interrupt_from_another_thread_before_a_deferred_start_is_not_lost(
+    how: str, budget: int
+):
+    """An interrupt from another thread is scheduled, so it lands at the child's first
+    wait at the latest, never after it."""
+    after: list[str] = []
+    body = fx.never.ensuring(fx.void).and_then(fx.sync(lambda: after.append("after")))
+
+    def interrupt(fiber: fx.Fiber[None, Never]) -> fx.Fiber[None, Never]:
+        _on_another_thread(lambda: fiber.interrupt_as_unsafe(None))
+        return fiber
+
+    forked = _DEFERRED[how](body).map(interrupt)
+    program = fx.scoped(forked.flat_map(lambda fiber: fiber.await_exit()))
+    ex = run(program.pipe(fx.provide_service(fx.MaxOpsBeforeYield, budget)))
+    assert after == []
+    assert isinstance(ex, fx.Failure) and ex.cause.reasons == (Interrupt(None),)
