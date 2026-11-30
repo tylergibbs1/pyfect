@@ -159,6 +159,16 @@ _NO_SAMPLES = (
 """What a report says where it would have used ``_current_threads``."""
 
 
+def _as_text(top: FrameType) -> tuple[Frame, ...]:
+    frames: list[Frame] = []
+    frame: FrameType | None = top
+    while frame is not None and len(frames) < _MOST_FRAMES:
+        code = frame.f_code
+        frames.append(Frame(code.co_filename, frame.f_lineno or 0, code.co_name))
+        frame = frame.f_back
+    return tuple(frames)
+
+
 def _current_threads() -> list[DumpedThread] | None:
     """Every thread's stack, through ``sys._current_frames()``, read under the GIL; ``None`` on
     a free-threaded build. As text (``Frame``): holding the frames would keep what a finished
@@ -167,17 +177,12 @@ def _current_threads() -> list[DumpedThread] | None:
         if current is None:
             return None
         me = threading.get_ident()
-        threads: list[DumpedThread] = []
-        for ident, top in current.items():
-            frames: list[Frame] = []
-            frame: FrameType | None = top
-            while frame is not None and len(frames) < _MOST_FRAMES:
-                code = frame.f_code
-                frames.append(Frame(code.co_filename, frame.f_lineno or 0, code.co_name))
-                frame = frame.f_back
-            if frames:
-                threads.append(DumpedThread(f"{ident:#018x}", ident == me, tuple(frames)))
-        return threads
+        # No frame in a local: this one's own is among them, and would be a cycle.
+        return [
+            DumpedThread(f"{ident:#018x}", ident == me, frames)
+            for ident in current
+            if (frames := _as_text(current[ident]))
+        ]
 
 
 def _cpu_wanted(ident: int) -> float | None:

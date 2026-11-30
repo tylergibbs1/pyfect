@@ -9,6 +9,7 @@ watchdog's thread."""
 
 # pyright: reportPrivateUsage=false
 
+import contextlib
 import gc
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import threading
 import weakref
 from collections.abc import Callable
 from pathlib import Path
+from types import FrameType
 
 import _leaked_threads
 import _stalls
@@ -25,6 +27,7 @@ from _stalls import _NO_SAMPLES
 from _subprocess import SUBPROCESS_TIMEOUT
 
 from pyfect import _blocking_watchdog
+from pyfect._frames import current_frames, free_threaded
 
 _READ_FRAMES = 70
 
@@ -200,6 +203,7 @@ def test_reading_the_frames_keeps_no_threads_values_alive(
     thread = threading.Thread(target=hold)
     thread.start()
     ready.wait()
+    was_enabled = gc.isenabled()
     gc.collect()
     gc.disable()
     try:
@@ -209,4 +213,96 @@ def test_reading_the_frames_keeps_no_threads_values_alive(
         assert held[0]() is None
     finally:
         finish.set()
-        gc.enable()
+        thread.join()
+        if was_enabled:
+            gc.enable()
+
+
+def _raises(*_: object, **__: object) -> None:
+    raise ZeroDivisionError
+
+
+def _leftover_frames(call: Callable[[], object]) -> list[str]:
+    """The functions whose frames ``call`` left to the garbage collector."""
+    was_enabled = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    gc.set_debug(gc.DEBUG_SAVEALL)
+    try:
+        with contextlib.suppress(ZeroDivisionError):
+            call()
+        gc.collect()
+        return [o.f_code.co_name for o in gc.garbage if isinstance(o, FrameType)]
+    finally:
+        gc.set_debug(0)
+        gc.garbage.clear()
+        if was_enabled:
+            gc.enable()
+
+
+@pytest.mark.parametrize("on_new_thread", [False, True])
+@pytest.mark.parametrize("raising", [False, True])
+@pytest.mark.parametrize("reader", ["stalls", "blocking_watchdog", "leaked_threads"])
+def test_a_reader_leaves_no_frame_to_the_garbage_collector(
+    reader: str, raising: bool, on_new_thread: bool, monkeypatch: pytest.MonkeyPatch
+):
+    finish = threading.Event()
+    other = threading.Thread(target=finish.wait, name="left")
+    other.start()
+    reads: dict[str, tuple[Callable[[], object], object, str]] = {
+        "stalls": (_stalls._current_threads, _stalls, "DumpedThread"),
+        "blocking_watchdog": (
+            lambda: _blocking_watchdog._running(other.ident or -1, sys._getframe()),
+            _blocking_watchdog,
+            "_step",
+        ),
+        "leaked_threads": (lambda: _leaked_threads._running(other), _leaked_threads, "_parked"),
+    }
+    read, module, called = reads[reader]
+    if raising:
+        monkeypatch.setattr(module, called, _raises)
+
+    def on_thread():
+        def body():
+            with contextlib.suppress(ZeroDivisionError):
+                read()
+
+        thread = threading.Thread(target=body)
+        thread.start()
+        thread.join()
+
+    try:
+        assert _leftover_frames(on_thread if on_new_thread else read) == []
+    finally:
+        finish.set()
+        other.join()
+
+
+def _returns_early(seen: list[object]) -> None:
+    with current_frames() as frames:
+        seen.append(frames)
+        return
+
+
+def _raises_inside(seen: list[object]) -> None:
+    with contextlib.suppress(ZeroDivisionError), current_frames() as frames:
+        seen.append(frames)
+        raise ZeroDivisionError
+
+
+def _is_closed(seen: list[object]) -> None:
+    def generator():
+        with current_frames() as frames:
+            seen.append(frames)
+            yield
+
+    suspended = generator()
+    next(suspended)
+    suspended.close()
+
+
+@pytest.mark.parametrize("leave", [_returns_early, _raises_inside, _is_closed])
+def test_the_frames_are_emptied_however_the_block_ends(leave: Callable[[list[object]], None]):
+    seen: list[object] = []
+    leave(seen)
+    assert seen == [None if free_threaded() else {}]
