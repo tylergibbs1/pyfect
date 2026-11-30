@@ -115,6 +115,67 @@ def test_preload_acquires_the_resource_when_the_layer_ref_is_created():
     assert released == [1]
 
 
+@testing.live
+def test_invalidate_rebuilds_while_an_earlier_borrower_holds_its_context():
+    """invalidate rebuilds while an earlier borrower holds its context"""
+    acquired: list[int] = []
+    released: list[int] = []
+    resource_live = make_layer(acquired, released)
+    ref = yield from fx.LayerRef.make(resource_live)
+
+    @fx.gen
+    def program():
+        provided = yield from Resource()
+        borrower_scope = fx.CloseableScope()
+        borrowed = yield from ref.context_effect().pipe(
+            fx.provide_service(fx.Scope, borrower_scope)
+        )
+
+        yield from ref.invalidate()
+        fresh = yield from fx.scoped(ref.context_effect())
+        assert released == [3]
+
+        yield from borrower_scope.close(fx.Success(None))
+        assert released == [3, 2]
+        return [provided.id, borrowed.get(Resource).id, fresh.get(Resource).id]
+
+    assert (yield from program.pipe(fx.provide(resource_live))) == [1, 2, 3]
+    assert released == [3, 2, 1]
+
+
+class Shared(fx.Tag[int]): ...
+
+
+class SharedDepRef(fx.LayerRefService[Resource]): ...
+
+
+@testing.effect
+def test_invalidate_shares_parent_memoized_dependencies_across_rebuilds():
+    """invalidate shares parent-memoized dependencies across rebuilds"""
+    shared_builds: list[None] = []
+    shared = layer.effect(Shared, fx.sync(lambda: shared_builds.append(None)).as_(1))
+    resource_live = make_layer([], [])
+    needs_shared = layer.unwrap(Shared().map(lambda _: resource_live))
+    ref_live = SharedDepRef.layer(needs_shared.pipe(layer.provide(shared))).pipe(
+        layer.provide(shared)
+    )
+
+    @fx.gen
+    def program():
+        borrower_scope = fx.CloseableScope()
+        first = yield from SharedDepRef.context_effect().pipe(
+            fx.provide_service(fx.Scope, borrower_scope)
+        )
+        yield from SharedDepRef.invalidate()
+        second = yield from fx.scoped(SharedDepRef.context_effect())
+        assert first.get(Resource).id == 1
+        assert second.get(Resource).id == 2
+        assert len(shared_builds) == 1
+        yield from borrower_scope.close(fx.Success(None))
+
+    yield from program.pipe(fx.provide(ref_live))
+
+
 class ResourceRef(fx.LayerRefService[Resource]): ...
 
 

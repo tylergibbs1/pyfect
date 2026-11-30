@@ -95,9 +95,11 @@ class LayerRef[I = Unsubscripted, E = Never]:
 
         def body():
             context: Context = yield from _WithFiber(lambda fiber: _Succeed(fiber._context))
-            memo_map = fork_or_create(context)
+            # A fork of the memo map the ref was made with for each build, so a
+            # rebuild doesn't reuse a build still borrowed. ``layer.build()``
+            # would inherit the borrower's memo map.
             build: Effect[Context, Any, Any] = Scope().flat_map(
-                lambda scope: layer.build_with_memo_map(memo_map, scope)
+                lambda scope: layer.build_with_memo_map(fork_or_create(context), scope)
             )
             rc_ref = yield from RcRef.make(build, idle_time_to_live=idle_time_to_live)
             ref: LayerRef[Any, Any] = LayerRef(rc_ref)
