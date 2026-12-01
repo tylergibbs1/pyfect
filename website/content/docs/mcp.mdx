@@ -84,11 +84,6 @@ connecting and each `list_tools`, `list_prompts` or `list_resources` scan. `call
 `get_prompt` and `read_resource` wait as long as the server takes, as in Effect, unless you
 pass them a `timeout=` of their own, as the `call_tool` below does.
 
-`list_tools_with_cache_hint` lists the same tools with the server's `cache_hint` for them, on
-2026-07-28 only (it is `None` before, or when the server does not offer tools). `ttl_ms` is
-how many milliseconds the server says the whole list stays fresh, the lowest of its pages, and
-`cache_scope` is `"public"` only if every page is. The client caches nothing itself.
-
 <CodeOutput>
 
 <include meta='title="calculator.py"'>../../snippets/mcp/calculator.py</include>
@@ -96,6 +91,50 @@ how many milliseconds the server says the whole list stays fresh, the lowest of 
 <include lang="text">../../snippets/mcp/calculator.out</include>
 
 </CodeOutput>
+
+`list_tools_with_cache_hint` lists the same tools with the server's `cache_hint` for them, on
+2026-07-28 only (it is `None` before, or when the server does not offer tools). `ttl_ms` is
+how many milliseconds the server says the whole list stays fresh, the lowest of its pages, and
+`cache_scope` is `"public"` only if every page is. The client caches nothing itself.
+
+To cache the list in your app, follow the
+[2026-07-28 spec's rules](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching).
+What is marked as our advice isn't in the spec:
+
+- **Who can share a list.** A `"private"` list may be reused only in the same authorization
+  context, and must not be shared with another: "a different access token requires a different
+  cache". A `"public"` list may be served to any user. A list without a hint is not `"public"`:
+  don't share it (our advice). Also keep apart the lists of different servers, and of clients
+  with different settings, such as the transport, protocol or extensions (our advice). The spec
+  says only that a cached list must not answer a request whose method, or parameters that
+  affect the result, differ.
+- **When `ttl_ms` starts.** Each page should count as fresh for its TTL from when it arrived. A
+  list of several pages takes longer to load, and its one hint doesn't say when each arrived.
+  Count from before the call, so the list doesn't outlive its first page (our advice).
+- **A `ttl_ms` of 0, or no hint.** A list with 0 should count as stale at once, and you may
+  fetch it every time you need it. `None` means there was no hint. If a server sends no TTL, the
+  spec says clients should assume 0 and rely on their own rules or on notifications. Don't keep
+  the list in either case (our advice).
+- **Earlier changes.** A list-changed notification makes a cached list stale at once, but this
+  client doesn't pass those on, so a cached list can be out of date until its time is up. You
+  may fetch it sooner, such as when a call fails because its tool is gone.
+
+A hint doesn't replace access checks. The server must make its own, and must not rely on
+`cacheScope` alone.
+
+The cache below shares no list between access tokens, not even a `"public"` one. It keeps
+nothing without a hint, with no time left, or when a request fails or is interrupted.
+
+<include meta='title="tool_list_cache.py"'>../../snippets/mcp/tool_list_cache.py</include>
+
+- Your app makes the key's ids. `authorization` stays the same for one access token and changes
+  when the token does, even on a refresh. Never use the token or anything made from it.
+- `client_for` must return the client connected to that server with that token.
+- Calls for one key at the same time share one request, even if its `ttl_ms` is 0. With `get`,
+  an older list can't replace a newer one. The cache's `refresh` doesn't promise that.
+- It keeps at most 100 lists, but doesn't limit their size or the requests in progress. Callers
+  share a list's tools, so don't change them.
+- Expiry uses the `Clock`'s wall time, so setting the clock back keeps a list for longer.
 
 `mcp_client.toolkit(client, prefix)` gives the server's tools as a toolkit with their
 handlers, so `generate_text(prompt, toolkit=...)` lets a model call another program's
