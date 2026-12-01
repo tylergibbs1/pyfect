@@ -1,5 +1,108 @@
 # Changelog
 
+## 0.7.1 (2026-12-01)
+
+### Fixed
+
+- Anthropic: a `text/plain` file given as a base64 `data:` URL is decoded. Its URL was sent as
+  the document's text. One that isn't valid base64 fails with `InvalidUserInputError` before any
+  request. Text bytes that aren't valid UTF-8 get U+FFFD where they raised
+  `UnicodeDecodeError`, and a leading byte-order mark is dropped (Effect #10896).
+- `Stream.to_async_iterable`: overlapping `anext()` calls take turns, so none drops a value,
+  and closing the iterator ends all of them (Effect #10891).
+- On free-threaded Python, `PYFECT_WARN_BLOCKING` could crash the process, since its watchdog
+  reads frames that other threads are running. It now gives no warnings there, even with
+  `PYTHON_GIL=1`: `import pyfect` prints a line saying the option is not available, and a
+  standard (GIL) build still finds blocking steps.
+- `Chat` history has the result of an approved or denied tool call before the answer the model
+  gave from it. It came after the answer, apart from its call, so the next request sent the
+  provider a call without its result. `prompt.from_response_parts` puts such results in a tool
+  message before the assistant message (Effect #10836). A chat saved earlier keeps the old order.
+- An entity that disables its keep-alive and enables it again at once (`keep_alive(False)` then
+  `keep_alive(True)`) stays alive. The second enable was answered as redundant and the first was
+  released, so the entity could idle out while it held its resource (Effect #10883).
+- `SqlMessageStorage` no longer stores a reply that arrives after `delete_processed` removed its
+  request. Retention never deleted those replies (Effect #10985). 0.7.0 runners lack the check,
+  so during a rolling upgrade they can still store such replies: the fix is complete once every
+  runner is updated. It doesn't remove replies stored that way earlier, and `delete_processed`
+  still doesn't either.
+- Cluster `MessageStorage.register_reply_handler`: a request whose last waiter was interrupted no
+  longer leaves an empty entry behind, which grew memory by one entry per such request (Effect
+  #10812).
+- When a shard moves to another runner, a workflow waiting on an activity its old runner will not
+  start hands off as soon as that runner's running activities finish. It used to hold the shard
+  until `entity_termination_timeout` (Effect #10908).
+- `cron.next`, `cron.prev`, `cron.sequence` and `schedule.cron` follow the system zone's DST
+  changes when neither the cron nor the input names a zone. They kept the offset of the
+  current time, so a match after a change came an hour off (Effect #10936).
+- `LayerRef` rebuilds its layer after `invalidate` or `refresh` while an earlier borrower
+  still holds the previous build, instead of reusing it (Effect #10902).
+- `mcp_server`: a tool, resource, resource template or prompt is listed as it was registered.
+  Changing a tool's `Meta`, a raw JSON Schema's nested values or a descriptor passed to
+  `McpServer.add_tool` (and the other `add_` methods) afterwards changed what clients saw
+  (from Effect #10982).
+- `mcp_server.layer_http` says why it refuses a request, in a JSON-RPC error body: a disallowed
+  `Origin` (403), `Content-Type` (415), `Accept` (406), an unknown or ended session (404) and a
+  refused batch (400) had an empty one, and so did a refused `DELETE`. An unsupported version's
+  message lists the supported ones, on every transport. One status changes: a batch whose only
+  problem is its unknown or ended session is answered 404 instead of 400, as a single message
+  is and as MCP 2025-03-26 requires, so the client knows to start a new session (from Effect
+  #10941).
+- `mcp_server.register_toolkit`: a handler's `InvalidParams` that its tool doesn't declare
+  reaches the client with its message, as from `add_tool`. It was logged and answered as an
+  internal server error. A declared one is answered as before (from Effect #10942).
+- MySQL: writes that returned success could be lost on servers where autocommit is off by
+  default (`autocommit=0`). **Affected:** apps using `pyfect.sql.mysql` on such a server with
+  the default `autocommit`, or `autocommit=True`. Plain and prepared writes outside a
+  transaction were never committed, so they were lost when their connection closed. Writes
+  inside a `with_transaction` were committed, but plain writes after it were lost. An
+  `init_command` that only set the time zone didn't prevent the loss. The server's greeting
+  says autocommit is on even when the new session has it off, so asyncmy skipped
+  `SET AUTOCOMMIT`.
+  - Unless `autocommit=None`, each new pooled connection now asks the server for its session's
+    autocommit (`SELECT @@SESSION.autocommit`) before its first statement. If that has to
+    change, it's set and read back. If the query fails or its answer isn't clearly 0 or 1, if a
+    change doesn't take, or if one of these steps takes more than 5 seconds, the connection is
+    closed and the statement fails. Two steps still have no limit of their own: `init_command`
+    with its `COMMIT`, and a `SET` sent after `init_command`.
+  - `autocommit=False` and `None` mean what they did. An `init_command` that turns autocommit
+    off still leaves it off if the session started off, and still ends with it on if the
+    session started on. If the session starts off, autocommit is now turned on before
+    `init_command` runs. Each of its writes then commits by itself, and an earlier one stays
+    even if a later statement fails or rolls back.
+  - When autocommit is asked for on (the default), opening a connection takes one more round
+    trip if it's already on, two with an `init_command`, and three if it has to be turned on.
+    Statements take no more than before.
+  - Tested with asyncmy 0.2.18 on MySQL 9.7.4, and on 8.4.13 with one prepared `INSERT`, each
+    started with `--autocommit=0`. MySQL-compatible servers and proxies, and other MySQL
+    versions, weren't tested.
+- OpenAI: a `Chat` can go on after `generate_text` makes an image. The image's result wasn't
+  marked `provider_executed`, so the next request failed with "Cannot replay provider-executed
+  tool item" or sent it as a local function's output (Effect #10894).
+- `Pool.get` and `Pool.use` no longer sometimes hang after a failed acquisition: a borrower
+  that was about to wait when its acquisition failed now gets that failure, and one that
+  arrives while the pool is growing is always counted (Effect #10988).
+- `ScopedCache.get` makes an expired entry it reloads the most recently used, as `Cache.get`
+  already did, so it is no longer the next one evicted at capacity (Effect #10899).
+- A child workflow started with `execute(payload, discard=True)` beside a durable wait is
+  dispatched before its parent suspends. The suspension could interrupt it first, so it started
+  only on the parent's next replay (Effect #10844).
+- A workflow's durable wait lets its concurrent siblings dispatch their child workflows before the
+  run suspends, also siblings that start after the wait does. And a durable wait that loses a
+  race while a sibling activity runs can be interrupted while it waits for that activity (Effect
+  #10847).
+- A workflow that suspends many times on a cluster no longer keeps a `WorkflowInstance` for every
+  earlier run until it finishes. In memory and on a cluster, an earlier run's instance that a
+  finalizer still holds no longer keeps its deferred waits (part of Effect #10913).
+- A child workflow that several parents await now wakes all of them when it completes, in memory
+  and on a cluster. Only the parent that started it was woken, and the others stayed suspended. In
+  memory, the parents are also woken when one of the child's finalizers dies.
+  `SqlMessageStorage` gets a migration, `0007_address_index`. A custom storage should implement
+  `message_storage.RequestsForAddress`: without it, a child on a cluster still wakes only the
+  parent that started it. During a rolling upgrade, a 0.7.0 runner also wakes only that parent.
+  On MySQL, saving a request in a transaction that began before its duplicate was committed now
+  gives the duplicate instead of failing (Effect #10885).
+
 ## 0.7.0 (2026-11-27)
 
 ### Changed
