@@ -1,8 +1,8 @@
 """A fiber ending while interrupted waits for its children uninterruptibly
-and keeps its exit. Effect 4.1.2 waits interruptibly, so a child that ignores
-interrupts makes the fiber's exit the bare interruption and a finalizer's
-defect is lost (PARITY section 4, an Effect bug not copied; found by
-tests/runtime_diff)."""
+and keeps its exit, as in Effect since 4.1.5 (#10585). Effect 4.1.4 and
+earlier 4.1 releases waited interruptibly, so a child that ignored interrupts
+made the fiber's exit the bare interruption and a finalizer's defect was lost
+(PARITY section 4; found by tests/runtime_diff)."""
 
 import pyfect as fx
 from pyfect.cause import Die, Interrupt
