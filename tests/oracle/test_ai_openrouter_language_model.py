@@ -660,6 +660,20 @@ def _stream(events: list[Any], **options: Any) -> fx.Effect[list[Any], Any, Any]
 
 
 @testing.effect
+def test_stream_provider_before_usage_chunk():
+    """OpenRouterLanguageModel / streamText / retains the serving provider when the final usage
+    chunk omits it"""
+    choice = {"index": 0, "delta": {"content": "Hello"}, "finish_reason": "stop"}
+    usage = {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}
+    parts = yield from _stream(
+        [_chunk(provider="OpenAI", choices=[choice]), _chunk(choices=[], usage=usage)],
+        prompt="Hello",
+    )
+    finish = next(part for part in parts if part.type == "finish")
+    assert finish.metadata["openrouter"]["provider"] == "OpenAI"
+
+
+@testing.effect
 def test_stream_usage_disjoint_reasoning():
     """OpenRouterLanguageModel / streamText / usage / treats streamed reasoning tokens as disjoint
     when they exceed completion tokens"""

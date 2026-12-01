@@ -134,6 +134,8 @@ class _Stream:
     details: list[Detail] = field(default_factory=list[Detail])
     file_annotations: list[Any] = field(default_factory=list[Any])
     refusal: str = ""
+    provider: dict[str, Any] = field(default_factory=dict[str, Any])
+    """The latest ``provider_of`` that found one: later chunks may leave it out."""
     usage: dict[str, Any] = field(default_factory=lambda: {"inputTokens": {}, "outputTokens": {}})
 
     def _accumulated(self) -> list[Detail]:
@@ -323,7 +325,7 @@ class _Stream:
         if chunk.get("system_fingerprint") is not None:
             metadata["systemFingerprint"] = chunk.get("system_fingerprint")
         metadata["usage"] = chunk.get("usage")
-        metadata.update(Rs.provider_of(chunk))
+        metadata.update(self.provider)
         if self.file_annotations:
             metadata["annotations"] = list(self.file_annotations)
         if self.refusal:
@@ -370,6 +372,7 @@ class _Stream:
 
     def _chunk(self, chunk: GT.ChatStreamChunk) -> Rs.Gen[list[Part]]:
         parts: list[Part] = []
+        self.provider.update(Rs.provider_of(chunk))
         if "error" in chunk:
             self.finish_reason = "error"
             parts.append({"type": "error", "error": chunk["error"]})

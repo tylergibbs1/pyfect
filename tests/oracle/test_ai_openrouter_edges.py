@@ -515,3 +515,107 @@ def test_empty_api_url_is_kept():
         "/chat/completions",
         "/alpha/decisions",
     ]
+
+
+_ABSENT = object()
+
+
+def _provider_chunk(provider: object, **extra: Any) -> dict[str, Any]:
+    chunk = {**_chunk({"content": "x"}), **extra}
+    return chunk if provider is _ABSENT else {**chunk, "provider": provider}
+
+
+@pytest.mark.parametrize(
+    ("providers", "expected"),
+    [
+        pytest.param(["A", _ABSENT, _ABSENT], "A", id="first-only"),
+        pytest.param([_ABSENT, _ABSENT, "A"], "A", id="final-only"),
+        pytest.param(["A", "B", _ABSENT], "B", id="later-replaces"),
+        pytest.param(["A", _ABSENT, "B"], "B", id="final-replaces"),
+        pytest.param(["", _ABSENT], "", id="empty"),
+        pytest.param(["A", "", _ABSENT], "", id="empty-replaces"),
+        pytest.param([_ABSENT, _ABSENT], _ABSENT, id="absent"),
+        *(
+            pytest.param(providers, expected, id=f"{name}-{where}")
+            for name, other in (
+                ("null", None),
+                ("number", 1),
+                ("object", {"name": "B"}),
+                ("list", ["B"]),
+            )
+            for where, providers, expected in (
+                ("before", [other, "A"], "A"),
+                ("after", ["A", other], "A"),
+                ("alone", [other, other], _ABSENT),
+            )
+        ),
+    ],
+)
+@testing.effect
+def test_stream_provider_is_the_latest_string(providers: list[object], expected: object):
+    """The finish part has the last ``provider`` that was a string. Effect's generated chunk
+    refuses a number, an object or a list; here the chunk decodes and its value is ignored."""
+    *earlier, last = providers
+    events = [
+        *(_provider_chunk(provider) for provider in earlier),
+        _provider_chunk(last, usage=_USAGE),
+        "[DONE]",
+    ]
+    parts = yield from _provided(
+        lm.stream_text(prompt="Hi").run_collect().map(list), mock_sse(events)
+    )
+    finish = next(part for part in parts if part.type == "finish")
+    assert finish.metadata["openrouter"].get("provider", _ABSENT) == expected
+
+
+def _client_chunks(event: object) -> fx.Effect[list[GT.ChatStreamChunk], E.AiError, Any]:
+    def collect(
+        service: client.Service,
+    ) -> fx.Effect[list[GT.ChatStreamChunk], E.AiError]:
+        sent = service.create_chat_completion_stream(
+            {"model": "m", "messages": [{"role": "user", "content": "Hi"}]}
+        )
+        return sent.flat_map(lambda found: found[1].run_collect()).map(list)
+
+    return (
+        client.OpenRouterClient()
+        .flat_map(collect)
+        .pipe(fx.provide(client.layer(api_key=redact("k"))))
+        .pipe(fx.provide(mock_sse([event, "[DONE]"]).layer))
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "kept"),
+    [
+        pytest.param("A", {"provider": "A"}, id="string"),
+        pytest.param("", {"provider": ""}, id="empty"),
+        pytest.param(_ABSENT, {}, id="absent"),
+        pytest.param(None, {}, id="null"),
+        pytest.param(1, {}, id="number"),
+        pytest.param({"name": "A"}, {}, id="object"),
+        pytest.param(["A"], {}, id="list"),
+    ],
+)
+@testing.effect
+def test_client_chunk_keeps_only_a_string_provider(provider: object, kept: dict[str, str]):
+    """A chunk from the client is its decoded value, in the schema's key order, then a string
+    ``provider``: no other undeclared key is kept."""
+    event = _provider_chunk(provider, undeclared="dropped", usage=_USAGE)
+    [chunk] = yield from _client_chunks(event)
+    decoded = {
+        "choices": ({"delta": {"content": "x"}, "index": 0},),
+        "created": 1,
+        "id": "gen-s",
+        "model": "m",
+        "object": "chat.completion.chunk",
+        "usage": _USAGE,
+    }
+    assert list(chunk.items()) == [*decoded.items(), *kept.items()]
+
+
+@testing.effect
+def test_client_chunk_with_a_provider_must_still_decode():
+    """A string ``provider`` does not let an invalid chunk through."""
+    error = yield from _client_chunks({**_provider_chunk("A"), "choices": None}).flip()
+    assert isinstance(error.reason, E.InvalidResponseError)

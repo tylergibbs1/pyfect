@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any, Never, Self, final
+from typing import Any, Never, Self, cast, final
 
 import pyfect as fx
 from pyfect import byte_size
@@ -36,6 +36,7 @@ from pyfect.ai.ai_error import AiError, InvalidRequestError
 from pyfect.ai.openrouter import _errors as Errors
 from pyfect.ai.openrouter import generated as G
 from pyfect.ai.openrouter import schema as W
+from pyfect.ai.openrouter._response import provider_of
 from pyfect.ai.openrouter.config import ClientTransform, OpenRouterConfig
 from pyfect.ai.openrouter.generated import client as generated_client
 from pyfect.ai.openrouter.generated import types as GT
@@ -142,6 +143,15 @@ _decode_chunk = P.wire_parser(G.ChatStreamChunk, GT.ChatStreamChunk)
 _decode_decisions = P.wire_parser(W.DECISIONS_RESPONSE, W.DecisionsResponse)
 
 
+def _with_provider(chunk: GT.ChatStreamChunk, parsed: object) -> GT.ChatStreamChunk:
+    """``chunk`` with the serving ``provider`` when it is a string: the generated schema does
+    not declare it, so decoding drops it."""
+    if not isinstance(parsed, dict):
+        return chunk
+    provider = provider_of(cast("dict[str, Any]", parsed))
+    return cast("GT.ChatStreamChunk", {**chunk, **provider})
+
+
 def _chunk(event: sse.Event) -> Effect[Result[GT.ChatStreamChunk, None], Any]:
     """A chunk, or ``Err`` at ``[DONE]``; data that is not JSON fails as
     a schema error would."""
@@ -151,7 +161,7 @@ def _chunk(event: sse.Event) -> Effect[Result[GT.ChatStreamChunk, None], Any]:
         parsed = parse_json_text(event.data)
     except ValueError:
         parsed = event.data
-    return _decode_chunk(parsed).map(Ok)
+    return _decode_chunk(parsed).map(lambda chunk: Ok(_with_provider(chunk, parsed)))
 
 
 def _chunks(response: HttpClientResponse) -> Stream[GT.ChatStreamChunk, AiError]:

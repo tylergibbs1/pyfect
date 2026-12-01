@@ -8,9 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "ai/openrouter/test/OpenRouterLanguageModel.test.ts": (
-        "retains the serving provider when the final usage chunk omits it",
-    ),
     "effect/test/ai/McpClient.test.ts": (
         "should combine cache hints across paginated modern tool lists",
         "should connect and call tools on 2025-03-26 and 2025-06-18",
