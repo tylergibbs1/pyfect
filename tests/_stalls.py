@@ -23,9 +23,10 @@ thread, ticking for the whole session and recording while a test runs, tells the
   process running, however late. Anything else counts as running time.
 - Each tick also samples every thread's stack, through ``sys._current_frames()``
   (``pyfect._frames``) under the GIL (text: holding frames would keep what a finished step handled
-  alive). A thread inside ``Fiber._run`` whose stack has not moved for the threshold, while the
-  process used next to no CPU, is a fiber step that blocks with the GIL released (a sync sleep or
-  lock), which the timer dump cannot see (on Linux, the thread's own ``schedstat``: neither running
+  alive; not on a free-threaded build, below). A thread inside ``Fiber._run`` whose stack has
+  not moved for the threshold, while the process used next to no CPU, is a fiber step that
+  blocks with the GIL released (a sync sleep or lock), which the timer dump cannot see (on
+  Linux, the thread's own ``schedstat``: neither running
   nor waiting in the run queue, so a step the host starves of CPU is not taken for one). Fibers
   never block, so that is "pyfect blocked in <frame>" too. With the CPU busy it is "pyfect busy in
   <frame>": one long step, or identical steps in a loop. A sample taken holding the GIL finds a busy
@@ -44,6 +45,11 @@ process's CPU time and where the test's thread was at its last sample before the
 still running, or waiting. Per test, arming and reading the watchdog cost about a
 microsecond; it waits only when its tick is overdue, after a stall.
 Off Linux there is no dump, and a GIL-held call is not named.
+
+On a free-threaded build no thread can read another's frames safely (``pyfect._frames``), so a
+fiber step that blocks or is busy while other threads run is not found (nor its CPU sampled),
+and a hang has no sample of where its threads were: reports say so (``_NO_SAMPLES``). Stalls of
+the whole process are still found, with the dump each thread writes of itself.
 """
 
 from __future__ import annotations
@@ -74,7 +80,7 @@ from _thread_cpu_timer import AVAILABLE as _STACK_DUMPS
 from _thread_cpu_timer import StackDumps, ThreadCpuTimer
 from _threads import live_threads
 
-from pyfect._frames import current_frames
+from pyfect._frames import current_frames, free_threaded
 from pyfect.duration import Duration, seconds
 from pyfect.testing import HostFreezes, leave_out_host_freezes
 from pyfect.testing._decorators import settings as testing_settings
@@ -146,22 +152,37 @@ class DumpedThread:
         return any(f.func == "_run" and f.file.endswith("_fiber.py") for f in self.frames)
 
 
-def _current_threads() -> list[DumpedThread]:
-    """Every thread's stack, through ``sys._current_frames()``: read under the GIL, or with
-    the world stopped (free-threaded), so no thread changes its frames meanwhile. As text
-    (``Frame``): holding the frames would keep what a finished step handled alive."""
-    me = threading.get_ident()
-    threads: list[DumpedThread] = []
-    for ident, top in current_frames().items():
-        frames: list[Frame] = []
-        frame: FrameType | None = top
-        while frame is not None and len(frames) < _MOST_FRAMES:
-            code = frame.f_code
-            frames.append(Frame(code.co_filename, frame.f_lineno or 0, code.co_name))
-            frame = frame.f_back
-        if frames:
-            threads.append(DumpedThread(f"{ident:#018x}", ident == me, tuple(frames)))
-    return threads
+_NO_SAMPLES = (
+    "blocked or busy fiber steps and where each thread was are not available on free-threaded "
+    "Python, where reading another thread's frames is unsafe"
+)
+"""What a report says where it would have used ``_current_threads``."""
+
+
+def _as_text(top: FrameType) -> tuple[Frame, ...]:
+    frames: list[Frame] = []
+    frame: FrameType | None = top
+    while frame is not None and len(frames) < _MOST_FRAMES:
+        code = frame.f_code
+        frames.append(Frame(code.co_filename, frame.f_lineno or 0, code.co_name))
+        frame = frame.f_back
+    return tuple(frames)
+
+
+def _current_threads() -> list[DumpedThread] | None:
+    """Every thread's stack, through ``sys._current_frames()``, read under the GIL; ``None`` on
+    a free-threaded build. As text (``Frame``): holding the frames would keep what a finished
+    step handled alive."""
+    with current_frames() as current:
+        if current is None:
+            return None
+        me = threading.get_ident()
+        # No frame in a local: this one's own is among them, and would be a cycle.
+        return [
+            DumpedThread(f"{ident:#018x}", ident == me, frames)
+            for ident in current
+            if (frames := _as_text(current[ident]))
+        ]
 
 
 def _cpu_wanted(ident: int) -> float | None:
@@ -628,6 +649,8 @@ class Watchdog:
             "no stall: the process kept running Python (process CPU "
             f"{time.process_time() - started_cpu:.1f} s over {time.monotonic() - started:.1f} s)"
         )
+        if free_threaded():
+            return f"{head}; {_NO_SAMPLES}"
         with self._lock:
             before = [
                 (below, working)
@@ -781,7 +804,10 @@ class Watchdog:
 
     def _sample_fibers(self, now: float) -> None:
         """Reports a fiber step whose stack has not moved for the threshold."""
-        threads = {t.ident: t for t in _current_threads() if not t.current}
+        current = _current_threads()
+        if current is None:
+            return
+        threads = {t.ident: t for t in current if not t.current}
         test_thread = next(
             (t for ident, t in threads.items() if int(ident, 16) == self._test_thread), None
         )
@@ -1023,9 +1049,15 @@ def _blocked_past_limit(item: pytest.Item, watchdog: Watchdog, stalls: list[str]
     seen = (
         f"the longest stall seen: {longest.splitlines()[0]}"
         if longest is not None
+        else f"no process stall seen; {_NO_SAMPLES}"
+        if free_threaded()
         else "no stall seen: every step ran under the stall threshold"
     )
     return f"finished, but blocked past its {limit:.1f} s limit: ran {ran:.1f} s; {seen}"
+
+
+def _none_seen() -> str:
+    return f"no process stall seen; {_NO_SAMPLES}" if free_threaded() else "no stall seen"
 
 
 def _longest(stalls: list[str]) -> str | None:
@@ -1069,7 +1101,7 @@ def pytest_runtest_makereport(
         elif blocked is not None:
             report.outcome = "failed"
             report.longrepr = blocked
-            report.sections.append(("stall", "\n".join(stalls) or "no stall seen"))
+            report.sections.append(("stall", "\n".join(stalls) or _none_seen()))
             stalls.clear()
             return report
     if stalls and report.failed:

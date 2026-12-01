@@ -1523,7 +1523,7 @@ def test_a_frame_in_a_wait_is_idle() -> None:
 
 def test_the_current_threads_are_read_innermost_first() -> None:
     def here() -> list[DumpedThread]:
-        return _current_threads()
+        return _current_threads() or []
 
     mine = [t for t in here() if t.current]
     assert len(mine) == 1, mine

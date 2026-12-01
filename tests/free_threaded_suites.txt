@@ -22,3 +22,4 @@ tests/test_on_thread.py
 tests/test_interpreter_pool.py
 tests/test_native_stacks.py
 tests/test_stable_caches.py
+tests/test_blocking_watchdog_free_threaded.py

@@ -252,8 +252,11 @@ def show(eff):
 if __name__ == "__main__":
     import faulthandler
     import signal
+    import sysconfig
 
-    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    # Without the GIL the handler would read frames other threads are changing.
+    gil = not sysconfig.get_config_var("Py_GIL_DISABLED")
+    faulthandler.register(signal.SIGUSR1, all_threads=gil)
     print("started", flush=True)
 """
 

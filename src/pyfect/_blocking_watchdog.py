@@ -8,6 +8,9 @@ the innermost ``Fiber._loop`` frame on each thread, and remembers the frame it c
 in progress keeps that frame; the next step is a new frame. So the loop pays nothing, whether the
 variable is set or not, and unset, no thread starts.
 
+A free-threaded build has no watchdog: there another thread's frames can't be read safely
+(``_frames``). ``import pyfect`` says so on stderr instead of starting the thread.
+
 A warning filter that makes the warning an error (``-W error``, pytest's ``filterwarnings``)
 raises it on the watchdog's thread. The watchdog then hands it to the blocked fiber, which
 fails with it as a defect when it ends, and goes on watching.
@@ -27,10 +30,15 @@ from typing import Any, Final
 
 from pyfect import duration
 from pyfect._fiber import Fiber
-from pyfect._frames import current_frames
+from pyfect._frames import current_frames, free_threaded
 from pyfect.scheduler import WARN_BLOCKING_ENV, BlockingStepWarning
 
 _LOOP: Final[CodeType] = Fiber.__dict__["_loop"].__code__
+_UNAVAILABLE: Final = (
+    f"pyfect: {WARN_BLOCKING_ENV} is not available on free-threaded Python, where reading "
+    "another thread's frames can crash the process; to find blocking steps, run on a standard "
+    "(GIL) build"
+)
 _PACKAGE: Final = os.path.dirname(os.path.abspath(__file__)) + os.sep
 
 
@@ -66,12 +74,18 @@ def threshold_from_environment() -> float | None:
 
 
 def start_from_environment() -> None:
-    """Start the watchdog when ``PYFECT_WARN_BLOCKING`` asks for it (at ``import pyfect``)."""
+    """Start the watchdog when ``PYFECT_WARN_BLOCKING`` asks for it (at ``import pyfect``), or
+    say that this build has none: on stderr, since ``-W error`` would fail the import."""
     threshold = threshold_from_environment()
-    if threshold is not None:
-        threading.Thread(
-            target=_watch, args=(threshold,), name="pyfect-blocking-watchdog", daemon=True
-        ).start()
+    if threshold is None:
+        return
+    if free_threaded():
+        if sys.stderr is not None:  # as under pythonw
+            sys.stderr.write(f"{_UNAVAILABLE}\n")
+        return
+    threading.Thread(
+        target=_watch, args=(threshold,), name="pyfect-blocking-watchdog", daemon=True
+    ).start()
 
 
 def _step(innermost: FrameType) -> tuple[Fiber[Any, Any], FrameType] | None:
@@ -88,7 +102,8 @@ def _step(innermost: FrameType) -> tuple[Fiber[Any, Any], FrameType] | None:
 
 def _running(ident: int, step: FrameType) -> bool:
     """Whether ``step`` is still the running step of thread ``ident``."""
-    innermost = current_frames().get(ident)
+    with current_frames() as frames:
+        innermost = None if frames is None else frames.get(ident)
     found = None if innermost is None else _step(innermost)
     return found is not None and found[1] is step
 
@@ -101,24 +116,25 @@ def _watch(threshold: float) -> None:
     while True:
         time.sleep(interval)
         now = time.monotonic()
-        stacks = current_frames()
-        running: dict[int, tuple[FrameType, float, bool]] = {}
-        for ident, innermost in stacks.items():
-            found = None if ident == me else _step(innermost)
-            if found is None:
-                continue
-            fiber, step = found
-            previous = seen.get(ident)
-            if previous is None or previous[0] is not step:
-                running[ident] = (step, now, False)
-                continue
-            _, since, reported = previous
-            if not reported and now - since >= threshold:
-                _report(fiber, ident, innermost, step, now - since)
-                reported = True
-            running[ident] = (step, since, reported)
-        seen = running
-        del stacks
+        with current_frames() as stacks:
+            if stacks is None:
+                return
+            running: dict[int, tuple[FrameType, float, bool]] = {}
+            for ident, innermost in stacks.items():
+                found = None if ident == me else _step(innermost)
+                if found is None:
+                    continue
+                fiber, step = found
+                previous = seen.get(ident)
+                if previous is None or previous[0] is not step:
+                    running[ident] = (step, now, False)
+                    continue
+                _, since, reported = previous
+                if not reported and now - since >= threshold:
+                    _report(fiber, ident, innermost, step, now - since)
+                    reported = True
+                running[ident] = (step, since, reported)
+            seen = running
 
 
 def _report(

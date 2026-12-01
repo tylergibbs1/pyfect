@@ -1,4 +1,10 @@
-"""Every thread's frames, without corrupting a subinterpreter.
+"""Every thread's frames, where reading them is safe.
+
+On a free-threaded build it is not: ``sys._current_frames()`` stops the other threads only while
+it makes its dict, so a thread runs again, pushing and popping frames, while its reader follows
+``f_back`` (a CI run of 3.14.10t segfaulted there). ``current_frames()`` gives ``None`` there, so
+pyright has every caller say what it does without them. The build decides, not whether the GIL
+is on: importing an extension can turn the GIL on at any time.
 
 CPython 3.14 before 3.14.8 has ``sys._current_frames()`` make a frame object for the running
 frame of every thread of every interpreter, from the calling interpreter's allocator; the
@@ -13,6 +19,7 @@ import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from types import FrameType
+from typing import final
 
 _READS_EVERY_INTERPRETER = (3, 14) <= sys.version_info < (3, 14, 8)
 
@@ -40,14 +47,37 @@ def running_subinterpreter() -> Generator[None]:
             _running.count -= 1
 
 
-def current_frames() -> dict[int, FrameType]:
-    """``sys._current_frames()`` as the caller would read it, its own thread at the caller's
+def free_threaded() -> bool:
+    """Whether this is a free-threaded build of Python, with its GIL on or off."""
+    import sysconfig  # only for who asks: ``import pyfect`` doesn't
+
+    return bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+
+
+@final
+class current_frames:
+    """``with current_frames() as frames``: ``None`` on a free-threaded build; else
+    ``sys._current_frames()`` as the caller would read it, its own thread at the caller's
     frame; only the caller's own thread where reading the others now would corrupt a running
-    subinterpreter."""
-    if not _READS_EVERY_INTERPRETER:
-        frames = sys._current_frames()  # pyright: ignore[reportPrivateUsage]
-    else:
-        with _running.lock:
-            frames = {} if _running.count else sys._current_frames()  # pyright: ignore[reportPrivateUsage]
-    frames[threading.get_ident()] = sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
-    return frames
+    subinterpreter.
+
+    The block's end empties the dict. The caller's frame is in it, so one left in a local
+    would be a cycle, keeping what every thread's frames hold until a garbage collection."""
+
+    __slots__ = ("_frames",)
+
+    def __enter__(self) -> dict[int, FrameType] | None:
+        self._frames: dict[int, FrameType] = {}
+        if free_threaded():
+            return None
+        if not _READS_EVERY_INTERPRETER:
+            self._frames = sys._current_frames()  # pyright: ignore[reportPrivateUsage]
+        else:
+            with _running.lock:
+                if not _running.count:
+                    self._frames = sys._current_frames()  # pyright: ignore[reportPrivateUsage]
+        self._frames[threading.get_ident()] = sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
+        return self._frames
+
+    def __exit__(self, *_: object) -> None:
+        self._frames.clear()

@@ -84,7 +84,10 @@ These run, or fail far from the line that caused them. Most are what a coroutine
   about any step that runs 100 ms or longer. The value is a duration, such as `"0.5 seconds"`;
   a bare number is milliseconds, except `1`, which is refused, since it reads as "on" (as
   `PYFECT_WARN_BARE_DURATIONS=1` does). It is a development tool: off, it starts no thread and
-  the run does no extra work. To fail on one, make the warning an error
+  the run does no extra work. Free-threaded Python has no watchdog, even with `PYTHON_GIL=1`:
+  reading another thread's frames can crash it, so there `import pyfect` says on stderr that the
+  option is not available. Find blocking steps on a standard (GIL) build. To fail on one, make
+  the warning an error
   (`python -W "error:a fiber step"`, or pytest's
   `filterwarnings = ["error::pyfect.scheduler.BlockingStepWarning"]`): the fiber that ran the
   step goes on until it ends, then fails with the warning as a defect, so `run_blocking` raises

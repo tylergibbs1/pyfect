@@ -9,13 +9,15 @@ SIGSEGV and nothing on stderr, as that thread blocks every signal).
 So no thread reads another's frames: a thread's stack is written by the thread itself, from
 a signal only it is sent (``tests/_thread_cpu_timer.py``), or read under the GIL through
 ``sys._current_frames()`` (``pyfect._frames``). This guard fails any call that dumps every
-thread, and any config that turns on pytest's ``faulthandler_timeout``
+thread (a script in a string too, which may say ``all_threads=<whether there is a GIL>``), and
+any config that turns on pytest's ``faulthandler_timeout``
 (``dump_traceback_later`` again)."""
 
 from __future__ import annotations
 
 import ast
 import re
+from pathlib import Path
 from typing import TypeGuard
 
 import _source
@@ -50,6 +52,19 @@ def _dumps_every_thread(node: ast.AST) -> TypeGuard[ast.Call | ast.ImportFrom]:
     return node.func.attr in ("dump_traceback", "register") and not _all_threads_false(node)
 
 
+_SCRIPT_REGISTERS = re.compile(r"faulthandler\.register\((?![^)]*all_threads=(?!True))[^)]*\)")
+
+
+def _script_dumps_every_thread(node: ast.AST) -> TypeGuard[ast.Constant]:
+    """A child script, held in a string, whose ``faulthandler.register`` dumps every thread on
+    any build: its handler has no check for the GIL (v3.14.10's ``faulthandler_user``)."""
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and _SCRIPT_REGISTERS.search(node.value) is not None
+    )
+
+
 def _offenders() -> list[str]:
     found: list[str] = []
     for root in _ROOTS:
@@ -60,6 +75,8 @@ def _offenders() -> list[str]:
                 if _dumps_every_thread(node):
                     where = f"{path.relative_to(_source.ROOT)}:{node.lineno}"
                     found.append(f"{where} {ast.unparse(node)}")
+                elif path != Path(__file__) and _script_dumps_every_thread(node):
+                    found.append(f"{path.relative_to(_source.ROOT)}:{node.lineno} in a string")
     return found
 
 
@@ -76,6 +93,14 @@ def test_the_guard_sees_each_way_to_dump_every_thread():
     assert offends("faulthandler.dump_traceback(f, all_threads=True)")
     assert offends("faulthandler.register(sig, file=f)")
     assert offends("from faulthandler import dump_traceback_later")
+
+    def script_offends(script: str) -> bool:
+        return _script_dumps_every_thread(ast.Constant(script))
+
+    assert script_offends("import os\nfaulthandler.register(sig, all_threads=True)")
+    assert script_offends("faulthandler.register(sig)")
+    assert not script_offends("faulthandler.register(sig, all_threads=gil)")
+    assert not script_offends("faulthandler.register(sig, all_threads=False)")
     assert not offends("faulthandler.dump_traceback(f, all_threads=False)")
     assert not offends("faulthandler.register(sig, file=f, all_threads=False)")
     assert not offends("faulthandler.cancel_dump_traceback_later()")
