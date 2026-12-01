@@ -52,3 +52,5 @@ S.field(S.String, key="primaryKey")
 fx.sleep("10 seconds")
 # testing.mdx
 testing.count_scheduler_rounds()
+# workers.mdx
+duration.seconds(1)

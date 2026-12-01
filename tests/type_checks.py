@@ -259,7 +259,7 @@ from pyfect.trie import Trie
 from pyfect.workers import python_worker, python_worker_runner
 from pyfect.workers import shared_memory as sm
 from pyfect.workers.python_worker import ThreadWorker
-from pyfect.workers.worker import Spawner, Worker, WorkerPlatform
+from pyfect.workers.worker import CloseTimeout, Spawner, Worker, WorkerPlatform
 from pyfect.workers.worker_error import WorkerError
 from pyfect.workers.worker_runner import WorkerRunner, WorkerRunnerPlatform
 from pyfect.workflow import (
@@ -7952,6 +7952,14 @@ def check_workers(worker: Worker[int, str], runner: WorkerRunner[int, str]) -> N
         fx.Layer[WorkerPlatform | Spawner],
     )
     assert_type(python_worker_runner.layer, fx.Layer[WorkerRunnerPlatform])
+
+    # CloseTimeout is a parsed Duration with a default, so reading it needs nothing.
+    assert_type(CloseTimeout().map(duration.to_millis), fx.Effect[float])
+    assert_type(
+        worker.run(handle).pipe(fx.provide_service(CloseTimeout, duration.seconds(1))),
+        fx.Effect[Never, ValueError | WorkerError, PersistedLookup],
+    )
+    fx.provide_service(CloseTimeout, "1 second")  # pyright: ignore[reportArgumentType]
     assert_type(
         rpc_client.layer_protocol_worker(size=2),
         fx.Layer[rpc_client.ClientProtocol, WorkerError, WorkerPlatform | Spawner],
