@@ -85,7 +85,7 @@ class _FakeCursor:
         return 0
 
     async def fetchall(self) -> list[Any]:
-        return [(None,)]  # for the check of a new connection: its autocommit is on
+        return [(1,)]  # the check of a new connection: its autocommit is on
 
     async def nextset(self) -> None:
         return None

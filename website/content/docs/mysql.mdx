@@ -23,12 +23,23 @@ ignored, as in Effect, and the URL's query takes mysql2's `ssl` object
 `connectTimeout` in milliseconds. To read the
 settings from the environment, use `mysql.layer_config({"url": fx.config.redacted("DATABASE_URL")})`.
 
-Autocommit is on, whatever the server's default. Before a connection runs its first
-statement, the client reads the session's `autocommit` from the server and sets it if it has
-to; a connection that doesn't take the setting is closed, and the statement fails with a
-`ConnectionError`. `connect_options` can change this: `autocommit` as `False` turns it off,
-and as `None` leaves the session's own value alone. An `init_command` that turns autocommit
-off keeps it off only if the session started with it off; if it started on, it ends on.
+Autocommit is on by default, whatever the server's own default is. Before a connection runs
+its first statement, the client asks the server for the session's `autocommit` and changes it
+if needed. If the client can't confirm the value, or can't do so within 5 seconds per step, it
+closes the connection and the statement fails. In `connect_options`, `autocommit=False` turns
+autocommit off. `autocommit=None` leaves the session's value alone and skips the check.
+
+An `init_command` can also change autocommit. With autocommit asked for on, the result depends
+on how the session starts:
+
+- **The session starts with autocommit on** (MySQL's default): `init_command` runs, then
+  autocommit is turned back on if `init_command` turned it off.
+- **The session starts with autocommit off:** autocommit is turned on, then `init_command`
+  runs. If `init_command` turns it off, it stays off.
+
+Either way, `init_command` starts with autocommit on, so each of its writes commits by itself
+unless it turns autocommit off or starts a transaction. With `autocommit=False`, the session
+always ends with it off.
 
 Statements are prepared on the server and cached per connection. Set
 `disable_prepared_statements=True` for servers or proxies that don't support them; the

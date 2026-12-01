@@ -3,8 +3,10 @@ unknown)."""
 
 from __future__ import annotations
 
+import asyncio
 import codecs
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, NewType, Protocol, cast
 
@@ -271,17 +273,65 @@ asked for (``init_command`` may then turn it off, see ``_set_up``). Only ``open_
 makes one, and a ``Session`` takes nothing else."""
 
 
+CONFIRM_TIMEOUT = 5.0
+"""Seconds for each step that reading the session's autocommit, or turning it on before
+``init_command``, adds to opening a connection."""
+
+
+@asynccontextmanager
+async def _confirming() -> AsyncGenerator[None]:
+    """A limit for a step the app can't interrupt: a pool opens its connections in fibers of
+    its own, and one that never opened would keep it from opening any other."""
+    try:
+        async with asyncio.timeout(CONFIRM_TIMEOUT):
+            yield
+    except TimeoutError as cause:
+        raise UnconfirmedSettingError(
+            f"the server did not confirm the session's autocommit within {CONFIRM_TIMEOUT:g} s"
+        ) from cause
+
+
 async def open_confirmed(options: Mapping[str, Any]) -> Confirmed:
     """A connection for statements, closed if any step of its setup fails. ``autocommit`` and
     ``init_command`` run here, not in asyncmy, which sends ``SET AUTOCOMMIT`` only if the
     status it holds differs: a server whose default is off says on in its greeting."""
-    opened = await connect({**options, "autocommit": None, "init_command": None})
+    decoders = _IntegerDecoders(options["conv"])
+    set_up_here = {"autocommit": None, "init_command": None, "conv": decoders.conv}
+    opened = await connect({**options, **set_up_here})
     try:
         await _set_up(opened.raw, options["autocommit"], options.get("init_command"))
     except BaseException:
         opened.raw.close()
         raise
+    decoders.in_use = True
     return Confirmed(opened)
+
+
+_INTEGERS = (
+    FIELD_TYPE.TINY,
+    FIELD_TYPE.SHORT,
+    FIELD_TYPE.INT24,
+    FIELD_TYPE.LONG,
+    FIELD_TYPE.LONGLONG,
+)
+
+
+class _IntegerDecoders:
+    """``conv`` with the app's own integer decoders out of use until setup is done, so they
+    can't change what the check reads. asyncmy's ``int`` stays as it is: it reads integers
+    without calling into Python."""
+
+    __slots__ = ("conv", "in_use")
+
+    def __init__(self, conv: Mapping[Any, Any] | None) -> None:
+        self.in_use = False
+        self.conv = conv
+        if conv is not None:
+            own = {t: conv[t] for t in _INTEGERS if conv.get(t) not in (None, int)}
+            self.conv = {**conv, **{t: self._gated(decode) for t, decode in own.items()}}
+
+    def _gated(self, decode: Callable[[Any], object]) -> Callable[[Any], object]:
+        return lambda value: decode(value) if self.in_use else value
 
 
 async def _set_up(conn: RawConnection, autocommit: object, init_command: str | None) -> None:
@@ -293,7 +343,8 @@ async def _set_up(conn: RawConnection, autocommit: object, init_command: str | N
     started_on = await _autocommit_is_on(conn)
     if wanted and not started_on:
         # Set first, so an init_command that turns it off again has the last word.
-        await _set_autocommit(conn, wanted)
+        async with _confirming():
+            await _set_autocommit(conn, wanted)
         await _initialize(conn, init_command)
         return
     await _initialize(conn, init_command)
@@ -320,13 +371,20 @@ async def _set_autocommit(conn: RawConnection, on: bool) -> None:
 
 
 async def _autocommit_is_on(conn: RawConnection) -> bool:
-    """The session's own value, from the server: a row if it is on, so the answer doesn't
-    depend on the app's ``conv``."""
-    cursor = text_cursor(conn, as_tuples=True)
-    await cursor.execute("SELECT NULL FROM DUAL WHERE @@SESSION.autocommit = 1")
-    rows = await cursor.fetchall()
-    await cursor.close()
-    return len(rows) > 0
+    """The session's own value, from the server: one row of one column that is 0 or 1 (text
+    or bytes if ``conv`` has no integer decoder). Any other answer confirms nothing."""
+    async with _confirming():
+        cursor = text_cursor(conn, as_tuples=True)
+        await cursor.execute("SELECT @@SESSION.autocommit")
+        rows = [tuple(row) for row in await cursor.fetchall()]
+        await cursor.close()
+    if rows in ([(1,)], [("1",)], [(b"1",)]):
+        return True
+    if rows in ([(0,)], [("0",)], [(b"0",)]):
+        return False
+    raise UnconfirmedSettingError(
+        f"cannot tell the session's autocommit from the server's answer: {rows!r}"
+    )
 
 
 __all__ = [

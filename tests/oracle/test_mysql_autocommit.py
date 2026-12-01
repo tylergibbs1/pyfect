@@ -10,8 +10,10 @@ session, once the client's own is gone.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Callable, Generator
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -19,13 +21,15 @@ import pytest
 pytest.importorskip("asyncmy")
 
 import asyncmy.connection
+from asyncmy.constants import FIELD_TYPE
+from asyncmy.converters import conversions  # pyright: ignore[reportUnknownVariableType]
 
 import pyfect as fx
 from pyfect import redacted, testing
 from pyfect.sql import mysql
 from pyfect.sql.error import ConnectionError, SqlError, SqlSyntaxError
 
-from ._interrupt_on_server import gone_soon, until_running
+from ._interrupt_on_server import gone_soon, interrupted_and_gone, until_running
 from ._mysql import MysqlServer, query_now
 
 type Body = Callable[[mysql.MysqlClientService], Generator[Any, Any, Any]]
@@ -186,6 +190,66 @@ def test_what_init_command_writes_is_committed(either_server: MysqlServer, autoc
     assert rows == [("1",)]
 
 
+@pytest.mark.parametrize("ending", ["SELEKT 1", "ROLLBACK"], ids=["fails", "rolls_back"])
+@testing.live
+def test_an_earlier_write_of_init_command_stays(either_server: MysqlServer, ending: str):
+    """Where the session starts with autocommit off, it is on before ``init_command`` runs, so
+    each of its writes commits by itself, as where it starts with it on."""
+    table = f"autocommit_{uuid.uuid4().hex}"
+    create = f"CREATE TABLE {table} (id INT PRIMARY KEY)"
+    yield from fx.blocking(lambda: query_now(create, on=either_server))
+    init = f"INSERT INTO {table} VALUES (1); {ending}"
+    connected = yield from _connecting(_config(either_server, init_command=init)).exit()
+    assert isinstance(connected, fx.Success) == (ending == "ROLLBACK")
+    rows = yield from fx.blocking(lambda: query_now(f"SELECT id FROM {table}", on=either_server))
+    yield from fx.blocking(lambda: query_now(f"DROP TABLE {table}", on=either_server))
+    assert rows == [("1",)]
+
+
+def _odd(_value: object) -> object:
+    return "odd"
+
+
+@pytest.mark.parametrize(
+    ("decode", "decoded"),
+    [(str, "1"), (Decimal, Decimal(1)), (_odd, "odd")],
+    ids=["str", "decimal", "odd"],
+)
+@testing.live
+def test_the_apps_integer_decoder_is_used_only_for_its_own_statements(
+    either_server: MysqlServer, decode: Callable[[Any], object], decoded: object
+):
+    def body(sql: mysql.MysqlClientService):
+        text = (
+            "SELECT @@SESSION.autocommit AS value, IF(@@SESSION.autocommit, 'on', 'off') AS state"
+        )
+        return (yield from sql.unsafe(text).unprepared)
+
+    conv: dict[Any, Any] = {**conversions, FIELD_TYPE.LONGLONG: decode}
+    rows = yield from _with_client(_config(either_server, conv=conv), body)
+    assert rows == [{"value": decoded, "state": "on"}]
+
+
+@testing.live
+def test_an_interrupted_statement_is_killed_with_an_init_command(either_server: MysqlServer):
+    """The connection that sends ``KILL QUERY`` is opened as before, ``init_command`` too."""
+    marker = f"killed_{uuid.uuid4().hex}"
+    running = (
+        "SELECT id FROM performance_schema.processlist "
+        f"WHERE info LIKE '%AS {marker}%' AND info NOT LIKE '%processlist%'"
+    )
+
+    def body(sql: mysql.MysqlClientService):
+        before = yield from sql("SELECT CONNECTION_ID() AS id")
+        yield from interrupted_and_gone(
+            sql.unsafe(f"SELECT SLEEP(30) AS {marker}"),
+            lambda: query_now(running, root=True, on=either_server),
+        )
+        assert (yield from sql("SELECT CONNECTION_ID() AS id")) == before
+
+    yield from _with_client(_config(either_server, init_command=_UNRELATED), body)
+
+
 # --- a connection that cannot be set up ----------------------------------------
 
 
@@ -281,3 +345,87 @@ def test_an_interrupt_during_setup_closes_the_connection(
     yield from until_running(lambda: query_now(running, root=True, on=either_server))
     yield from fiber.interrupt()
     assert [connection.connected for connection in opened] == [False]
+
+
+def _is_check(sql: object) -> bool:
+    text = str(sql)
+    return text.startswith("SELECT") and "@@SESSION.autocommit" in text
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "SELECT 'ON'",
+        "SELECT 2",
+        "SELECT NULL",
+        "SELECT 1, 1",
+        "SELECT 1 UNION ALL SELECT 1",
+        "SELECT 1 FROM DUAL WHERE FALSE",
+        "DO 0",
+    ],
+)
+@testing.live
+def test_an_unclear_answer_to_the_check_fails_the_connection(
+    either_server: MysqlServer,
+    opened: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+):
+    connection: Any = asyncmy.connection.Connection
+    query = connection.query
+
+    async def answering(self: Any, sql: Any, *args: Any, **kwargs: Any) -> Any:
+        return await query(self, answer if _is_check(sql) else sql, *args, **kwargs)
+
+    monkeypatch.setattr(connection, "query", answering)
+    error = yield from _fails(_config(either_server))
+    assert isinstance(error.reason, ConnectionError)
+    yield from _left_the_server(either_server, opened)
+
+
+@testing.live
+def test_a_check_the_server_refuses_fails_the_connection(
+    either_server: MysqlServer, opened: list[Any], monkeypatch: pytest.MonkeyPatch
+):
+    connection: Any = asyncmy.connection.Connection
+    query = connection.query
+
+    async def refusing(self: Any, sql: Any, *args: Any, **kwargs: Any) -> Any:
+        return await query(self, "SELEKT 1" if _is_check(sql) else sql, *args, **kwargs)
+
+    monkeypatch.setattr(connection, "query", refusing)
+    error = yield from _fails(_config(either_server))
+    assert isinstance(error.reason, SqlSyntaxError)
+    yield from _left_the_server(either_server, opened)
+
+
+@pytest.mark.parametrize("step", [1, 2], ids=["first_check", "read_back"])
+@testing.live
+def test_an_interrupt_between_setup_statements_closes_the_connection(
+    mysql_autocommit_off_server: MysqlServer, monkeypatch: pytest.MonkeyPatch, step: int
+):
+    """asyncmy closes a connection whose read is cancelled. The driver closes one cancelled
+    between reads, and nothing more is sent on it. The client is interrupted: its pool opens
+    connections in fibers of its own, which only closing the pool interrupts."""
+    connection: Any = asyncmy.connection.Connection
+    query = connection.query
+    checks: list[Any] = []
+    held: list[Any] = []
+    sent_after: list[object] = []
+
+    async def holding(self: Any, sql: Any, *args: Any, **kwargs: Any) -> Any:
+        if held:
+            sent_after.append(sql)
+        elif _is_check(sql):
+            checks.append(self)
+            if len(checks) == step:
+                held.append(self)
+                await asyncio.get_running_loop().create_future()
+        return await query(self, sql, *args, **kwargs)
+
+    monkeypatch.setattr(connection, "query", holding)
+    fiber = yield from _connecting(_config(mysql_autocommit_off_server)).fork()
+    yield from until_running(lambda: held)
+    yield from fiber.interrupt()
+    yield from _left_the_server(mysql_autocommit_off_server, held)
+    assert sent_after == []
