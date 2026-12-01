@@ -29,6 +29,14 @@ from _effect_titles_m19 import M19_REASON
 from _effect_titles_m19 import TITLES as M19_TITLES
 
 M20_REASON = "NOT_PORTED new in Effect 4.1.7 (milestone M20), not ported yet"
+M20_AREAS = (
+    _effect_titles_m20_ai,
+    _effect_titles_m20_sql,
+    _effect_titles_m20_http,
+    _effect_titles_m20_schema,
+    _effect_titles_m20_platform,
+    _effect_titles_m20_core,
+)
 
 
 @dataclass(frozen=True)
@@ -79,18 +87,7 @@ NOT_PORTED_HTTP2 = "NOT_PORTED HTTP/2 on Node's server: `http.hypercorn_server` 
 OMISSIONS: tuple[Omission, ...] = (
     *_listed(M18_REASON, M18_TITLES),
     *_listed(M19_REASON, M19_TITLES),
-    *(
-        omission
-        for area in (
-            _effect_titles_m20_ai,
-            _effect_titles_m20_sql,
-            _effect_titles_m20_http,
-            _effect_titles_m20_schema,
-            _effect_titles_m20_platform,
-            _effect_titles_m20_core,
-        )
-        for omission in _listed(M20_REASON, area.TITLES)
-    ),
+    *(omission for area in M20_AREAS for omission in _listed(M20_REASON, area.TITLES)),
     *(
         omission
         for change, titles in _effect_titles_080.TITLES.items()

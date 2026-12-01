@@ -3,13 +3,15 @@
 - §4's ``Counts after the merge: a N, b N, c done N, c kept N, c open N``, from each §4 row's
   class cell;
 - §5's ``(N §4 rows, `<class>`)``, from the §4 rows whose class starts with ``<class>``;
+- the M20, 0.8.0 and M19 title counts (``_manifest_counts``), from the title manifests alone
+  (``_effect_titles_*.py``);
 - ``N titles NOT_PORTED, all open``, from the Effect checkout CI pins (``_effect_ref.py``): the
   titles no test ports that ``_effect_title_omissions.py`` files as ``NOT_PORTED``.
 
     uv run python tests/_parity_counts.py           # fail, naming each stale count
     uv run python tests/_parity_counts.py --write   # rewrite the counts from what they count
 
-Without the Effect checkout the title count is left as it is and the run fails, saying how to
+Without the Effect checkout that last count is left as it is and the run fails, saying how to
 get one; the other counts are still checked or written. ``tests/test_parity_section4.py`` and
 ``tests/test_effect_titles.py`` fail on a stale count and say to run this.
 """
@@ -19,12 +21,14 @@ from __future__ import annotations
 import re
 import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import _effect_ref
-from _effect_title_omissions import open_title_count
+import _effect_titles_080
+import _effect_titles_m19
+from _effect_title_omissions import M20_AREAS, open_title_count
 from _effect_titles import effect_files_in, unported_titles
 
 PARITY = Path(__file__).resolve().parent.parent / "docs" / "PARITY.md"
@@ -37,6 +41,74 @@ _CLASS_COUNTS = re.compile(
 )
 _DECISION_COUNT = re.compile(r"\((\d+) §4 rows, `([^`]+)`\)")
 _OPEN_TITLES = re.compile(r"(\d+) titles NOT_PORTED, all open")
+
+
+_CODEGEN = "effect/test/schema/representation/"
+"""Where M19's Codegen titles are."""
+
+
+@dataclass(frozen=True)
+class _ManifestCount:
+    """A title count and the one place that states it: the text on either side of it."""
+
+    name: str
+    count: int
+    before: str
+    after: str
+
+    @property
+    def pattern(self) -> re.Pattern[str]:
+        return re.compile(rf"(?<={re.escape(self.before)})\d+(?={re.escape(self.after)})")
+
+
+def _titles(manifest: Mapping[str, tuple[str, ...]], under: str = "") -> int:
+    return sum(len(titles) for path, titles in manifest.items() if path.startswith(under))
+
+
+def _manifest_counts() -> tuple[_ManifestCount, ...]:
+    """Each current count that comes from a title manifest. What a milestone has done (``the
+    134 titles that were then missing``) is history and stays as written."""
+    m20 = sum(_titles(area.TITLES) for area in M20_AREAS)
+    waiting = sum(_titles(titles) for titles in _effect_titles_080.TITLES.values())
+    m19 = _effect_titles_m19.TITLES
+    return (
+        _ManifestCount(
+            "M20 titles, in M20's paragraph",
+            m20,
+            "titles that were then missing, ",
+            " are open, listed by area in `tests/_effect_titles_m20_{",
+        ),
+        _ManifestCount(
+            "0.8.0 titles, in M20's paragraph",
+            waiting,
+            "core}.py`; ",
+            " are open until 0.8.0, listed by Effect change in `tests/_effect_titles_080.py`",
+        ),
+        _ManifestCount(
+            "M20 titles, in the open titles",
+            m20,
+            " titles NOT_PORTED, all open: ",
+            " new in Effect 4.1.7 (M20, listed by area in `tests/_effect_titles_m20_*.py`)",
+        ),
+        _ManifestCount(
+            "0.8.0 titles, in the open titles",
+            waiting,
+            "_m20_*.py`), ",
+            " that wait for 0.8.0 (`tests/_effect_titles_080.py`)",
+        ),
+        _ManifestCount(
+            "M19 titles, in the open titles",
+            _titles(m19),
+            "_080.py`), ",
+            " new in Effect 4.1.5 (M19, listed by file in `tests/_effect_titles_m19.py`",
+        ),
+        _ManifestCount(
+            "M19's Codegen titles, in the open titles",
+            _titles(m19, _CODEGEN),
+            "`tests/_effect_titles_m19.py`: Codegen's ",
+            " schema-printer titles",
+        ),
+    )
 
 
 class BadRow(ValueError):
@@ -120,8 +192,8 @@ def _replace(
 
 
 def rewrite(text: str, open_titles: int | None) -> Rewrite:
-    """``text`` with its counts worked out again (the title count only when ``open_titles``
-    is given). Raises ``ValueError`` when a count it keeps is missing."""
+    """``text`` with its counts worked out again (the count of all open titles only when
+    ``open_titles`` is given). Raises ``ValueError`` when a count it keeps is missing."""
     rows = section_four(text)
     if len(_CLASS_COUNTS.findall(text)) != 1:
         raise ValueError(f"docs/PARITY.md has no one {_CLASS_COUNTS.pattern!r}")
@@ -133,6 +205,18 @@ def rewrite(text: str, open_titles: int | None) -> Rewrite:
 
     text, more = _replace(text, _DECISION_COUNT, decision)
     stale += more
+    manifest_counts = _manifest_counts()
+    # All of them at once: neighbours share text, so one edit can hide another count.
+    misplaced = [
+        f"{stated.name} ({found} times, not once): {stated.before}N{stated.after}"
+        for stated in manifest_counts
+        if (found := len(stated.pattern.findall(text))) != 1
+    ]
+    if misplaced:
+        raise ValueError("\n".join(["docs/PARITY.md must state each count once:", *misplaced]))
+    for stated in manifest_counts:
+        text, more = _replace(text, stated.pattern, lambda _, count=stated.count: str(count))
+        stale += [f"{stated.name}: {line}" for line in more]
     if open_titles is not None:
         if len(_OPEN_TITLES.findall(text)) != 1:
             raise ValueError(f"docs/PARITY.md has no one {_OPEN_TITLES.pattern!r}")

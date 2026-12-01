@@ -47,8 +47,8 @@ def test_every_row_has_a_valid_class() -> None:
 
 
 def test_the_recorded_counts_are_the_tables() -> None:
-    """§4's class counts and §5's row counts per decision. Hand-carried counts drifted once
-    (76 open rows, when 74 were)."""
+    """§4's class counts, §5's row counts per decision and the title manifests' counts.
+    Hand-carried counts drifted once (76 open rows, when 74 were)."""
     stale = rewrite(PARITY.read_text(), open_titles=None).stale
     assert not stale, f"docs/PARITY.md: {stale}; run `{WRITE}`"
 
