@@ -215,6 +215,15 @@ def _fails(config: mysql.MysqlClientConfig) -> Generator[Any, Any, SqlError]:
     return (yield from _connecting(config).flip())
 
 
+def _left_the_server(server: MysqlServer, opened: list[Any]) -> Generator[Any, Any]:
+    """The one connection opened is closed, as the server sees it: what asyncmy's ``connected``
+    says after ``close`` depends on its version. ``opened`` still holds the connection, so it
+    was not the garbage collector that closed it."""
+    (connection,) = opened
+    thread = f"SELECT id FROM performance_schema.processlist WHERE id = {connection.thread_id():d}"
+    yield from gone_soon(lambda: query_now(thread, root=True, on=server))
+
+
 @pytest.mark.parametrize("autocommit", [True, False])
 @testing.live
 def test_a_connection_whose_setting_did_not_take_is_never_used(
@@ -239,14 +248,14 @@ def test_a_connection_whose_setting_did_not_take_is_never_used(
     assert isinstance(error.reason, ConnectionError)
     assert error.reason.message == "MysqlClient: Failed to connect"
     assert "autocommit" in str(error.reason.cause)
-    assert [connection.connected for connection in opened] == [False]
+    yield from _left_the_server(server, opened)
 
 
 @testing.live
 def test_a_failed_init_command_closes_its_connection(either_server: MysqlServer, opened: list[Any]):
     error = yield from _fails(_config(either_server, init_command="SELEKT 1"))
     assert isinstance(error.reason, SqlSyntaxError)
-    assert [connection.connected for connection in opened] == [False]
+    yield from _left_the_server(either_server, opened)
 
 
 @testing.live
@@ -255,7 +264,7 @@ def test_a_later_statement_of_init_command_that_fails_fails_the_connection(
 ):
     error = yield from _fails(_config(either_server, init_command=f"{_UNRELATED}; SELEKT 1"))
     assert isinstance(error.reason, SqlSyntaxError)
-    assert [connection.connected for connection in opened] == [False]
+    yield from _left_the_server(either_server, opened)
 
 
 @testing.live
