@@ -43,6 +43,26 @@ class ClarkName:
 type Segment = AnyName | WrittenName | ClarkName
 
 
+def _why_invalid(text: str) -> str:
+    """Why ``parse_segment`` rejected ``text``."""
+    if text == "":
+        return "it is empty"
+    before, closing, local_name = text.rpartition("}")
+    if text.startswith("{"):
+        return _why_invalid_local_name(local_name) if before else 'the namespace has no closing "}"'
+    return 'a "}" needs a namespace that starts with "{"' if closing else "it is not an XML name"
+
+
+def _why_invalid_local_name(local_name: str) -> str:
+    if local_name == "":
+        return 'there is no local name after the last "}"'
+    if local_name == "*":
+        return 'the local name cannot be "*"'
+    if ":" in local_name:
+        return 'the local name cannot contain ":"'
+    return "the local name is not an XML name"
+
+
 def parse_segment(text: str) -> Segment:
     if text == "*":
         return AnyName()
@@ -54,4 +74,4 @@ def parse_segment(text: str) -> Segment:
     if text.startswith("{") and is_name(local_name) and ":" not in local_name:
         namespace = text[1:close]
         return ClarkName(None if namespace == "*" else namespace, local_name)
-    raise ValueError(f"Xml: invalid element name in path: {quoted(text)}")
+    raise ValueError(f"Xml: invalid element name in path: {quoted(text)} ({_why_invalid(text)})")

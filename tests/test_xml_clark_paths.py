@@ -6,7 +6,9 @@ change stay open. These are their checks of what a path matches, with more cases
 
 from __future__ import annotations
 
+import json
 import math
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -131,40 +133,50 @@ def test_matches_the_xml_prefix_and_names_beyond_ascii() -> Any:
         assert [element.name for element in found] == ["é:😀"]
 
 
+NOT_A_NAME = "it is not an XML name"
+NO_OPENING = 'a "}" needs a namespace that starts with "{"'
+NO_CLOSING = 'the namespace has no closing "}"'
+NO_LOCAL_NAME = 'there is no local name after the last "}"'
+WILDCARD = 'the local name cannot be "*"'
+COLON = 'the local name cannot contain ":"'
+BAD_LOCAL_NAME = "the local name is not an XML name"
+
+
 @pytest.mark.parametrize(
-    "segment",
+    ("segment", "reason"),
     [
-        "a b",
-        "a}b",
-        "{urn:a",
-        "{",
-        "}",
-        "{}",
-        "{*}",
-        "{urn:a}",
-        "{*}*",
-        "{}*",
-        "{urn:a}*",
-        "{urn:a}b:c",
-        "{*}b:c",
-        "{}b:c",
-        "{urn:a}:b",
-        "{urn:a}b:",
-        "{urn:a}1b",
-        "{urn:a} b",
-        "{urn:a}b ",
-        " {urn:a}b",
-        "urn:a}b",
-        "{urn:a}b}",
-        "{urn:a}{b",
-        "{urn:a}\ud800",
-        "**",
-        "",
+        ("", "it is empty"),
+        ("a b", NOT_A_NAME),
+        ("**", NOT_A_NAME),
+        ("a}b", NO_OPENING),
+        ("}", NO_OPENING),
+        (" {urn:a}b", NO_OPENING),
+        ("urn:a}b", NO_OPENING),
+        ("{urn:a", NO_CLOSING),
+        ("{", NO_CLOSING),
+        ("{}", NO_LOCAL_NAME),
+        ("{*}", NO_LOCAL_NAME),
+        ("{urn:a}", NO_LOCAL_NAME),
+        ("{urn:a}b}", NO_LOCAL_NAME),
+        ("{*}*", WILDCARD),
+        ("{}*", WILDCARD),
+        ("{urn:a}*", WILDCARD),
+        ("{urn:a}b:c", COLON),
+        ("{*}b:c", COLON),
+        ("{}b:c", COLON),
+        ("{urn:a}:b", COLON),
+        ("{urn:a}b:", COLON),
+        ("{urn:a}1b", BAD_LOCAL_NAME),
+        ("{urn:a} b", BAD_LOCAL_NAME),
+        ("{urn:a}b ", BAD_LOCAL_NAME),
+        ("{urn:a}{b", BAD_LOCAL_NAME),
+        ("{urn:a}\ud800", BAD_LOCAL_NAME),
     ],
 )
-def test_rejects_a_segment_that_is_no_name(segment: str) -> None:
+def test_rejects_a_segment_that_is_no_name_and_says_why(segment: str, reason: str) -> None:
+    message = f"Xml: invalid element name in path: {json.dumps(segment)} ({reason})"
     for path in ([segment], ["a", segment], ["{urn:a}b", segment]):
-        with pytest.raises(ValueError, match=r"^Xml: invalid element name in path: "):
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             xml.elements(path)
 
 
