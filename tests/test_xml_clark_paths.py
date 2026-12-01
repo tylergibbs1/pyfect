@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -135,6 +135,8 @@ def test_matches_the_xml_prefix_and_names_beyond_ascii() -> Any:
 
 NOT_A_NAME = "it is not an XML name"
 NO_OPENING = 'a "}" needs a namespace that starts with "{"'
+SPACE_BEFORE = 'there is whitespace before the "{"'
+BRACES = "braces are only allowed in a namespace at the start"
 NO_CLOSING = 'the namespace has no closing "}"'
 NO_LOCAL_NAME = 'there is no local name after the last "}"'
 WILDCARD = 'the local name cannot be "*"'
@@ -150,8 +152,64 @@ BAD_LOCAL_NAME = "the local name is not an XML name"
         ("**", NOT_A_NAME),
         ("a}b", NO_OPENING),
         ("}", NO_OPENING),
-        (" {urn:a}b", NO_OPENING),
         ("urn:a}b", NO_OPENING),
+        ("}}", NO_OPENING),
+        ("a}", NO_OPENING),
+        ("}a", NO_OPENING),
+        ("*}a", NO_OPENING),
+        ("a}b}c", NO_OPENING),
+        # With no "{", whitespace is not why the "}" is invalid
+        (" }", NO_OPENING),
+        (" a}b", NO_OPENING),
+        ("\u00a0a}b", NO_OPENING),
+        ("a} b", NO_OPENING),
+        ("a}b ", NO_OPENING),
+        (" {urn:a}b", SPACE_BEFORE),
+        ("  {urn:a}b", SPACE_BEFORE),
+        ("\t{urn:a}b", SPACE_BEFORE),
+        ("\r\n{urn:a}b", SPACE_BEFORE),
+        ("\u00a0{urn:a}b", SPACE_BEFORE),
+        ("\u3000{urn:a}b", SPACE_BEFORE),
+        ("\ufeff{urn:a}b", SPACE_BEFORE),
+        (" \ufeff{urn:a}b", SPACE_BEFORE),
+        (" {}b", SPACE_BEFORE),
+        (" {*}b", SPACE_BEFORE),
+        # The whitespace is a problem even when it is not the only one
+        (" {}", SPACE_BEFORE),
+        (" {urn:a}*", SPACE_BEFORE),
+        (" {urn:a}b:c", SPACE_BEFORE),
+        (" {urn:a}b ", SPACE_BEFORE),
+        (" {a}{b}c", SPACE_BEFORE),
+        (" {a}b{c", SPACE_BEFORE),
+        ("a{b}c", BRACES),
+        ("a{b}", BRACES),
+        ("a{}b", BRACES),
+        ("urn:a{b}c", BRACES),
+        ("x{urn:a}b", BRACES),
+        ("*{urn:a}b", BRACES),
+        ("a {b}c", BRACES),
+        (" a{b}c", BRACES),
+        ("a{b}c ", BRACES),
+        ("a{b}{c}d", BRACES),
+        ("a{b}c{d}e", BRACES),
+        ("a{{b}}c", BRACES),
+        ("a{b}c}", BRACES),
+        ("}{", BRACES),
+        ("a}b{c", BRACES),
+        ("}a{b}", BRACES),
+        ("}{urn:a}b", BRACES),
+        (" }{a}b", BRACES),
+        # Not whitespace in JavaScript, though the first three are in Python
+        ("\x1c{urn:a}b", BRACES),
+        ("\x85{urn:a}b", BRACES),
+        (" \x85{urn:a}b", BRACES),
+        ("\u200b{urn:a}b", BRACES),
+        ("\x00{urn:a}b", BRACES),
+        # With no "}" there is no namespace to name
+        ("a{b", NOT_A_NAME),
+        (" {urn:a", NOT_A_NAME),
+        (" {", NOT_A_NAME),
+        (" a", NOT_A_NAME),
         ("{urn:a", NO_CLOSING),
         ("{", NO_CLOSING),
         ("{}", NO_LOCAL_NAME),
@@ -174,10 +232,46 @@ BAD_LOCAL_NAME = "the local name is not an XML name"
     ],
 )
 def test_rejects_a_segment_that_is_no_name_and_says_why(segment: str, reason: str) -> None:
-    message = f"Xml: invalid element name in path: {json.dumps(segment)} ({reason})"
+    # As JSON.stringify, which escapes a lone surrogate but not other text beyond ASCII
+    shown = json.dumps(segment, ensure_ascii="\ud800" in segment)
+    message = f"Xml: invalid element name in path: {shown} ({reason})"
     for path in ([segment], ["a", segment], ["{urn:a}b", segment]):
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             xml.elements(path)
+
+
+# What each reason tells the reader to do
+REPAIRS: dict[str, Callable[[str], str]] = {
+    NO_OPENING: lambda text: "{" + text,
+    SPACE_BEFORE: lambda text: text.lstrip(" \r\n\u00a0\ufeff"),
+    BRACES: lambda text: text[text.index("{") :],
+    COLON: lambda text: text[: text.rindex("}") + 1] + text[text.rindex(":") + 1 :],
+}
+# Each makes a valid name invalid in one way
+BREAKS: dict[str, Callable[[str], str]] = {
+    "the { is missing": lambda name: name[1:],
+    "a space before it": lambda name: " " + name,
+    "a line break before it": lambda name: "\r\n" + name,
+    "a no-break space before it": lambda name: "\u00a0" + name,
+    "a name before it": lambda name: "a" + name,
+    "a name and a space before it": lambda name: "a " + name,
+    "a byte order mark before it": lambda name: "\ufeff" + name,
+    "a control character before it": lambda name: "\x85" + name,
+    "a } before it": lambda name: "}" + name,
+    "a prefix on the local name": lambda name: name[:-1] + "p:" + name[-1],
+}
+
+
+@pytest.mark.parametrize("name", ["{urn:a}b", "{}b", "{*}b", "{urn:a b}b"])
+@pytest.mark.parametrize("broken", BREAKS)
+def test_doing_what_the_reason_says_gives_back_the_name(broken: str, name: str) -> None:
+    # " {urn:a}b" was told to add a "{", which makes a different name: "{ {urn:a}b"
+    xml.elements([name])
+    segment = BREAKS[broken](name)
+    with pytest.raises(ValueError, match="invalid element name") as raised:
+        xml.elements([segment])
+    [repair] = [fix for reason, fix in REPAIRS.items() if str(raised.value).endswith(f"({reason})")]
+    assert repair(segment) == name
 
 
 @pytest.mark.parametrize("segment", ["{{}b", "{}}b", "{{urn}}b", "{ }b", "{**}b", "{a b}b"])

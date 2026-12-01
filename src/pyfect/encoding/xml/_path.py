@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pyfect._js import trim_start
 from pyfect.encoding.xml._chars import is_name, quoted
 from pyfect.encoding.xml._model import StartElement
 
@@ -50,7 +51,13 @@ def _why_invalid(text: str) -> str:
     before, closing, local_name = text.rpartition("}")
     if text.startswith("{"):
         return _why_invalid_local_name(local_name) if before else 'the namespace has no closing "}"'
-    return 'a "}" needs a namespace that starts with "{"' if closing else "it is not an XML name"
+    if not closing:
+        return "it is not an XML name"
+    if "{" not in text:
+        return 'a "}" needs a namespace that starts with "{"'
+    if trim_start(text).startswith("{"):
+        return 'there is whitespace before the "{"'
+    return "braces are only allowed in a namespace at the start"
 
 
 def _why_invalid_local_name(local_name: str) -> str:
