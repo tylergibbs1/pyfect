@@ -23,14 +23,17 @@ Omitted, with the reason:
   device numbers.
 """
 
+import errno
 import os
 import sys
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, cast
 
 import pytest
+from _fifo import open_fifo
+from _os_calls import OsCalls
 
 import pyfect as fx
 from pyfect import file_system, glob, stream, testing
@@ -1157,6 +1160,62 @@ def test_write_all_accepts_an_empty_buffer(fs_layer: Services[FileSystem]):
     path = yield from fs.make_temp_file_scoped()
     file = yield from fs.open(path, flag="r+")
     yield from file.write_all(b"")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no FIFOs")
+@testing.effect
+def test_file_handles_and_stream_read_and_write_a_fifo_sequentially(
+    fs_layer: Services[FileSystem], tmp_path: Path
+):
+    """File handles and stream read and write a FIFO sequentially"""
+    fs = yield from _fs()
+    with open_fifo(str(tmp_path / "fifo")) as fifo:
+        # The first bytes show that the stream has opened the FIFO, so only its writer
+        # is left to keep it from ending.
+        reading = fs.stream(fifo.path).tap(lambda _: fx.sync(fifo.end_writes))
+        text, _ = yield from fx.all(
+            reading.decode_text().run_string(),
+            fx.scoped(
+                fs.open(fifo.path, flag="w").flat_map(lambda file: file.write_all(b"piped text"))
+            ),
+            concurrency=2,
+        )
+    assert text == "piped text"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pwrite")
+@testing.effect
+def test_write_all_does_not_rewrite_bytes_when_a_later_chunk_fails_with_espipe(
+    fs_layer: Services[FileSystem], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """writeAll does not rewrite bytes when a later chunk fails with ESPIPE"""
+    espipe = OSError(errno.ESPIPE, os.strerror(errno.ESPIPE))
+    chunks: list[bytes] = []
+
+    def answer(result: int | OSError) -> Callable[..., int]:
+        def give(_real: object, _fd: int, data: bytes, *_position: int) -> int:
+            chunks.append(bytes(data))
+            if isinstance(result, OSError):
+                raise result
+            return result
+
+        return give
+
+    calls = OsCalls(monkeypatch)
+    path = tmp_path / "precision.bin"
+    path.write_bytes(b"")
+    fs = yield from _fs()
+    file = yield from fs.open(str(path), flag="r+")
+    calls.watch(file)
+    calls.next("pwrite", answer(1))
+    calls.next("pwrite", answer(espipe))
+    calls.next("write", answer(espipe))
+
+    error = yield from file.write_all(bytes([1, 2, 3])).flip()
+
+    assert error.cause is espipe
+    assert calls.made == [("pwrite", 0), ("pwrite", 1), ("write", None)]
+    assert chunks == [bytes([1, 2, 3]), bytes([2, 3]), bytes([2, 3])]
 
 
 @testing.effect

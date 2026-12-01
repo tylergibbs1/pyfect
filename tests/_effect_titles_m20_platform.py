@@ -35,7 +35,4 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/observability/OtlpMetrics.test.ts": (
         "serializes overlapping flushes and sends a fresh delta snapshot",
     ),
-    "platform/node-shared/test/NodeFileSystem.test.ts": (
-        "writeAll does not rewrite bytes when a later chunk fails with ESPIPE",
-    ),
 }

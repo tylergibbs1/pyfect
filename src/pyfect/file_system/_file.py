@@ -3,10 +3,16 @@
 The handle keeps its own cursor and reads and writes at positions
 (``pread`` / ``pwrite``), so a positional read never moves it and
 concurrent reads cannot disturb each other. In append mode writes go to
-the end and leave the cursor where it is, as Effect's Node file does."""
+the end and leave the cursor where it is, as Effect's Node file does.
+
+A pipe or FIFO has no positions: the first read or write at the cursor
+fails with ``ESPIPE``, is tried again as a plain ``read`` or ``write``, and
+the handle's later ones are plain too. They take or add the next bytes and
+don't use the cursor, so operations that overlap may run in any order."""
 
 from __future__ import annotations
 
+import errno
 import os
 import threading
 from collections.abc import Callable
@@ -25,7 +31,11 @@ from pyfect.platform_error import PlatformError, bad_argument, system_error
 _seek_lock = threading.Lock()
 
 
-def _pread(fd: int, size: int, position: int) -> bytes:
+def _read(fd: int, size: int, position: int | None) -> bytes:
+    """At ``position``, or the next bytes if it is None. Those may take forever
+    to come, so waiting for them never holds the lock."""
+    if position is None:
+        return os.read(fd, size)
     if hasattr(os, "pread"):
         return os.pread(fd, size, position)
     with _seek_lock:
@@ -33,7 +43,10 @@ def _pread(fd: int, size: int, position: int) -> bytes:
         return os.read(fd, size)
 
 
-def _pwrite(fd: int, data: bytes, position: int) -> int:
+def _write(fd: int, data: bytes, position: int | None) -> int:
+    """``_read``'s counterpart."""
+    if position is None:
+        return os.write(fd, data)
     if hasattr(os, "pwrite"):
         return os.pwrite(fd, data, position)
     with _seek_lock:
@@ -41,10 +54,18 @@ def _pwrite(fd: int, data: bytes, position: int) -> int:
         return os.write(fd, data)
 
 
-def _read_into(fd: int, buffer: bytearray | memoryview, position: int) -> int:
-    data = _pread(fd, len(buffer), position)
+def _read_into(fd: int, buffer: bytearray | memoryview, position: int | None) -> int:
+    data = _read(fd, len(buffer), position)
     buffer[: len(data)] = data
     return len(data)
+
+
+def _is_espipe(error: PlatformError) -> bool:
+    return isinstance(error.cause, OSError) and error.cause.errno == errno.ESPIPE
+
+
+def _itself(count: int) -> int:
+    return count
 
 
 def _before_start(method: str) -> Effect[Never, PlatformError]:
@@ -61,13 +82,14 @@ class LiveFile(File):
     """Its operations use the descriptor through ``owned``, which the
     scope that opened the file closes once they end."""
 
-    __slots__ = ("_append", "_number", "_owned", "_position")
+    __slots__ = ("_append", "_number", "_owned", "_position", "_sequential")
 
     def __init__(self, number: int, owned: OwnedFd[int], *, append: bool) -> None:
         self._number = number
         self._owned = owned
         self._append = append
         self._position = 0
+        self._sequential = False
 
     @property
     def fd(self) -> int:
@@ -76,6 +98,38 @@ class LiveFile(File):
     def _run[A](self, method: str, work: Callable[[int], A]) -> Effect[A, PlatformError]:
         """``work`` on the descriptor, on a worker thread."""
         return run(method, self._number, lambda: self._owned.use(work))
+
+    def _at_cursor[A](
+        self, method: str, work: Callable[[int, int | None], A], count: Callable[[A], int]
+    ) -> Effect[A, PlatformError]:
+        """``work`` on the descriptor at the cursor, which then moves by ``count`` of the
+        result. Once the descriptor has failed with ``ESPIPE``, the position is None."""
+
+        def next_bytes() -> Effect[A, PlatformError]:
+            return self._run(method, lambda fd: work(fd, None))
+
+        def go() -> Effect[A, PlatformError]:
+            if self._sequential:
+                return next_bytes()
+            start = self._position
+
+            def advance(result: A) -> A:
+                self._position = start + count(result)
+                return result
+
+            # The retry is a step of its own, so an interrupt before it prevents it: work
+            # abandoned at its positional attempt reads and writes nothing.
+            def switch(_: PlatformError) -> Effect[A, PlatformError]:
+                self._sequential = True
+                return next_bytes()
+
+            return (
+                self._run(method, lambda fd: work(fd, start))
+                .map(advance)
+                .catch_if(_is_espipe, switch)
+            )
+
+        return suspend(go)
 
     def stat(self) -> Effect[FileInfo, PlatformError]:
         return self._run("stat", lambda fd: file_info(os.fstat(fd)))
@@ -108,10 +162,7 @@ class LiveFile(File):
                 if explicit < 0:
                     return _before_start("read")
                 return self._run("read", lambda fd: _read_into(fd, buffer, explicit))
-            start = self._position
-            return self._run("read", lambda fd: _read_into(fd, buffer, start)).map(
-                lambda count: self._advance(start, count)
-            )
+            return self._at_cursor("read", lambda fd, start: _read_into(fd, buffer, start), _itself)
 
         return suspend(go)
 
@@ -129,16 +180,12 @@ class LiveFile(File):
                 )
             if position is not None and position < 0:
                 return _before_start("read_alloc")
-            start = self._position if position is None else position
-
-            def got(data: bytes) -> bytes | None:
-                if not data:
-                    return None
-                if position is None:
-                    self._position = start + len(data)
-                return data
-
-            return self._run("read_alloc", lambda fd: _pread(fd, size, start)).map(got)
+            found = (
+                self._at_cursor("read_alloc", lambda fd, start: _read(fd, size, start), len)
+                if position is None
+                else self._run("read_alloc", lambda fd: _read(fd, size, position))
+            )
+            return found.map(lambda data: data or None)
 
         return suspend(go)
 
@@ -150,15 +197,15 @@ class LiveFile(File):
         return self._run("truncate", lambda fd: os.ftruncate(fd, length)).map(clamp)
 
     def write(self, data: bytes) -> Effect[int, PlatformError]:
-        return suspend(lambda: self._write_once("write", data))
+        return self._write_once("write", data)
 
     def write_all(self, data: bytes) -> Effect[None, PlatformError]:
         if not data:
             return void
-        return suspend(
-            lambda: self._write_once("write_all", data).flat_map(
-                lambda written: self._rest(data, written)
-            )
+        # The rest is written outside ``_write_once``, so its retry repeats only the part
+        # that failed.
+        return self._write_once("write_all", data).flat_map(
+            lambda written: self._rest(data, written)
         )
 
     def _rest(self, data: bytes, written: int) -> Effect[None, PlatformError]:
@@ -177,11 +224,4 @@ class LiveFile(File):
     def _write_once(self, method: str, data: bytes) -> Effect[int, PlatformError]:
         if self._append:
             return self._run(method, lambda fd: os.write(fd, data))
-        start = self._position
-        return self._run(method, lambda fd: _pwrite(fd, data, start)).map(
-            lambda count: self._advance(start, count)
-        )
-
-    def _advance(self, start: int, count: int) -> int:
-        self._position = start + count
-        return count
+        return self._at_cursor(method, lambda fd, start: _write(fd, data, start), _itself)
