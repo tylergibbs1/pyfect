@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
+from pyfect._binary_codecs import base64_decode, utf8_text
 from pyfect._url import Url
 from pyfect.ai import _provider as P
 from pyfect.ai import prompt as Pr
@@ -16,10 +17,12 @@ from pyfect.ai._provider_tools import UnsupportedInput
 from pyfect.ai.ai_error import AiError, InvalidUserInputError
 from pyfect.ai.anthropic._server_tools import RESULT_BLOCKS, SERVER_CALLS, code_execution_block
 from pyfect.ai.tool import NameMapper
+from pyfect.result import Err
 
 type Block = dict[str, Any]
 
 _DATA_URL = re.compile(r"^data:[^;]+;base64,")
+_BASE64_DATA_URL = re.compile(r"data:[^,]*;base64,", re.IGNORECASE)
 _HTTP_URL = re.compile(r"^https?://", re.IGNORECASE)
 
 
@@ -106,15 +109,37 @@ def _image(part: Pr.FilePart, control: Any) -> Block:
     return {"type": "image", "source": source, "cache_control": control}
 
 
+def _invalid_input(description: str) -> UnsupportedInput:
+    return UnsupportedInput(
+        AiError(
+            module="AnthropicLanguageModel",
+            method="prepareMessages",
+            reason=InvalidUserInputError(description=description),
+        )
+    )
+
+
+def _plaintext_data(data: Pr.FileData) -> Pr.FileData:
+    """The bytes of a base64 ``data:`` URL; any other data as it is (Effect's
+    ``decodeBase64DataUrl``)."""
+    text = data.href if isinstance(data, Url) else data
+    if isinstance(text, bytes) or (prefix := _BASE64_DATA_URL.match(text)) is None:
+        return data
+    decoded = base64_decode(text[prefix.end() :])
+    if isinstance(decoded, Err):
+        raise _invalid_input(f"Failed to decode text file data URL: {decoded.error.message}")
+    return decoded.value
+
+
 def _document(part: Pr.FilePart, control: Any, betas: dict[str, None]) -> Block:
     betas["pdfs-2024-09-25"] = None
-    data = part.data
+    data = _plaintext_data(part.data) if part.media_type == "text/plain" else part.data
     if is_url_data(data):
         source: Block = {"type": "url", "url": url_string(data)}
     elif part.media_type == "application/pdf":
         source = {"type": "base64", "media_type": "application/pdf", "data": _base64(data)}
     else:
-        text = data.decode() if isinstance(data, bytes) else str(data)
+        text = utf8_text(data, ignore_bom=False) if isinstance(data, bytes) else str(data)
         source = {"type": "text", "media_type": "text/plain", "data": text}
     options = anthropic_options(part.options)
     has_options = "anthropic" in part.options
@@ -138,15 +163,7 @@ def _file(part: Pr.FilePart, control: Any, betas: dict[str, None]) -> Block:
         return _image(part, control)
     if part.media_type in ("application/pdf", "text/plain"):
         return _document(part, control, betas)
-    raise UnsupportedInput(
-        AiError(
-            module="AnthropicLanguageModel",
-            method="prepareMessages",
-            reason=InvalidUserInputError(
-                description=f"Detected unsupported media type for file: '{part.media_type}'"
-            ),
-        )
-    )
+    raise _invalid_input(f"Detected unsupported media type for file: '{part.media_type}'")
 
 
 def _tool_result_content(

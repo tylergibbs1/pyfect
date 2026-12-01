@@ -30,6 +30,7 @@ from pyfect.ai.anthropic import client
 from pyfect.ai.anthropic import language_model as alm
 from pyfect.ai.anthropic import tool as AT
 from pyfect.ai.anthropic_structured_output import to_codec_anthropic
+from pyfect.http.url import Url
 from pyfect.layer import Layer
 from pyfect.redacted import make as redact
 from pyfect.result import Ok
@@ -65,6 +66,10 @@ def _provided(
         .pipe(fx.provide(client.layer(api_key=redact("sk-test-key"))))
         .pipe(fx.provide(mock.layer))
     )
+
+
+_PLAINTEXT = "Café ✓"
+_PLAINTEXT_BASE64 = "Q2Fmw6kg4pyT"
 
 
 def _usage(**fields: Any) -> dict[str, Any]:
@@ -794,6 +799,9 @@ _PDF = "JVBERi0xLjcK"
         pytest.param(
             [
                 Pr.TextPart(text="Screenshot of /home"),
+                Pr.FilePart(
+                    media_type="text/plain", data=f"data:text/plain;base64,{_PLAINTEXT_BASE64}"
+                ),
                 Pr.FilePart(media_type="image/png", data=SCREENSHOT_PNG),
                 Pr.FilePart(
                     media_type="application/pdf", data=f"data:application/pdf;base64,{_PDF}"
@@ -801,6 +809,11 @@ _PDF = "JVBERi0xLjcK"
             ],
             [
                 {"type": "text", "text": "Screenshot of /home"},
+                {
+                    "type": "document",
+                    "source": {"type": "text", "media_type": "text/plain", "data": _PLAINTEXT},
+                    "title": None,
+                },
                 {
                     "type": "image",
                     "source": {"type": "base64", "media_type": "image/png", "data": SCREENSHOT_PNG},
@@ -948,6 +961,98 @@ def test_generate_plaintext_bytes():
     prompt = [Pr.UserMessage(content=(Pr.FilePart(media_type="text/plain", data=b"hello"),))]
     yield from _provided(lm.generate_text(prompt), mock)
     assert mock.bodies[0]["messages"][0]["content"][0]["source"]["data"] == "hello"
+
+
+def _plaintext_sources(*data: Pr.FileData) -> fx.Effect[list[Any], Any, Any]:
+    """The ``source`` sent for each plaintext file."""
+    mock = mock_json(_done())
+    files = tuple(Pr.FilePart(media_type="text/plain", data=item) for item in data)
+    sent = _provided(lm.generate_text([Pr.UserMessage(content=files)]), mock)
+    return sent.map(lambda _: [b["source"] for b in mock.bodies[0]["messages"][0]["content"]])
+
+
+def _text_source(data: str) -> dict[str, str]:
+    return {"type": "text", "media_type": "text/plain", "data": data}
+
+
+@testing.effect
+def test_generate_plaintext_base64_data_urls():
+    """generateText / decodes plaintext files from base64 data URLs"""
+    anthropic: Any = {
+        "documentTitle": "Policy",
+        "documentContext": "Returns policy",
+        "citations": {"enabled": True},
+        "cacheControl": {"type": "ephemeral"},
+    }
+    policy = Pr.FilePart(
+        media_type="text/plain",
+        data=f"data:text/plain;charset=utf-8;base64,{_PLAINTEXT_BASE64}",
+        file_name="policy.txt",
+        options={"anthropic": anthropic},
+    )
+    mock = mock_json(_done())
+    # A part after it, so the message's last-part rules leave the policy alone.
+    content = (policy, Pr.FilePart(media_type="text/plain", data="plain text"))
+    yield from _provided(lm.generate_text([Pr.UserMessage(content=content)]), mock)
+    assert mock.bodies[0]["messages"][0]["content"][0] == {
+        "type": "document",
+        "source": _text_source(_PLAINTEXT),
+        "title": "Policy",
+        "context": "Returns policy",
+        "citations": {"enabled": True},
+        "cache_control": {"type": "ephemeral"},
+    }
+    sources = yield from _plaintext_sources(
+        Url(f"data:text/plain;base64,{_PLAINTEXT_BASE64}"), "plain text"
+    )
+    assert sources == [_text_source(_PLAINTEXT), _text_source("plain text")]
+
+
+@pytest.mark.parametrize(
+    ("data", "text"),
+    [
+        pytest.param("DATA:TEXT/PLAIN;BASE64,aGk=", "hi", id="any case"),
+        pytest.param("data:;base64,aGk=", "hi", id="no media type"),
+        pytest.param("data:text/plain;base64,aG\r\nk=", "hi", id="line breaks"),
+        pytest.param("data:text/plain;base64,", "", id="empty"),
+        pytest.param("data:text/plain;charset=iso-8859-1;base64,6Q==", "\ufffd", id="not UTF-8"),
+        pytest.param("data:text/plain;base64,77u/aGk=", "hi", id="byte-order mark"),
+        pytest.param(b"\xef\xbb\xbfhi\xff", "hi\ufffd", id="bytes decode the same way"),
+    ],
+)
+@testing.effect
+def test_generate_plaintext_decoding(data: Pr.FileData, text: str):
+    """Not an Effect title: the bytes are UTF-8 whatever the charset parameter says, as
+    Effect's ``TextDecoder`` reads them."""
+    assert (yield from _plaintext_sources(data)) == [_text_source(text)]
+
+
+@pytest.mark.parametrize("data", ["data:text/plain,a%20b", "data:text/plain,a;base64,aGk="])
+@testing.effect
+def test_generate_plaintext_data_url_without_base64(data: str):
+    """A guard, not an Effect title: as in Effect, only a base64 data URL is decoded, so a
+    percent-encoded one is sent as it is."""
+    assert (yield from _plaintext_sources(data)) == [_text_source(data)]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "data:text/plain;base64,%%%%",
+        "data:text/plain;base64,aGk",
+        "data:text/plain;base64,aGk%3D",
+        "data:text/plain;base64,a=Gk",
+    ],
+)
+@testing.effect
+def test_generate_malformed_base64_plaintext(data: str):
+    """generateText / rejects malformed base64 plaintext before sending a request
+
+    Effect's test is the first case; the others are what else its decoder rejects."""
+    prompt = [Pr.UserMessage(content=(Pr.FilePart(media_type="text/plain", data=data),))]
+    error = yield from _provided(lm.generate_text(prompt).flip(), unexpected())
+    assert isinstance(error.reason, E.InvalidUserInputError)
+    assert error.reason.description.startswith("Failed to decode text file data URL: ")
 
 
 # generateObject ------------------------------------------------------------------------
