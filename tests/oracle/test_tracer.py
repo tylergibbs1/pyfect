@@ -31,7 +31,7 @@ from datetime import timedelta
 from typing import Any
 
 import pyfect as fx
-from pyfect import layer, testing
+from pyfect import layer, logger, testing
 from pyfect.tracer import (
     AnySpan,
     DisablePropagation,
@@ -378,6 +378,34 @@ def test_should_allow_setting_the_parent_span_for_the_current_span():
         .with_span("A")
         .with_parent_span(ExternalSpan(trace_id="123", span_id="456", sampled=True))
     )
+
+
+@testing.effect
+def test_treats_an_external_span_as_parent_context_rather_than_a_recording_target():
+    """treats an external span as parent context rather than a recording target"""
+    external = ExternalSpan(trace_id="trace", span_id="span")
+
+    @fx.gen
+    def under_external():
+        yield from fx.log("under external")
+        yield from fx.annotate_current_span("key", "value")
+        assert isinstance((yield from fx.current_span().flip()), fx.NoSuchElementException)
+        assert (yield from fx.current_parent_span()) is external
+        child = yield from fx.log("under child").and_then(fx.current_span()).with_span("child")
+        assert isinstance(child, NativeSpan)
+        assert _parent(child) is external
+        assert [name for name, _, _ in child.events] == ["under child"]
+
+    @fx.gen
+    def body():
+        outer = yield from fx.current_span()
+        assert isinstance(outer, NativeSpan)
+        yield from under_external.with_parent_span(external)
+        assert "key" not in outer.attributes
+        assert outer.events == []
+
+    yield from body.with_span("outer").pipe(fx.provide(logger.layer([logger.tracer_logger])))
+    assert external == ExternalSpan(trace_id="trace", span_id="span")
 
 
 @testing.effect

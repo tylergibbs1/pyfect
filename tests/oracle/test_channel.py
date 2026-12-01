@@ -233,6 +233,26 @@ def test_acquire_use_release_surfaces_release_failure_after_successful_usage():
 
 
 @testing.effect
+def test_acquire_use_release_releases_before_done_under_to_pull_scoped():
+    """acquireUseRelease releases before Done under toPullScoped when ending on its own"""
+    log: list[str] = []
+
+    def acquire() -> int:
+        log.append("acquire")
+        return 1
+
+    scope = yield from fx.Scope()
+    pull = yield from channel.acquire_use_release(
+        fx.sync(acquire),
+        channel.succeed,
+        lambda _, __: fx.sync(lambda: log.append("release")),
+    ).to_pull_scoped(scope)
+    assert (yield from pull) == 1
+    assert (yield from pull.exit()) == fx.exit.fail(fx.Done())
+    assert log == ["acquire", "release"]
+
+
+@testing.effect
 def test_run_drain_returns_the_done_value_after_emitted_elements():
     """runDrain returns the done value after emitted elements"""
     result = yield from channel.from_iterable([1]).concat(channel.end("done")).run_drain()

@@ -267,3 +267,27 @@ def test_batched_finishes_an_in_flight_flush_before_flushing_remaining_entries_o
     yield from testing.adjust("50 millis")
     yield from closing.join()
     assert events == ["start:first", "end:first", "start:second", "end:second"]
+
+
+@testing.effect
+def test_runs_logger_make_synchronously_in_the_logging_fiber_and_defects_on_throw():
+    """runs Logger.make synchronously in the logging fiber and defects on throw"""
+    sentinel = RuntimeError("logger failed")
+    events: list[str] = []
+
+    def record(options: logger.Options) -> None:
+        message = _text(options.message)
+        events.append(f"log:{options.fiber.id}:{message}")
+        if message == "boom":
+            raise sentinel
+
+    @fx.gen
+    def body():
+        fiber_id = yield from fx.fiber_id()
+        yield from fx.log("ok")
+        events.append("after-ok")
+        ex = yield from fx.log("boom").exit()
+        assert events == [f"log:{fiber_id}:ok", "after-ok", f"log:{fiber_id}:boom"]
+        assert ex == fx.exit.die(sentinel)
+
+    yield from body.pipe(fx.provide(logger.layer([fx.Logger.make(record)])))

@@ -199,6 +199,75 @@ def test_run_for_each_while_stops_when_predicate_returns_false():
     assert seen == [1, 2, 3]
 
 
+@testing.effect
+def test_run_drain_closes_its_scope_before_completing_on_early_termination():
+    """runDrain closes its scope before completing on early termination"""
+    log: list[str] = []
+    yield from (
+        stream.iterate(0, lambda n: n + 1)
+        .ensuring(fx.sync(lambda: log.append("released")))
+        .take(1)
+        .run_drain()
+    )
+    assert log == ["released"]
+
+
+@testing.effect
+def test_to_pull_runs_ensuring_before_done_and_leaves_callback_finalizers_until_scope_close():
+    """toPull runs ensuring before Done and leaves callback finalizers until scope close"""
+    log: list[str] = []
+    scope = fx.CloseableScope()
+
+    @fx.fn
+    def register(queue: fx.Queue[int, fx.Done]):
+        yield from fx.add_finalizer(lambda _: fx.sync(lambda: log.append("callback-released")))
+        queue.offer_unsafe(1)
+        queue.end_unsafe()
+
+    pull = yield from (
+        stream.callback(register)
+        .ensuring(fx.sync(lambda: log.append("ensuring")))
+        .to_pull()
+        .pipe(fx.provide_service(fx.Scope, scope))
+    )
+    assert (yield from pull) == (1,)
+    assert (yield from pull.exit()) == fx.exit.fail(fx.Done())
+    assert log == ["ensuring"]
+    yield from scope.close(fx.Success(None))
+    assert log == ["ensuring", "callback-released"]
+
+
+@testing.effect
+def test_to_pull_finalizes_a_stream_stopped_by_take_no_later_than_scope_close():
+    """toPull finalizes a stream stopped by take no later than scope close"""
+    log: list[str] = []
+    scope = fx.CloseableScope()
+    pull = yield from (
+        stream.iterate(0, lambda n: n + 1)
+        .ensuring(fx.sync(lambda: log.append("released")))
+        .take(1)
+        .to_pull()
+        .pipe(fx.provide_service(fx.Scope, scope))
+    )
+    assert (yield from pull) == (0,)
+    assert (yield from pull.exit()) == fx.exit.fail(fx.Done())
+    yield from scope.close(fx.Success(None))
+    assert log == ["released"]
+
+
+@testing.effect
+def test_to_queue_finalizes_the_stream_before_the_surrounding_scope_closes():
+    """toQueue finalizes the stream before the surrounding scope closes"""
+    log: list[str] = []
+    held = fx.acquire_release(
+        fx.succeed(stream.make(1)), lambda _, __: fx.sync(lambda: log.append("released"))
+    )
+    queue = yield from stream.unwrap(held).to_queue(capacity="unbounded")
+    assert (yield from queue.take()) == 1
+    assert (yield from queue.take().exit()) == fx.exit.fail(fx.Done())
+    assert log == ["released"]
+
+
 # --- constructors ----------------------------------------------------------------
 
 
