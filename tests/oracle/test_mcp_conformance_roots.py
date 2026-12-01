@@ -48,7 +48,14 @@ def _list_roots(_: object) -> fx.Effect[MS.CallToolResult, Any, Any]:
         listed = reverse.list_roots().map(lambda result: {"roots": result["roots"]})
         seen = yield from listed.pipe(
             fx.catch_tag(
-                MS.McpReverseOperationError, lambda error: fx.succeed({"error": error.cause})
+                MS.McpReverseOperationError,
+                lambda error: fx.succeed(
+                    {
+                        "class": type(error).__name__,
+                        "operation": error.operation,
+                        "error": error.cause,
+                    }
+                ),
             )
         )
         return _text(json.dumps(seen))
@@ -128,5 +135,7 @@ def test_must_surface_client_errors_returned_by_roots_list(protocol: P.AnyProtoc
     """Mcp Conformance / Roots / Listing Roots / MUST surface client errors returned by roots/list"""  # noqa: E501
     error = {"code": MS.INTERNAL_ERROR_CODE, "message": "Roots unavailable"}
     seen = yield from _roots(protocol, {"roots": {}}, {"error": error})
+    assert seen["class"] == "McpReverseOperationError"
+    assert seen["operation"] == "roots/list"
     assert seen["error"]["code"] == MS.INTERNAL_ERROR_CODE
     assert seen["error"]["message"] == "Roots unavailable"

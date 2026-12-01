@@ -277,6 +277,7 @@ def test_must_send_the_message_and_requested_primitive_form_schema(
         protocol, {"elicitation": {}}, _answer({"action": "accept", "content": content})
     )
     result = yield from client.run(_elicit(REQUEST))
+    assert client.requests[0]["method"] == "elicitation/create"
     payload = client.requests[0]["payload"]
     assert payload["message"] == REQUEST["message"]
     assert payload["requestedSchema"] == REQUEST["requestedSchema"]

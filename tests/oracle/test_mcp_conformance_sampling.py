@@ -263,6 +263,7 @@ def test_must_surface_sampling_errors_returned_by_the_client(protocol: P.AnyProt
     assert isinstance(exit_, fx.exit.Failure)
     error: Any = exit_.cause.squash()
     assert isinstance(error, MS.McpReverseOperationError)
+    assert error.operation == "sampling/createMessage"
     assert error.cause == {"code": MS.INTERNAL_ERROR_CODE, "message": "Sampling failed"}
 
 
