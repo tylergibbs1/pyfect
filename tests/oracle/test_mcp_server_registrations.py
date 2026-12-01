@@ -14,6 +14,7 @@ Omitted, with the reason:
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import json
 from collections.abc import Sequence
@@ -32,7 +33,7 @@ from pyfect.ai import mcp_server as M
 from pyfect.ai import mcp_test
 from pyfect.ai import tool as T
 from pyfect.ai import toolkit as K
-from pyfect.ai._mcp.core import ResourceEntry, ToolEntry
+from pyfect.ai._mcp.core import PromptEntry, ResourceEntry, ResourceTemplateEntry, ToolEntry
 from pyfect.context import Context, Tag
 from pyfect.redacted import Redacted
 from pyfect.result import Err, Ok, Result
@@ -1075,3 +1076,87 @@ def test_logs_handler_defects_without_reporting_when_reporters_are_off():
     [cause] = logged
     assert cause.has_dies
     assert cause.squash() is defect
+
+
+# --- registered descriptors ----------------------------------------------------------------
+
+
+def _lookup_layer(tool: Any, answer: str = "ok") -> layer.Layer[Any, Any, Any]:
+    def reply(_: object, __: object) -> fx.Effect[str]:
+        return fx.succeed(answer)
+
+    kit = K.make(tool)
+    handlers = kit.to_layer(tool.handler(reply))
+    return M.toolkit(kit).pipe(layer.provide(handlers))
+
+
+@testing.effect
+def test_lists_a_dynamic_tool_as_registered_when_its_schema_and_metadata_are_mutated_later():
+    """McpServer / registerToolkit / lists a dynamic tool as registered when its schema and metadata are mutated later
+
+    Effect's test changes ``properties`` and a top-level ``_meta`` key. The nested values are
+    ours: Effect copies ``_meta`` one level deep."""  # noqa: E501
+    parameters: Any = {
+        "type": "object",
+        "properties": {"id": {"type": "string"}},
+        "x-hints": {"order": ["id"]},
+    }
+    meta: dict[str, Any] = {"owner": "a", "nested": {"tags": ["x"]}}
+    tool = T.dynamic("lookup", parameters=parameters, success=S.String).annotate(T.Meta, meta)
+    client = yield from mcp_test.make_client(_lookup_layer(tool), protocols=[P.v2025_11_25])
+    parameters["properties"]["id"]["type"] = "number"
+    parameters["x-hints"]["order"].append("other")
+    meta["owner"] = "b"
+    meta["nested"]["tags"].append("y")
+    [listed] = (yield from client.list_tools())["tools"]
+    assert listed["inputSchema"]["properties"] == {"id": {"type": "string"}}
+    assert listed["inputSchema"]["x-hints"] == {"order": ["id"]}
+    assert listed.get("_meta") == {"owner": "a", "nested": {"tags": ["x"]}}
+
+
+@testing.effect
+def test_lists_the_replacement_after_a_listed_tool_is_re_registered():
+    """McpServer / registerToolkit / lists the replacement after a listed tool is re-registered"""
+    initial = T.make("lookup", description="initial", success=S.String)
+    updated = T.make("lookup", description="updated", success=S.String)
+    client = yield from mcp_test.make_client(_lookup_layer(initial), protocols=[P.v2025_11_25])
+    first = (yield from client.list_tools())["tools"]
+    assert [tool.get("description") for tool in first] == ["initial"]
+    kit = K.make(updated)
+    yield from (
+        M.register_toolkit(kit)
+        .pipe(fx.provide_service(M.McpServer, client.server))
+        .pipe(fx.provide(kit.to_layer(updated.handler(lambda _, __: fx.succeed("updated")))))
+    )
+    second = (yield from client.list_tools())["tools"]
+    assert [tool.get("description") for tool in second] == ["updated"]
+
+
+@testing.effect
+def test_every_kind_of_descriptor_is_listed_as_it_was_added():
+    """Not an Effect title: what was passed to ``add_tool``, ``add_resource``,
+    ``add_resource_template`` or ``add_prompt`` can change later."""
+    server = yield from M.make()
+    tool: Any = {"name": "t", "inputSchema": {"type": "object"}, "_meta": {"tags": ["x"]}}
+    resource: Any = {"uri": "file:///r", "name": "r", "annotations": {"audience": ["user"]}}
+    template: Any = {"uriTemplate": "file:///{a}", "name": "t", "_meta": {"tags": ["x"]}}
+    prompt: Any = {"name": "p", "arguments": [{"name": "a"}]}
+    none = Context.empty()
+    unused: Any = fx.die(RuntimeError("not called"))
+    yield from server.add_tool(ToolEntry(tool, none, lambda _: unused))
+    yield from server.add_resource(ResourceEntry(resource, none, unused))
+    yield from server.add_resource_template(
+        ResourceTemplateEntry(template, none, lambda _: None, {}, lambda _, __: unused)
+    )
+    yield from server.add_prompt(PromptEntry(prompt, none, {}, lambda _: unused))
+    added = copy.deepcopy([tool, resource, template, prompt])
+    tool["_meta"]["tags"].append("y")
+    resource["annotations"]["audience"].append("assistant")
+    template["_meta"]["tags"].append("y")
+    prompt["arguments"][0]["name"] = "b"
+    assert [
+        server.tools[0].tool,
+        server.resources[0].resource,
+        server.resource_templates[0].template,
+        server.prompts[0].prompt,
+    ] == added

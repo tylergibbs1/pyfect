@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, Literal, Never, Protocol
+from dataclasses import dataclass, replace
+from typing import Any, Literal, Never, Protocol, cast
 
 from pyfect._core import Effect
 from pyfect._fiber import Fiber
@@ -97,6 +97,20 @@ type CompletionHandler = Callable[
 ]
 
 _VOID: Effect[None] = succeed(None)
+
+
+def _copied[T](value: T) -> T:
+    """``value`` with its dicts, lists and tuples copied at every depth: a
+    descriptor is listed as it was added, whatever its owner changes later."""
+    source: object = value
+    if isinstance(source, dict):
+        items = cast("dict[object, object]", source).items()
+        return cast("T", {key: _copied(item) for key, item in items})
+    if isinstance(source, list):
+        return cast("T", [_copied(item) for item in cast("list[object]", source)])
+    if type(source) is tuple:
+        return cast("T", tuple(_copied(item) for item in cast("tuple[object, ...]", source)))
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,7 +289,7 @@ class McpServerService:
         name = entry.tool["name"]
 
         def add() -> None:
-            self._tools[name] = entry
+            self._tools[name] = replace(entry, tool=_copied(entry.tool))
             self._invoke("tool", name, entry.services)
 
         return sync(add).and_then(self.notify("notifications/tools/list_changed"))
@@ -293,7 +307,7 @@ class McpServerService:
         def add() -> Effect[None]:
             if not skill_file and self.skills.owns_file(uri):
                 return die(IllegalArgumentError(f"Resource {uri} is a file of a registered skill"))
-            self._resources[uri] = entry
+            self._resources[uri] = replace(entry, resource=_copied(entry.resource))
             self._invoke("resource", uri, entry.services)
             return self.notify("notifications/resources/list_changed")
 
@@ -322,7 +336,7 @@ class McpServerService:
         uri_template = entry.template["uriTemplate"]
 
         def add() -> None:
-            self._templates[uri_template] = entry
+            self._templates[uri_template] = replace(entry, template=_copied(entry.template))
             invoke = self._invoke("template", uri_template, entry.services)
             for name, handler in entry.completions.items():
                 key = f"resource/{uri_template}/{name}"
@@ -335,7 +349,7 @@ class McpServerService:
         name = entry.prompt["name"]
 
         def add() -> None:
-            self._prompts[name] = entry
+            self._prompts[name] = replace(entry, prompt=_copied(entry.prompt))
             invoke = self._invoke("prompt", name, entry.services)
             for argument, handler in entry.completions.items():
                 self._completions[f"prompt/{name}/{argument}"] = _Completion(handler, invoke, name)
