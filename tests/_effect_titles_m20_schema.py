@@ -8,7 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/Config.test.ts": ("keeps ConfigError message readable after cause replacement",),
     "effect/test/crypto/Schema.test.ts": (
         "generates the same key schemas from their persisted algorithms",
     ),
