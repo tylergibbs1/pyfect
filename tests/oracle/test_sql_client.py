@@ -14,7 +14,7 @@ import pytest
 
 import pyfect as fx
 from pyfect import reactivity, testing
-from pyfect._core import _Locally
+from pyfect._core import _Locally, _WithFiber
 from pyfect.cause import Cause, Die, Fail, UnhandledError
 from pyfect.context import Context, Tag
 from pyfect.pool import Pool
@@ -63,6 +63,8 @@ def _assert_typed_failure(ex: fx.Exit[Any, Any], error: object) -> None:
 class _Harness:
     calls: list[str]
     with_transaction: sql_client.WithTransaction
+    level: fx.Effect[int | None]
+    """The level of the transaction the caller is in, 0 for a top-level one."""
 
 
 def _make_harness(
@@ -142,9 +144,10 @@ def _make_harness(
             .as_(conn)
         )
 
+    transaction_service = sql_client.transaction_connection()
     with_transaction = sql_client.make_with_transaction(
         sql_client.TransactionOptions(
-            transaction_service=sql_client.transaction_connection(),
+            transaction_service=transaction_service,
             span_attributes=span_attributes,
             acquire_connection=acquire_connection,
             begin=do_begin,
@@ -158,7 +161,10 @@ def _make_harness(
             release_savepoint=None if release_savepoint is False else do_release,
         )
     )
-    return _Harness(calls, with_transaction)
+    level = fx.service_option(transaction_service).map(
+        lambda found: None if found is None else found.value.depth
+    )
+    return _Harness(calls, with_transaction, level)
 
 
 # --- the client over a recording connection ----------------------------------------
@@ -782,6 +788,84 @@ def test_replays_the_whole_transaction_when_effect_retry_recovers_a_serializatio
         "release",
         "after(1)",
     ]
+
+
+class _CallerName(Tag[str], key="test/makeWithTransaction/Caller"):
+    pass
+
+
+class _Shared(Tag[str], key="test/makeWithTransaction/Shared"):
+    pass
+
+
+class _Added(Tag[str], key="test/makeWithTransaction/Added"):
+    pass
+
+
+_span_name = fx.tracer.current_span().or_die().map(lambda span: span.name)
+
+
+@testing.effect
+def test_provides_transaction_context_and_restores_caller_context_on_success_and_failure():
+    """provides transaction context and restores caller context on success and failure
+    (Effect 4.1.7, #10872)"""
+    harness = _make_harness()
+    with_transaction = harness.with_transaction
+
+    def nested():
+        assert ((yield from _CallerName()), (yield from harness.level)) == ("caller", 1)
+
+    def outer():
+        assert (yield from _CallerName()) == "caller"
+        assert (yield from harness.level) == 0
+        assert (yield from _span_name) == "sql.transaction"
+        yield from with_transaction(fx.gen(nested))
+
+    def body():
+        caller_span = yield from fx.tracer.current_span().or_die()
+        yield from with_transaction(fx.gen(outer))
+        assert (yield from harness.level) is None
+        assert (yield from fx.tracer.current_span().or_die()) is caller_span
+
+        _assert_typed_failure((yield from with_transaction(fx.fail("boom")).exit()), "boom")
+        assert (yield from harness.level) is None
+        assert (yield from fx.tracer.current_span().or_die()) is caller_span
+
+    yield from fx.gen(body).with_span("caller").pipe(fx.provide_service(_CallerName, "caller"))
+
+
+@testing.effect
+def test_merges_transaction_context_when_begin_replaces_the_fiber_context():
+    """merges transaction context when begin replaces the fiber context (Effect 4.1.7, #10872)"""
+
+    def replace(fiber: Any) -> fx.Effect[None]:
+        # Effect's ``fiber.setContext``.
+        fiber._set_context(fiber._context.add(_Shared, "begin").add(_Added, "from-begin"))
+        return fx.void
+
+    harness = _make_harness(during_begin=_WithFiber(replace))
+
+    def run(body: fx.Effect[None, Any, Any]) -> fx.Effect[fx.Exit[None, Any], Any, Any]:
+        def traced():
+            caller_span = yield from fx.tracer.current_span().or_die()
+            ex = yield from harness.with_transaction(body).exit()
+            assert (yield from _Shared()) == "begin"
+            assert (yield from _Added()) == "from-begin"
+            assert (yield from harness.level) is None
+            assert (yield from fx.tracer.current_span().or_die()) is caller_span
+            return ex
+
+        return fx.gen(traced).with_span("caller").pipe(fx.provide_service(_Shared, "caller"))
+
+    def in_transaction():
+        assert (yield from _Shared()) == "caller"
+        assert (yield from _Added()) == "from-begin"
+        assert (yield from harness.level) == 0
+        assert (yield from _span_name) == "sql.transaction"
+
+    ex = yield from run(fx.gen(in_transaction))
+    assert ex == fx.Success(None)
+    _assert_typed_failure((yield from run(fx.fail("boom"))), "boom")
 
 
 # --- makeWithTransaction tracing ---------------------------------------------------------

@@ -6,8 +6,9 @@ import re
 from collections.abc import Callable, Generator
 from typing import Any, Final, Never
 
+from pyfect._binary_codecs import utf8_text
 from pyfect._core import Effect
-from pyfect._js import text_decoder, text_encode
+from pyfect._js import text_encode
 from pyfect.effect import fail, gen, succeed
 from pyfect.layer import Layer
 from pyfect.layer import effect as layer_effect
@@ -92,7 +93,7 @@ def _build(table_name: str) -> Generator[Effect[Any, Any, SqlClient], Any, KeyVa
             data = column_bytes(row["value"])
             match row["value_type"]:
                 case 0:
-                    return succeed(text_decoder().decode(data, final=True))
+                    return succeed(utf8_text(data, ignore_bom=True))
                 case 1:
                     return succeed(base64_encode(data))
                 case _:

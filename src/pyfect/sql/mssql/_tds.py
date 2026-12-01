@@ -7,7 +7,13 @@ thread. The socket is read through ``_Transport``, which waits on it with
 request is in flight, it sends the request's attention (cancel) packet
 from the reading thread itself, so the TLS layer is never used by two
 threads. A cancel the server leaves unanswered for ``cancel_timeout``
-closes the connection, as tedious does.
+closes the connection, as tedious does. A request with no response packet
+within ``request_timeout`` is cancelled the same way and fails with
+``RequestTimeout``, as tedious's does; the first packet stops that clock.
+A cancel does not roll back an open transaction, and may come before or
+after the request took effect. So a transaction request that times out
+also closes the connection, which tedious leaves open: the next borrower
+could be in a transaction it did not begin.
 
 Statements go through ``sp_executesql`` with ``@1``, ``@2``, ... (tedious's
 ``execSql``); transactions through the TDS transaction manager, savepoints
@@ -34,6 +40,8 @@ import pytds  # pyright: ignore[reportMissingTypeStubs]
 from pytds import tds_base, tls  # pyright: ignore[reportMissingTypeStubs]
 from pytds.tds_base import PreLoginEnc  # pyright: ignore[reportMissingTypeStubs]
 
+from pyfect._js import js_number
+from pyfect.duration import Duration
 from pyfect.sql.mssql import _tds_params
 from pyfect.sql.mssql._driver import ConnectOptions, Rows, TypedValue
 
@@ -63,11 +71,36 @@ _INITIAL_SQL = "\n".join(
 _ROW_TOKENS = frozenset({tds_base.TDS_ROW_TOKEN, tds_base.TDS_NBC_ROW_TOKEN})
 
 
+_LONGEST_SELECT = 3600.0
+"""``select`` refuses very long timeouts, so a long wait is several."""
+
+
 class RequestCancelled(Exception):
     """The request was cancelled."""
 
     def __init__(self) -> None:
         super().__init__("Canceled.")
+
+
+class RequestTimeout(Exception):
+    """The request got no response in time, and was cancelled. Not a
+    ``TimeoutError``: an ``OSError`` ends the connection, which can go on
+    unless the request was transaction control."""
+
+    code = "ETIMEOUT"
+
+    def __init__(self, timeout: Duration) -> None:
+        super().__init__(
+            f"Timeout: Request failed to complete in {js_number(timeout.to_millis())}ms"
+        )
+
+
+class TransactionLost(Exception):
+    """A request on a connection closed because a transaction request timed
+    out (its ``__cause__``): it was not sent."""
+
+    def __init__(self) -> None:
+        super().__init__("The connection was closed: a transaction request timed out")
 
 
 class CancelTimeout(OSError):
@@ -78,7 +111,17 @@ class _Transport:
     """The socket pytds reads and writes, waiting for data with ``select``
     so a cancel can interrupt the wait (see the module)."""
 
-    __slots__ = ("_closed", "_deadline", "_on_wake", "_sock", "_timeout", "_wake_r", "_wake_w")
+    __slots__ = (
+        "_alarm",
+        "_closed",
+        "_deadline",
+        "_on_alarm",
+        "_on_wake",
+        "_sock",
+        "_timeout",
+        "_wake_r",
+        "_wake_w",
+    )
 
     def __init__(self, sock: socket.socket) -> None:
         self._sock = sock
@@ -86,11 +129,21 @@ class _Transport:
         self._wake_r.setblocking(False)
         self._timeout: float | None = None
         self._deadline: float | None = None
+        self._alarm: float | None = None
         self._on_wake: Callable[[], None] = lambda: None
+        self._on_alarm: Callable[[], None] = lambda: None
         self._closed = False
 
     def on_wake(self, call: Callable[[], None]) -> None:
         self._on_wake = call
+
+    def on_alarm(self, call: Callable[[], None]) -> None:
+        self._on_alarm = call
+
+    def set_alarm(self, seconds: float | None) -> None:
+        """Call ``on_alarm`` once, from a wait for data still going on in
+        ``seconds``; ``None`` clears the alarm."""
+        self._alarm = None if seconds is None else time.monotonic() + seconds
 
     def wake(self) -> None:
         with contextlib.suppress(OSError):
@@ -107,7 +160,9 @@ class _Transport:
             limits = [] if self._timeout is None else [started + self._timeout - now]
             if self._deadline is not None:
                 limits.append(self._deadline - now)
-            wait = max(0.0, min(limits)) if limits else None
+            if self._alarm is not None:
+                limits.append(self._alarm - now)
+            wait = min(max(0.0, min(limits)), _LONGEST_SELECT) if limits else None
             ready, _, _ = select.select([self._sock, self._wake_r], [], [], wait)
             if self._sock in ready:
                 self._deadline = None
@@ -118,6 +173,10 @@ class _Transport:
                 if self._closed:
                     raise tds_base.ClosedConnectionError
                 self._on_wake()
+                continue
+            if self._alarm is not None and time.monotonic() >= self._alarm:
+                self._alarm = None
+                self._on_alarm()
                 continue
             if self._deadline is not None and time.monotonic() >= self._deadline:
                 self.close()
@@ -243,7 +302,11 @@ class TdsConnection:
         "_lock",
         "_on_end",
         "_request",
+        "_request_timeout",
+        "_rolled_back",
         "_sent",
+        "_timed_out",
+        "_transaction_timeout",
         "_transport",
     )
 
@@ -253,13 +316,18 @@ class TdsConnection:
         self._conn = conn
         self._transport = transport
         self._cancel_timeout = cancel_timeout
+        self._request_timeout: Duration | None = None
         self._on_end = on_end
         self._lock = threading.Lock()
         self._request = 0
         self._cancelled = 0
         self._sent = 0
+        self._timed_out = 0
+        self._transaction_timeout: RequestTimeout | None = None
+        self._rolled_back = False
         self._ended = False
         transport.on_wake(self._attention)
+        transport.on_alarm(self._time_out)
 
     @property
     def _session(self) -> Any:
@@ -271,14 +339,19 @@ class TdsConnection:
     def _requesting(self) -> Generator[Any]:
         """One request: a cancel asked for it from now on stops it, and a
         broken connection ends."""
+        if self._transaction_timeout is not None:
+            raise TransactionLost from self._transaction_timeout
         with self._lock:
             self._request += 1
+        timeout = self._request_timeout
+        self._transport.set_alarm(None if timeout is None else timeout.to_seconds())
         try:
             yield self._session
         except (OSError, EOFError, tds_base.ClosedConnectionError, tds_base.InterfaceError):
             self._end()
             raise
         finally:
+            self._transport.set_alarm(None)
             with self._lock:
                 self._request += 1
 
@@ -292,19 +365,31 @@ class TdsConnection:
         session = self._session
         with self._lock:
             wanted = self._cancelled == self._request
-        if (
-            wanted
-            and not session.in_cancel
-            and session.state in (tds_base.TDS_PENDING, tds_base.TDS_READING)
-        ):
-            session.put_cancel()
-            self._sent = self._request
-            self._transport.expect_answer_within(self._cancel_timeout)
+        if wanted and not session.in_cancel and self._awaiting(session):
+            self._send_cancel(session)
+
+    def _time_out(self) -> None:
+        """On the reading thread, with no response in time: cancel the
+        request, unless a cancel is already on its way."""
+        session = self._session
+        if not session.in_cancel and self._awaiting(session):
+            self._timed_out = self._request
+            self._send_cancel(session)
+
+    @staticmethod
+    def _awaiting(session: Any) -> bool:
+        return session.state in (tds_base.TDS_PENDING, tds_base.TDS_READING)
+
+    def _send_cancel(self, session: Any) -> None:
+        session.put_cancel()
+        self._sent = self._request
+        self._transport.expect_answer_within(self._cancel_timeout)
 
     def _read(self, session: Any, outputs: list[str] | None = None) -> Rows:
         """Read the response to the end: its rows; the first server error is
         raised once read."""
         session.begin_response()
+        self._transport.set_alarm(None)
         rows: Rows = []
         failure: BaseException | None = None
         while session.state != tds_base.TDS_IDLE:
@@ -319,6 +404,8 @@ class TdsConnection:
             if marker in _ROW_TOKENS:
                 names = [column[0] for column in session.res_info.description]
                 rows.append(list(zip(names, list(session.row), strict=True)))
+        if self._timed_out == self._request and self._request_timeout is not None:
+            raise RequestTimeout(self._request_timeout)
         if self._sent == self._request:
             raise RequestCancelled
         if failure is not None:
@@ -330,6 +417,19 @@ class TdsConnection:
             self._check_cancelled()
             submit(session)
             return self._read(session)
+
+    def _control(self, submit: Callable[[Any], None], *, commits: bool = False) -> None:
+        """A request that changes the transaction. After a timeout nobody
+        knows whether it did, so the connection closes: the server rolls back
+        what is open, which after a COMMIT may be nothing."""
+        try:
+            self._run(submit)
+        except RequestTimeout as error:
+            self._transaction_timeout = error
+            self._rolled_back = not commits
+            self._transport.close()
+            self._end()
+            raise
 
     def execute(self, sql: str, params: Sequence[TypedValue], /) -> Rows:
         def submit(session: Any) -> None:
@@ -376,22 +476,29 @@ class TdsConnection:
             return rows, values
 
     def begin(self) -> None:
-        self._run(lambda session: session.submit_begin_tran(isolation_level=_READ_COMMITTED))
+        self._control(lambda session: session.submit_begin_tran(isolation_level=_READ_COMMITTED))
 
     def commit(self) -> None:
-        self._run(lambda session: session.submit_commit(cont=False))
+        self._control(lambda session: session.submit_commit(cont=False), commits=True)
 
     def save(self, name: str, /) -> None:
-        self._run(lambda session: session.submit_plain_query(f"SAVE TRANSACTION {name}"))
+        self._control(lambda session: session.submit_plain_query(f"SAVE TRANSACTION {name}"))
 
     def rollback(self, name: str | None, /) -> None:
+        if self._rolled_back:
+            return
         if name is None:
-            self._run(lambda session: session.submit_rollback(cont=False))
+            self._control(lambda session: session.submit_rollback(cont=False))
         else:
-            self._run(lambda session: session.submit_plain_query(f"ROLLBACK TRANSACTION {name}"))
+            self._control(
+                lambda session: session.submit_plain_query(f"ROLLBACK TRANSACTION {name}")
+            )
 
-    def initialize(self) -> None:
+    def initialize(self, request_timeout: Duration | None) -> None:
+        """Set the session up, then time each request: as in tedious, the
+        setup itself has no ``request_timeout``."""
         self._run(lambda session: session.submit_plain_query(_INITIAL_SQL))
+        self._request_timeout = request_timeout
 
     # --- any thread -------------------------------------------------------------
 
@@ -422,7 +529,7 @@ def _connect_once(options: ConnectOptions, on_end: Callable[[], None]) -> TdsCon
     conn, transport = _open(options)
     connection = TdsConnection(conn, transport, options.cancel_timeout.to_seconds(), on_end)
     try:
-        connection.initialize()
+        connection.initialize(options.request_timeout)
     except BaseException:
         connection.close()
         raise
@@ -444,4 +551,11 @@ def connect(options: ConnectOptions, on_end: Callable[[], None]) -> TdsConnectio
             time.sleep(max(options.connection_retry_interval.to_seconds(), 0.0))
 
 
-__all__ = ["CancelTimeout", "RequestCancelled", "TdsConnection", "connect"]
+__all__ = [
+    "CancelTimeout",
+    "RequestCancelled",
+    "RequestTimeout",
+    "TdsConnection",
+    "TransactionLost",
+    "connect",
+]

@@ -43,6 +43,13 @@ class MssqlClientConfig:
       seconds), and the client's first ``SELECT 1`` (5 seconds when unset)
     - ``cancel_timeout``: how long an interrupted statement's cancel may
       take before its connection is closed (5 seconds)
+    - ``request_timeout``: how long a request waits for the first packet of
+      its response before it is cancelled and fails; unset, 0 or infinite,
+      it waits until the request ends or is interrupted (tedious: 15
+      seconds). A statement or procedure that times out keeps its connection.
+      A transaction request (begin, commit, rollback or savepoint) may or may
+      not have run, so its connection closes, ending the whole transaction: a
+      commit that timed out may have committed, so check before trying again
     - ``connection_retry_interval`` / ``max_retries_on_transient_errors``:
       retries of a login failing with a transient error (0.5 seconds, 3)
     - ``min_connections`` (1) / ``max_connections`` (10) /
@@ -64,6 +71,7 @@ class MssqlClientConfig:
     trust_server: bool = False
     connect_timeout: DurationInput | None = None
     cancel_timeout: DurationInput | None = None
+    request_timeout: DurationInput | None = None
     connection_retry_interval: DurationInput | None = None
     max_retries_on_transient_errors: int | None = None
     min_connections: int | None = None
@@ -103,6 +111,15 @@ def driver_seconds_or(value: DurationInput | None, default: Duration) -> Duratio
     return from_input_unsafe(value)
 
 
+def request_timeout(value: DurationInput | None) -> Duration | None:
+    """The time a request may wait, ``None`` for no limit: unset, zero or
+    infinite."""
+    if value is None:
+        return None
+    timeout = from_input_unsafe(value)
+    return timeout if timeout.is_finite() and not timeout.is_zero() else None
+
+
 __all__ = [
     "DEFAULT_CANCEL_TIMEOUT",
     "DEFAULT_CHECK_TIMEOUT",
@@ -115,5 +132,6 @@ __all__ = [
     "DEFAULT_PORT",
     "MssqlClientConfig",
     "driver_seconds_or",
+    "request_timeout",
     "seconds_or",
 ]

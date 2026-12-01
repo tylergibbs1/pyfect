@@ -52,7 +52,7 @@ def string_values_are_not_decoded_as_base64():
 def utf8_string_values():
     kv = yield from KeyValueStore()
     yield from kv.clear
-    value = "héllo 👋"
+    value = "\ufeffhéllo 👋"  # the U+FEFF: Effect 4.1.7, #10898
     yield from kv.set("utf8", value)
     assert (yield from kv.get("utf8")) == value
     assert (yield from kv.get_bytes("utf8")) == value.encode()

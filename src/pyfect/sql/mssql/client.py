@@ -54,6 +54,7 @@ from pyfect.sql.mssql.config import (
     DEFAULT_PORT,
     MssqlClientConfig,
     driver_seconds_or,
+    request_timeout,
     seconds_or,
 )
 from pyfect.sql.mssql.error import classify
@@ -182,6 +183,7 @@ def connect_options(config: MssqlClientConfig) -> ConnectOptions:
         trust_server=config.trust_server,
         connect_timeout=driver_seconds_or(config.connect_timeout, DEFAULT_CONNECT_TIMEOUT),
         cancel_timeout=driver_seconds_or(config.cancel_timeout, DEFAULT_CANCEL_TIMEOUT),
+        request_timeout=request_timeout(config.request_timeout),
         connection_retry_interval=driver_seconds_or(
             config.connection_retry_interval, DEFAULT_CONNECTION_RETRY_INTERVAL
         ),

@@ -79,6 +79,18 @@ def _in_temp_directory(body: suite.Body) -> fx.Effect[None, object, Scope]:
 
 
 @testing.effect
+def test_string_values_keep_a_leading_u_feff():
+    """string values keep a leading U+FEFF (Effect 4.1.7, #10898)"""
+
+    def body():
+        store = yield from kvs.KeyValueStore()
+        yield from store.set("bom", "\ufeffhello")
+        assert (yield from store.get("bom")) == "\ufeffhello"
+
+    yield from _in_temp_directory(body)
+
+
+@testing.effect
 def test_keys_decodes_file_names():
     """keys decodes file names"""
 
