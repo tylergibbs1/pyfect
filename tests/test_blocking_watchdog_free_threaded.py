@@ -177,18 +177,17 @@ class _Held:
     pass
 
 
-@pytest.mark.parametrize(
-    "read",
-    [
-        lambda _: _stalls._current_threads(),
-        lambda thread: _blocking_watchdog._running(thread.ident or -1, sys._getframe()),
-        _leaked_threads._running,
-    ],
-    ids=["stalls", "blocking_watchdog", "leaked_threads"],
-)
-def test_reading_the_frames_keeps_no_threads_values_alive(
-    read: Callable[[threading.Thread], object],
-):
+_READERS: dict[str, Callable[[threading.Thread], object]] = {
+    "stalls": lambda _: _stalls._current_threads(),
+    "blocking_watchdog": lambda thread: _blocking_watchdog._running(
+        thread.ident or -1, sys._getframe()
+    ),
+    "leaked_threads": _leaked_threads._running,
+}
+
+
+@pytest.mark.parametrize("reader", _READERS)
+def test_reading_the_frames_keeps_no_threads_values_alive(reader: str):
     """The frames have the reader's own among them: kept in a local they are a cycle, and
     hold what every thread's frames hold until the garbage collector runs."""
     ready, finish = threading.Event(), threading.Event()
@@ -207,7 +206,7 @@ def test_reading_the_frames_keeps_no_threads_values_alive(
     gc.collect()
     gc.disable()
     try:
-        read(thread)
+        _READERS[reader](thread)
         finish.set()
         thread.join()
         assert held[0]() is None
@@ -242,25 +241,24 @@ def _leftover_frames(call: Callable[[], object]) -> list[str]:
 
 @pytest.mark.parametrize("on_new_thread", [False, True])
 @pytest.mark.parametrize("raising", [False, True])
-@pytest.mark.parametrize("reader", ["stalls", "blocking_watchdog", "leaked_threads"])
+@pytest.mark.parametrize("reader", _READERS)
 def test_a_reader_leaves_no_frame_to_the_garbage_collector(
     reader: str, raising: bool, on_new_thread: bool, monkeypatch: pytest.MonkeyPatch
 ):
     finish = threading.Event()
     other = threading.Thread(target=finish.wait, name="left")
     other.start()
-    reads: dict[str, tuple[Callable[[], object], object, str]] = {
-        "stalls": (_stalls._current_threads, _stalls, "DumpedThread"),
-        "blocking_watchdog": (
-            lambda: _blocking_watchdog._running(other.ident or -1, sys._getframe()),
-            _blocking_watchdog,
-            "_step",
-        ),
-        "leaked_threads": (lambda: _leaked_threads._running(other), _leaked_threads, "_parked"),
+    called: dict[str, tuple[object, str]] = {
+        "stalls": (_stalls, "DumpedThread"),
+        "blocking_watchdog": (_blocking_watchdog, "_step"),
+        "leaked_threads": (_leaked_threads, "_parked"),
     }
-    read, module, called = reads[reader]
+
+    def read() -> None:
+        _READERS[reader](other)
+
     if raising:
-        monkeypatch.setattr(module, called, _raises)
+        monkeypatch.setattr(*called[reader], _raises)
 
     def on_thread():
         def body():
