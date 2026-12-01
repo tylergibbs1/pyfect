@@ -173,10 +173,9 @@ def test_deferred_self_completion(failure: bool):
         result = yield from execution.join()
         if failure:
             assert isinstance(result, fx.Failure)
-            assert len(result.cause.reasons) == 1
-            reason = result.cause.reasons[0]
-            assert isinstance(reason, Fail)
-            assert reason.error == "boom"
+            # Since Effect #10847 the cause can repeat the failure, as Effect's test allows.
+            assert result.cause.reasons
+            assert all(isinstance(r, Fail) and r.error == "boom" for r in result.cause.reasons)
         else:
             assert result == fx.Success("ok")
             assert events == [
@@ -651,6 +650,184 @@ def test_layer_memory_releases_a_pending_child_registration(mode: str):
         assert result == Complete(fx.Success((0, -1)))
 
     yield from fx.gen(program).pipe(_with_engine(parent_layer, Child.to_layer(child)))
+
+
+@testing.effect
+def test_layer_memory_dispatches_a_discarded_child_forked_beside_a_durable_wait():
+    """layerMemory dispatches a discarded child forked beside a durable wait before suspending"""
+    gate = durable_deferred.make("WorkflowEngine/BesideWaitGate")
+    started = False
+    Parent = workflow.make(
+        "WorkflowEngine/BesideWaitParent", payload=EMPTY, idempotency_key=lambda _: "parent"
+    )
+    Child = workflow.make(
+        "WorkflowEngine/BesideWaitChild", payload=EMPTY, idempotency_key=lambda _: "child"
+    )
+
+    def child(_p: Empty, _id: str) -> fx.Effect[None]:
+        nonlocal started
+        started = True
+        return fx.never
+
+    parent_layer = Parent.to_layer(
+        lambda _p, _id: fx.all(
+            [Child.execute({}, discard=True).as_void(), gate.wait()], concurrency="unbounded"
+        ).as_void()
+    )
+
+    def program():
+        execution_id = yield from Parent.execute({}, discard=True)
+        yield from _poll_until_suspended(Parent, execution_id)
+        assert started, "the discarded child must be dispatched"
+
+    yield from fx.gen(program).pipe(_with_engine(parent_layer, Child.to_layer(child)))
+
+
+@pytest.mark.parametrize("discard", [False, True], ids=["a child after", "discarded children"])
+@testing.effect
+def test_layer_memory_dispatches_siblings_of_a_suspending_durable_wait(discard: bool):
+    """layerMemory dispatches ${discard ? "discarded children before" : "a child after"} a suspending durable wait"""  # noqa: E501
+    started = 0
+    indexes = [0, 1, 2, 3] if discard else [0]
+    gate = durable_deferred.make("WorkflowEngine/SiblingDispatchGate")
+    Parent = workflow.make(
+        f"WorkflowEngine/SiblingDispatchParent/{_js_bool(discard)}",
+        payload=EMPTY,
+        idempotency_key=lambda _: "parent",
+    )
+    Child = workflow.make(
+        f"WorkflowEngine/SiblingDispatchChild/{_js_bool(discard)}",
+        payload=S.Struct(Index),
+        idempotency_key=lambda p: _num(p["index"]),
+    )
+
+    def parent(_p: Empty, _id: str) -> fx.Effect[None, Never, Any]:
+        children: list[fx.Effect[object, Never, Any]] = [
+            Child.execute({"index": i}, discard=True) if discard else Child.execute({"index": i})
+            for i in indexes
+        ]
+        wait: fx.Effect[object, Never, Any] = gate.wait()
+        effects = [*children, wait] if discard else [wait, *children]
+        return fx.all(effects, concurrency="unbounded").as_void()
+
+    def child(_p: Index, _id: str) -> fx.Effect[None]:
+        def start() -> None:
+            nonlocal started
+            started += 1
+
+        return fx.sync(start)
+
+    def program():
+        execution_id = yield from Parent.execute({}, discard=True)
+        yield from _poll_until_suspended(Parent, execution_id)
+        assert started == len(indexes)
+        token = gate.token_from_execution_id(workflow=Parent, execution_id=execution_id)
+        yield from gate.succeed(token=token, value=None)
+        result = yield from _poll_until_complete(Parent, execution_id)
+        assert result == Complete(fx.Success(None))
+        assert started == len(indexes)
+
+    yield from fx.gen(program).pipe(_with_engine(Parent.to_layer(parent), Child.to_layer(child)))
+
+
+@testing.live(timeout="5 seconds")
+def test_layer_memory_cancels_a_losing_wait_while_a_sibling_activity_runs():
+    """layerMemory cancels a losing DurableDeferred.await race arm while a sibling activity is running"""  # noqa: E501
+    gate = durable_deferred.make("WorkflowEngine/RaceCancelGate")
+    Parent = workflow.make(
+        "WorkflowEngine/RaceCancelParent", payload=EMPTY, idempotency_key=lambda _: "parent"
+    )
+
+    def parent(_p: Empty, _id: str):
+        def body():
+            started = yield from fx.Latch.make()
+            released = yield from fx.Latch.make()
+            yield from fx.all(
+                [
+                    gate.wait().race(started.wait()).and_then(released.open()).as_void(),
+                    activity.make(
+                        name="work", execute=started.open().and_then(released.wait()).as_void()
+                    ),
+                ],
+                concurrency="unbounded",
+            )
+
+        return fx.gen(body)
+
+    def program():
+        assert (yield from Parent.execute({})) is None
+
+    yield from fx.gen(program).pipe(_with_engine(Parent.to_layer(parent)))
+
+
+@fx.gen
+def _settle_fibers():
+    """Lets every runnable fiber run until it parks."""
+    for _ in range(100):
+        yield from fx.yield_now()
+
+
+@testing.effect
+def test_layer_memory_a_wait_for_a_running_sibling_can_lose_a_race():
+    """Not an Effect title: in Effect's "cancels a losing DurableDeferred.await race arm", the
+    wait can park before the sibling activity is counted. Here the activity already runs, so
+    the losing arm is in its wait for that activity."""
+    gate = durable_deferred.make("WorkflowEngine/LosingWaitGate")
+    Parent = workflow.make(
+        "WorkflowEngine/LosingWaitParent", payload=EMPTY, idempotency_key=lambda _: "parent"
+    )
+    started = yield from fx.Latch.make()
+    released = yield from fx.Latch.make()
+    raced = yield from fx.Latch.make()
+
+    def parent(_p: Empty, _id: str):
+        work = activity.make(name="work", execute=started.open().and_then(released.wait()))
+        race = started.wait().and_then(gate.wait().race(_settle_fibers)).and_then(raced.open())
+        return fx.all([race, work], concurrency="unbounded").as_void()
+
+    def program():
+        execution = yield from Parent.execute({}).fork(start_immediately=True)
+        yield from _settle_fibers.and_then(_settle_fibers).and_then(_settle_fibers)
+        assert started.is_open()
+        stopped = raced.is_open()
+        # Lets a wait that could not be interrupted end, so a failure is the assertion's.
+        yield from released.open()
+        yield from execution.join()
+        assert stopped, "the losing wait must stop while the activity still runs"
+
+    yield from fx.gen(program).pipe(_with_engine(Parent.to_layer(parent)))
+
+
+@testing.effect
+def test_layer_memory_records_a_failed_activity_whose_wait_for_a_sibling_lost_a_race():
+    """Not an Effect title: an activity that failed under ``SuspendOnFailure`` waits for its
+    siblings before it suspends the run. A race that interrupts that wait keeps the failure,
+    so the run's later suspension is still a failed one."""
+    gate = durable_deferred.make("WorkflowEngine/FailedWaitGate")
+    Parent = workflow.make(
+        "WorkflowEngine/FailedWaitParent", payload=EMPTY, idempotency_key=lambda _: "parent"
+    ).annotate(workflow.SuspendOnFailure, True)
+    started = yield from fx.Latch.make()
+    released = yield from fx.Latch.make()
+    raced = yield from fx.Latch.make()
+
+    def parent(_p: Empty, _id: str):
+        bad = activity.make(name="bad", execute=fx.die("boom"))
+        work = activity.make(name="work", execute=started.open().and_then(released.wait()))
+        race = started.wait().and_then(bad.race(_settle_fibers)).and_then(raced.open())
+        return fx.all([race, work], concurrency="unbounded").and_then(gate.wait()).as_void()
+
+    def program():
+        execution_id = yield from Parent.execute({}, discard=True)
+        yield from _settle_fibers.and_then(_settle_fibers).and_then(_settle_fibers)
+        stopped = raced.is_open()
+        # Lets a wait that could not be interrupted end, so a failure is an assertion's.
+        yield from released.open()
+        result = yield from _poll_until_suspended(Parent, execution_id)
+        assert stopped, "the failed activity's wait must stop while its sibling runs"
+        assert result.failed
+
+    yield from fx.gen(program).pipe(_with_engine(Parent.to_layer(parent)))
 
 
 @testing.effect

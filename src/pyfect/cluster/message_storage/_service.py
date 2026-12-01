@@ -161,7 +161,6 @@ type _Resume = Callable[[Effect[None, EntityNotAssignedToRunner]], None]
 @dataclass(eq=False, slots=True)
 class _ReplyHandler:
     message: OutgoingRequest | IncomingRequest
-    shard_set: set[_ReplyHandler]
     resume: _Resume
 
     def respond(self, reply: ReplyWithContext) -> Notification:
@@ -169,6 +168,55 @@ class _ReplyHandler:
         if isinstance(message, IncomingRequest):
             return message.respond(reply)
         return message.respond(reply.reply)
+
+
+class _ReplyHandlers:
+    """The waiting reply handlers, by request and by shard. Both indexes
+    change only here, and neither keeps an entry without handlers."""
+
+    __slots__ = ("_by_request", "_by_shard")
+
+    def __init__(self) -> None:
+        self._by_request: dict[Snowflake, list[_ReplyHandler]] = {}
+        self._by_shard: dict[str, set[_ReplyHandler]] = {}
+
+    def __len__(self) -> int:
+        """How many requests and shards have handlers."""
+        return len(self._by_request) + len(self._by_shard)
+
+    def add(self, handler: _ReplyHandler) -> None:
+        envelope = handler.message.envelope
+        self._by_request.setdefault(envelope.request_id, []).append(handler)
+        self._by_shard.setdefault(str(envelope.address.shard_id), set()).add(handler)
+
+    def discard(self, handler: _ReplyHandler) -> None:
+        envelope = handler.message.envelope
+        handlers = self._by_request.get(envelope.request_id)
+        if handlers is not None and handler in handlers:
+            handlers.remove(handler)
+            if not handlers:
+                del self._by_request[envelope.request_id]
+        shard = str(envelope.address.shard_id)
+        in_shard = self._by_shard.get(shard)
+        if in_shard is not None:
+            in_shard.discard(handler)
+            if not in_shard:
+                del self._by_shard[shard]
+
+    def of_request(self, request_id: Snowflake) -> list[_ReplyHandler]:
+        return list(self._by_request.get(request_id, ()))
+
+    def take_request(self, request_id: Snowflake) -> list[_ReplyHandler]:
+        handlers = self.of_request(request_id)
+        for handler in handlers:
+            self.discard(handler)
+        return handlers
+
+    def take_shard(self, shard_id: ShardId) -> list[_ReplyHandler]:
+        handlers = list(self._by_shard.get(str(shard_id), ()))
+        for handler in handlers:
+            self.discard(handler)
+        return handlers
 
 
 def _abandon(fiber: Fiber[Any, Any]) -> Effect[Never]:
@@ -187,12 +235,7 @@ class MessageStorageService:
     minutes; ``reset_*`` release claims early."""
 
     base: StorageBase
-    _handlers: dict[Snowflake, list[_ReplyHandler]] = field(
-        default_factory=dict[Snowflake, list[_ReplyHandler]]
-    )
-    _handlers_by_shard: dict[str, set[_ReplyHandler]] = field(
-        default_factory=dict[str, set[_ReplyHandler]]
-    )
+    _handlers: _ReplyHandlers = field(default_factory=_ReplyHandlers)
 
     def save_request(
         self, message: OutgoingRequest, /
@@ -346,24 +389,11 @@ class MessageStorageService:
         """Wait for the exit of ``message``'s request, sending every reply
         saved meanwhile to it. Fails with ``EntityNotAssignedToRunner``
         when its shard's handlers are dropped."""
-        request_id = message.envelope.request_id
-        handlers_by_id = self._handlers
-        by_shard = self._handlers_by_shard
 
         def register(resume: _Resume) -> Effect[None]:
-            shard = str(message.envelope.address.shard_id)
-            handlers = handlers_by_id.setdefault(request_id, [])
-            shard_set = by_shard.setdefault(shard, set())
-            entry = _ReplyHandler(message, shard_set, resume)
-            handlers.append(entry)
-            shard_set.add(entry)
-
-            def unregister() -> None:
-                if entry in handlers:
-                    handlers.remove(entry)
-                shard_set.discard(entry)
-
-            return sync(unregister)
+            entry = _ReplyHandler(message, resume)
+            self._handlers.add(entry)
+            return sync(lambda: self._handlers.discard(entry))
 
         return callback(register)
 
@@ -381,9 +411,7 @@ class MessageStorageService:
         ``EntityNotAssignedToRunner``, or are interrupted as abandoned."""
 
         def run() -> None:
-            handlers = self._handlers.pop(request_id, None)
-            for handler in handlers or ():
-                handler.shard_set.discard(handler)
+            for handler in self._handlers.take_request(request_id):
                 self._resume_unregistered(handler, interrupt)
 
         return sync(run)
@@ -394,9 +422,7 @@ class MessageStorageService:
         """Drop the handlers of every request to ``shard_id``."""
 
         def run() -> None:
-            shard_set = self._handlers_by_shard.pop(str(shard_id), None)
-            for handler in list(shard_set or ()):
-                self._handlers.pop(handler.message.envelope.request_id, None)
+            for handler in self._handlers.take_shard(shard_id):
                 self._resume_unregistered(handler, interrupt)
 
         return sync(run)
@@ -410,17 +436,17 @@ class MessageStorageService:
 
         def persisted(saved: ReplyWithContext) -> Effect[None, PersistenceError | MalformedMessage]:
             def notify_now() -> Notification:
-                handlers = self._handlers.get(request_id)
-                if handlers is None:
-                    return void
                 if isinstance(saved.reply, WithExit):
-                    del self._handlers[request_id]
+                    handlers = self._handlers.take_request(request_id)
                     for handler in handlers:
-                        handler.shard_set.discard(handler)
                         handler.resume(void)
+                else:
+                    handlers = self._handlers.of_request(request_id)
+                if not handlers:
+                    return void
                 if len(handlers) == 1:
                     return handlers[0].respond(saved)
-                return for_each(list(handlers), lambda h: h.respond(saved)).as_void()
+                return for_each(handlers, lambda h: h.respond(saved)).as_void()
 
             notify = suspend(notify_now)
             if not isinstance(saved.reply, WithExit):

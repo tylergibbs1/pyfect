@@ -74,6 +74,19 @@ def _run_fork(services: Context[Any], effect: Effect[Any, Any, Any]) -> Fiber[An
     return parent._fork(_Locally(effect, lambda _: services), daemon=True, start_immediately=True)
 
 
+def _release_keep_alive(server: EntityState, reply: Effect[None]) -> Effect[None]:
+    """Ends the keep-alive hold and sends ``reply`` once the latch is open."""
+
+    def opened() -> Effect[None]:
+        # The latch may have closed again before this fiber ran.
+        if not server.keep_alive_latch.is_open():
+            return _release_keep_alive(server, reply)
+        server.keep_alive_request_id = None
+        return reply
+
+    return server.keep_alive_latch.when_open(suspend(opened))
+
+
 class EntityManager:
     """The entities of one entity type on this runner."""
 
@@ -119,12 +132,8 @@ class EntityManager:
             return reply
         server.keep_alive_request_id = request_id
 
-        def disabled() -> Effect[None]:
-            server.keep_alive_request_id = None
-            return reply
-
-        waiting = server.keep_alive_latch.when_open(suspend(disabled))
-        return fork_in(waiting, server.scope, start_immediately=True).as_void()
+        release = _release_keep_alive(server, reply)
+        return fork_in(release, server.scope, start_immediately=True).as_void()
 
     def _send_request(
         self, server: EntityState, message: IncomingRequestLocal

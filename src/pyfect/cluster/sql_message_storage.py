@@ -437,28 +437,38 @@ class _Storage:
             self.for_update,
         )
 
-    def mark_acks_processed(self, request_id: str) -> Effect[object, SqlError]:
+    def update_family(
+        self, request_id: str, assignments: Fragment, filter: Fragment | None = None
+    ) -> Effect[object, SqlError]:
+        """Updates the request's row and the rows of its envelopes. Its
+        caller holds ``lock_request``, and SQL Server can scan the clustered
+        index of a small table, waiting for other requests' rows while it
+        does: two callers would deadlock. So this forces the request_id
+        index."""
         sql = self.sql
+        matching = sql.literal("") if filter is None else filter
         if sql.dialect == "mssql":
-            # SQL Server can scan the clustered index of a small table and deadlock on
-            # other requests' rows, so this forces the request_id index
             return sql(
-                "UPDATE m SET processed = {} FROM {} m WITH (INDEX({})) "
-                "WHERE m.processed = {} AND m.request_id = {} AND m.kind = {}",
-                self.true,
+                "UPDATE m SET {} FROM {} m WITH (INDEX({})) WHERE m.request_id = {} {}",
+                assignments,
                 self.messages,
                 sql.identifier(f"{self.messages_table}_request_id_idx"),
-                self.false,
                 request_id,
-                self.kind_ack_chunk,
-            )
+                matching,
+            ).unprepared
         return sql(
-            "UPDATE {} SET processed = {} WHERE processed = {} AND request_id = {} AND kind = {}",
+            "UPDATE {} SET {} WHERE request_id = {} {}",
             self.messages,
-            self.true,
-            self.false,
+            assignments,
             request_id,
-            self.kind_ack_chunk,
+            matching,
+        ).unprepared
+
+    def mark_acks_processed(self, request_id: str) -> Effect[object, SqlError]:
+        return self.update_family(
+            request_id,
+            self.sql("processed = {}", self.true),
+            self.sql("AND processed = {} AND kind = {}", self.false, self.kind_ack_chunk),
         )
 
     def delete_requests(self, ids: Fragment) -> Effect[object, SqlError]:
@@ -745,12 +755,9 @@ class _Storage:
                 kind: object = _WITH_EXIT
                 payload = _json_text.stringify(reply["exit"])
                 sequence: object = None
-                update = sql(
-                    "UPDATE {} SET processed = {}, last_reply_id = {} WHERE request_id = {}",
-                    self.messages,
-                    self.true,
-                    reply["id"],
+                update = self.update_family(
                     reply["requestId"],
+                    sql("processed = {}, last_reply_id = {}", self.true, reply["id"]),
                 )
             else:
                 kind = None
@@ -761,7 +768,7 @@ class _Storage:
                     self.messages,
                     reply["id"],
                     reply["requestId"],
-                )
+                ).unprepared
             row = {
                 "id": reply["id"],
                 "kind": kind,
@@ -770,7 +777,14 @@ class _Storage:
                 "sequence": sequence,
             }
             insert = sql("INSERT INTO {} {}", self.replies, sql.insert(row))
-            return sql.with_transaction(update.unprepared.flat_map(lambda _: insert))
+
+            def locked(request: Sequence[Row]) -> Effect[object, SqlError]:
+                # the request was deleted, so there is nothing left to reply to
+                if not request:
+                    return succeed(None)
+                return update.and_then(insert)
+
+            return sql.with_transaction(self.lock_request(reply["requestId"]).flat_map(locked))
 
         return _refail(suspend(run).as_void())
 

@@ -14,6 +14,7 @@ from pyfect.cluster import sharding
 from pyfect.cluster.cluster_error import PersistenceError
 from pyfect.cluster.cluster_schema import Persisted, Uninterruptible
 from pyfect.cluster.entity import CurrentAddress, Entity, EntityHandlers, keep_alive
+from pyfect.cluster.entity._keep_alive import KeepAliveRpc
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.message import IncomingRequest, OutgoingEnvelope
 from pyfect.cluster.message_storage import MemoryDriver, MessageStorageService
@@ -152,6 +153,63 @@ def test_holds_a_keep_alive_across_claim_expirations_until_release():
         assert reply_counts() == [1, 1], "completed keep-alives must not be answered again"
 
     yield from body.pipe(fx.provide(layer))
+
+
+class KeepAliveSwap(Entity, type="KeepAliveSwap", rpc_annotations=Context.make(Persisted, True)):
+    # Persisted handlers are required to trigger the race before the release fiber runs.
+    enable = make_rpc("Enable")
+    swap = make_rpc("Swap")
+    release = make_rpc("Release")
+
+
+@testing.effect
+def test_retains_an_unanswered_keep_alive_when_disabled_and_immediately_re_enabled():
+    """retains an unanswered keep-alive when disabled and immediately re-enabled"""
+    e = KeepAliveSwap
+
+    @fx.gen
+    def build():
+        address = yield from CurrentAddress()
+
+        def hold(enabled: bool) -> fx.Effect[None, Never, Any]:
+            return keep_alive(enabled).pipe(fx.provide_service(CurrentAddress, address))
+
+        return (
+            e.handlers()
+            .handle(e.enable)(lambda _: hold(True))
+            .handle(e.swap)(lambda _: hold(False).and_then(hold(True)))
+            .handle(e.release)(lambda _: hold(False))
+        )
+
+    @fx.gen
+    def body():
+        yield from testing.adjust("1 millis")
+        driver = yield from MemoryDriver()
+        client = (yield from e.client())("holder")
+        encoded = driver.encoded
+
+        def reply_counts() -> list[int]:
+            return [
+                len(encoded.requests[env["requestId"]].replies)
+                for env in encoded.journal
+                if env["_tag"] == "Request" and env["tag"] == KeepAliveRpc.tag
+            ]
+
+        yield from client.enable()
+        yield from testing.adjust("1 millis")
+        assert reply_counts() == [0]
+
+        yield from client.swap()
+        yield from testing.adjust("1 millis")
+        assert sorted(reply_counts()) == [0, 1], "one keep-alive must stay unanswered"
+
+        yield from client.release()
+        yield from testing.adjust("1 millis")
+        assert reply_counts() == [1, 1], "release must answer the retained keep-alive"
+
+    yield from body.pipe(
+        fx.provide(e.to_layer_effect(build).pipe(fx.layer.provide_merge(capped())))
+    )
 
 
 class ClaimDefectReplay(

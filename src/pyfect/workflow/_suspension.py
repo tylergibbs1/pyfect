@@ -120,32 +120,30 @@ def wrap_activity_result[A, E, R](
     def with_context(ctx: Context[Any]) -> Effect[A, E, R]:
         instance = ctx.get_unsafe(WorkflowInstance)
 
-        def release(registration: _Registration, ex: Exit[A, E]) -> Effect[None]:
+        def release(registration: _Registration, ex: Exit[A, E]) -> None:
             _release(registration)
-            suspended = isinstance(ex, Success) and is_suspend(ex.value)
             if isinstance(ex, Success) and isinstance(ex.value, Suspended):
                 value_cause = ex.value.cause
                 if value_cause is not None:
                     instance.cause = (
                         value_cause if instance.cause is None else instance.cause + value_cause
                     )
-            if suspended and instance.activity_state.count > 0:
-                return _wait_for_zero(instance)
-            return succeed(None)
 
+        # Outside the release: a race must be able to interrupt the wait.
         return acquire_use_release(
             sync(lambda: _adopt(ctx, instance) or _register(instance)),
             lambda _: effect,
-            release,
-        )
+            lambda registration, ex: sync(lambda: release(registration, ex)),
+        ).tap(lambda value: _wait_for_zero(instance) if is_suspend(value) else succeed(None))
 
     return context().flat_map(with_context)
 
 
 def with_pending_activity[A, E, R](effect: Effect[A, E, R]) -> Effect[A, E, R]:
     """Count ``effect`` (a child workflow's execution) as in flight before
-    any of it runs; ``wrap_activity_result`` adopts the registration once
-    the execution is dispatched."""
+    any of it runs. ``wrap_activity_result`` adopts the registration of an
+    awaited child once it is dispatched; a discarded one's is released when
+    its dispatch returns."""
     require_effect(effect, "effect")
 
     def with_context(ctx: Context[Any]) -> Effect[A, E, R]:

@@ -27,6 +27,7 @@ from pyfect.workflow._encoded import (
     make_unsafe,
 )
 from pyfect.workflow._result import Complete, Result, Suspended
+from pyfect.workflow._run_scope import RunScope
 from pyfect.workflow._services import (
     WorkflowEngine,
     WorkflowEngineService,
@@ -94,20 +95,20 @@ class _Execution:
     # The parent of every run's scope. The scopes of runs that suspended
     # stay open under it, so their finalizers last until the execution ends.
     # Runs fork from ``run_scope()``, never from this field.
-    scope: CloseableScope
+    scope: RunScope
     interrupted: bool = False
     interrupted_unsafe: bool = False
     # The strongest wake asked for while a run was still finishing.
     resume_requested: WakeMode | None = None
     run: _Run | None = None
 
-    def run_scope(self) -> CloseableScope:
+    def run_scope(self) -> RunScope:
         """The open scope a new run forks from. A run that ended without
         suspending (a defect, say) closed the execution scope; forking from it
         would close the new run's scope at once, running its finalizers, so a
         resumed execution starts a fresh one."""
         if self.scope.is_closed:
-            self.scope = CloseableScope()
+            self.scope = RunScope()
         return self.scope
 
 
@@ -185,6 +186,8 @@ class _MemoryEngine:
         # Each run gets a fresh scope, so a replay rebuilds its compensations
         # instead of registering them again.
         execution_scope = state.run_scope()
+        # A superseded instance a finalizer retains no longer needs its waits.
+        state.instance.awaited_deferreds.clear()
         instance = WorkflowInstanceService.initial(
             state.instance.workflow,
             state.instance.execution_id,
@@ -268,7 +271,7 @@ class _MemoryEngine:
                     parent=None if detached or parent is None else parent.execution_id,
                     instance=WorkflowInstanceService.initial(workflow, execution_id),
                     done=Deferred[None](),
-                    scope=CloseableScope(),
+                    scope=RunScope(),
                 )
                 self.executions[execution_id] = state
                 yield from self.resume(execution_id, "explicit")
