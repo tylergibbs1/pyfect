@@ -559,15 +559,29 @@ class _Active:
 
 
 class _Builder:
-    """Folds response parts into an assistant and a tool message."""
+    """Folds response parts into an assistant message and the tool messages
+    around it. ``calls`` is every tool call id of the response."""
 
-    def __init__(self) -> None:
+    def __init__(self, calls: frozenset[str]) -> None:
+        self.calls = calls
+        self.earlier: list[ToolMessagePart] = []
+        """Results of calls from an earlier message (resolved approvals)."""
         self.assistant: list[AssistantMessagePart | None] = []
         self.tool: list[ToolMessagePart] = []
         self.active: dict[tuple[str, str], _Active] = {}
 
     def add(self, part: AssistantMessagePart) -> None:
         self.assistant.append(part)
+
+    def add_result(self, part: ToolResultPart) -> None:
+        """A result goes with its call: every provider wants it after the call
+        and before anything the model said from it."""
+        if part.provider_executed:
+            self.assistant.append(part)
+        elif part.id in self.calls:
+            self.tool.append(part)
+        else:
+            self.earlier.append(part)
 
     def start(self, kind: str, id: str, metadata: Mapping[str, JsonValue]) -> None:
         self.active[kind, id] = _Active(len(self.assistant), [], dict(metadata))
@@ -594,6 +608,8 @@ class _Builder:
                 self.close(kind, active)
         content = [p for p in self.assistant if p is not None]
         messages: list[Message] = []
+        if self.earlier:
+            messages.append(ToolMessage(content=self.earlier))
         if content:
             messages.append(AssistantMessage(content=content))
         if self.tool:
@@ -630,16 +646,17 @@ def _fold(builder: _Builder, part: Response.AnyPart) -> None:
                 )
             )
         case R.ToolResultSuccess() | R.ToolResultFailure() if not part.preliminary:
-            result = ToolResultPart(
-                id=part.id,
-                name=part.name,
-                is_failure=part.is_failure,
-                result=part.encoded_result,
-                provider_executed=part.provider_executed,
-                options=dict(part.metadata),
-                model_output=part.model_output,
+            builder.add_result(
+                ToolResultPart(
+                    id=part.id,
+                    name=part.name,
+                    is_failure=part.is_failure,
+                    result=part.encoded_result,
+                    provider_executed=part.provider_executed,
+                    options=dict(part.metadata),
+                    model_output=part.model_output,
+                )
             )
-            (builder.add if part.provider_executed else builder.tool.append)(result)
         case R.ToolApprovalRequestPart():
             builder.add(
                 ToolApprovalRequestPart(
@@ -654,8 +671,11 @@ def from_response_parts(parts: Sequence[Response.AnyPart]) -> Prompt:
     """The prompt continuing a conversation with a response: an assistant
     message of its text, reasoning (streamed deltas folded), files, tool
     calls and provider-executed results, then a tool message of the other
-    final tool results."""
-    builder = _Builder()
+    final tool results. Results of calls from an earlier message, such as
+    resolved approvals, are in a tool message before the assistant message."""
+    from pyfect.ai import response as R
+
+    builder = _Builder(frozenset(part.id for part in parts if isinstance(part, R.ToolCallPart)))
     for part in parts:
         _fold(builder, part)
     return builder.finish()

@@ -206,6 +206,75 @@ _FINISH: Any = {
 }
 
 
+def _shape(prompt: P.Prompt) -> list[str]:
+    return [f"{m.role}({','.join(_types(m))})" for m in prompt.content]
+
+
+def _types(message: P.Message) -> list[str]:
+    return [] if isinstance(message.content, str) else [part.type for part in message.content]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["generate_text", "stream_text"])
+@pytest.mark.parametrize("approved", [True, False], ids=["approved", "denied"])
+@testing.effect
+def test_replays_an_approved_tool_result_before_the_answer_generated_from_it(
+    approved: bool, streamed: bool
+):
+    """Chat / replays an approved tool result before the answer generated from it
+
+    Effect's test is the approved ``generate_text`` case; a denial and ``stream_text`` put
+    their result in the same place."""
+    deploy = T.make("Deploy", success=S.String, needs_approval=True)
+    kit = K.make(deploy)
+    answer: list[Any] = [
+        {"type": "text-start", "id": "t"},
+        {"type": "text-delta", "id": "t", "delta": "Deployed"},
+        {"type": "text-end", "id": "t"},
+        _FINISH,
+    ]
+    sent: list[P.Prompt] = []
+
+    def thanks(options: Any) -> Any:
+        sent.append(options.prompt)
+        return [{"type": "text", "text": "You're welcome"}]
+
+    def body():
+        chat = yield from C.empty
+        initial = yield from chat.generate_text("Deploy", toolkit=kit).pipe(
+            with_language_model(
+                generate_text=[
+                    {"type": "tool-call", "id": "deploy-call", "name": "Deploy", "params": {}}
+                ]
+            )
+        )
+        approval = next(p for p in initial.content if p.type == "tool-approval-request")
+        response = P.ToolApprovalResponsePart(approval_id=approval.approval_id, approved=approved)
+        message = [P.ToolMessage(content=(response,))]
+        if streamed:
+            run: fx.Effect[Any, Any, Any] = chat.stream_text(message, toolkit=kit).run_drain()
+        else:
+            run = chat.generate_text(message, toolkit=kit)
+        yield from run.pipe(
+            with_language_model(
+                generate_text=[{"type": "text", "text": "Deployed"}], stream_text=answer
+            )
+        )
+        yield from chat.generate_text("Thanks", toolkit=kit).pipe(
+            with_language_model(generate_text=thanks)
+        )
+        assert _shape(sent[0]) == [
+            "user(text)",
+            "assistant(tool-call)",
+            "tool(tool-result)",
+            "assistant(text)",
+            "user(text)",
+        ]
+
+    yield from fx.gen(body).pipe(
+        fx.provide(kit.to_layer(deploy.handler(lambda _, __: fx.succeed("ok"))))
+    )
+
+
 @testing.effect
 def test_preserves_approval_results_when_streaming_with_tool_call_resolution_disabled():
     """Chat / preserves approval results when streaming with tool call resolution disabled"""

@@ -376,14 +376,35 @@ def test_out_of_order_tool_results():
     prompt = P.from_response_parts(
         [
             _call("call-A", "tool_a"),
-            _call("call-B", "tool_b"),
             _result("call-B", "tool_b", "result-B"),
+            _call("call-B", "tool_b"),
             _result("call-A", "tool_a", "result-A"),
         ]
     )
     assistant, tool = prompt.content
     assert [cast_id(p) for p in assistant.content] == ["call-A", "call-B"]
     assert [cast_id(p) for p in tool.content] == ["call-B", "call-A"]
+
+
+def test_results_of_earlier_calls_go_before_the_assistant_message():
+    """Not an Effect title: results keep their order on each side of the assistant message,
+    and those with no assistant content are one tool message."""
+    earlier = [_result(id, "old", id) for id in ("z", "a", "m")]
+    prompt = P.from_response_parts(
+        [
+            _result("z", "old", "z"),
+            _call("call", "new"),
+            _result("a", "old", "a"),
+            _result("call", "new", "done"),
+            _result("m", "old", "m"),
+        ]
+    )
+    before, assistant, after = prompt.content
+    assert (before.role, assistant.role, after.role) == ("tool", "assistant", "tool")
+    assert [cast_id(p) for p in before.content] == ["z", "a", "m"]
+    assert [cast_id(p) for p in after.content] == ["call"]
+    (only,) = P.from_response_parts(earlier).content
+    assert [cast_id(p) for p in only.content] == ["z", "a", "m"]
 
 
 def cast_id(part: object) -> str:
