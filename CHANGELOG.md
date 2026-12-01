@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.7.7 (2026-12-01)
+
+### Fixed
+
+- **An OTLP exporter no longer loses or strands what overlapping runs on other threads push.**
+  On free-threaded Python, a log or span pushed while another thread exported could be lost. On
+  any build, one pushed just as an export or a flush stopped the export interval could wait,
+  with no interval running, until a later push, a flush or a clean close. And with a custom
+  `Clock`, a push could raise a `TypeError` if another thread's push ended the 60-second pause
+  while it read the clock. Now each item the exporter keeps goes in one batch, the interval
+  starts again for an item pushed as it stops, and ending a pause neither raises nor ends a
+  newer one. An item pushed just as a pause starts may be dropped, or kept and sent later.
+  Runs on one thread behave as before.
+- **An OTLP exporter's 60-second pause after a failed export ends on time.** Shutdown and a late
+  failure still counted it as on after the 60 seconds, until a push or an export ended it. So
+  closing the exporter then skipped its final export (a metrics snapshot was lost) and didn't
+  wait for exports in flight. An export sent before the pause that failed after it neither
+  started a new pause nor logged its warning. Now shutdown exports and waits, and a late failure
+  starts a new 60-second pause, which drops what is pushed during it, as any pause does. Nothing
+  changes during the 60 seconds. Effect's #10887 makes the same two changes.
+- **An OTLP exporter in a parallel scope waits for its exports when the scope closes.** The
+  scope's finalizers ran at once, so closing it interrupted the exports in flight instead of
+  waiting up to `shutdown_timeout` for them, and their telemetry was lost. The exporter now
+  stops its timer, exports what is left and waits, in that order, in any scope, as since
+  Effect-TS/effect#10887. Its finalizers are in a sequential child scope, so the scope's
+  `finalizer_count` counts 1 for the exporter instead of 4 (3 with an infinite interval), and a
+  custom `Flusher`'s `register` gets that child as its `Scope`. The client, the body's effect
+  and loggers still get the scope the exporter was made in.
+
+### Docs
+
+- **`FileSystem.stream` on a FIFO and waiting for a line.** The `FileSystem.stream` docstring says
+  that a FIFO has no positions, so `offset` doesn't skip any of its bytes. The line timeout example
+  in the streams guide now shows a timeout, a line and the end of the input, which `take()` reports
+  as `Done`.
+
 ## 0.7.6 (2026-12-01)
 
 ### Fixed
