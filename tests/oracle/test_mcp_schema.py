@@ -92,6 +92,29 @@ def test_preserves_every_elicitation_enum_form():
     assert decoded["requestedSchema"]["properties"] == properties
 
 
+def test_preserves_enum_properties_in_elicitation_schemas():
+    """preserves enum properties in elicitation schemas
+
+    Effect's is 2025-06-18's own payload schema; pyfect has one for every revision."""
+    request = {
+        "message": "Pick one",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {
+                "color": {
+                    "type": "string",
+                    "enum": ["red", "green"],
+                    "enumNames": ["Red", "Green"],
+                },
+                "note": {"type": "string", "maxLength": 10},
+            },
+        },
+    }
+    decoded = S.decode_unknown_sync(M.ELICIT.payload_schema)(request)
+    assert decoded == request
+    assert _round_trip(M.ELICIT.payload_schema, request) == request
+
+
 def test_round_trips_an_implementation_with_icons():
     """round-trips an implementation with icons"""
     implementation = {

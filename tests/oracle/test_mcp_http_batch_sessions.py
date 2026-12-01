@@ -154,7 +154,7 @@ def test_a_server_without_batches_still_refuses_one(protocol: P.AnyProtocolAdapt
 @pytest.mark.parametrize("version", ["2025-03-26", "2025-11-25"])
 @testing.effect
 def test_a_batch_tells_no_more_about_a_session_than_a_message(version: str):
-    """A guard. Sessions have no user: the id, a random UUID, is all a client needs, and a
+    """Sessions have no user: the id, a random UUID, is all a client needs, and a
     single message already shows whether another client's session is live."""
     http = yield from _http(*STATEFUL)
     other = yield from _open(http, version)

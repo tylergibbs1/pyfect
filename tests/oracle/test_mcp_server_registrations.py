@@ -1133,6 +1133,33 @@ def test_lists_the_replacement_after_a_listed_tool_is_re_registered():
 
 
 @testing.effect
+def test_replaces_a_re_registered_tool_in_place():
+    """McpServer / direct service / replaces a re-registered tool in place"""
+    server = yield from M.make()
+
+    def add(name: str, description: str) -> fx.Effect[None]:
+        result: MS.CallToolResult = {"content": [{"type": "text", "text": description}]}
+        tool: MS.Tool = {
+            "name": name,
+            "description": description,
+            "inputSchema": {"type": "object"},
+        }
+        return server.add_tool(ToolEntry(tool, Context.empty(), lambda _: fx.succeed(result)))
+
+    yield from add("a", "first a")
+    yield from add("b", "first b")
+    yield from add("a", "second a")
+    yield from add("c", "first c")
+    assert [(e.tool["name"], e.tool.get("description")) for e in server.tools] == [
+        ("a", "second a"),
+        ("b", "first b"),
+        ("c", "first c"),
+    ]
+    result = yield from _direct(server.call_tool({"name": "a"}))
+    assert result["content"] == [{"type": "text", "text": "second a"}]
+
+
+@testing.effect
 def test_every_kind_of_descriptor_is_listed_as_it_was_added():
     """Not an Effect title: what was passed to ``add_tool``, ``add_resource``,
     ``add_resource_template`` or ``add_prompt`` can change later."""

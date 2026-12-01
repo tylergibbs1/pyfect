@@ -17,7 +17,7 @@ from pyfect.ai import ai_error as E
 from pyfect.ai.anthropic import _errors, client
 from pyfect.redacted import make as redact
 
-from ._ai_http import MockHttp, mock_json, stringify_error
+from ._ai_http import MockHttp, mock_json, mock_sse, stringify_error
 
 _PAYLOAD: dict[str, Any] = {
     "model": "claude-sonnet-5-5",
@@ -170,3 +170,32 @@ def test_403_message():
     assert reason.kind == "InsufficientPermissions"
     assert "not available for this account" in (reason.description or "")
     assert "not available for this account" in reason.message
+
+
+@testing.effect
+def test_decodes_refusal_stop_details_without_fallback_keys():
+    """decodes refusal stop details without fallback keys"""
+    stop_details = {
+        "type": "refusal",
+        "category": "cyber",
+        "explanation": "Refused for cyber harm.",
+    }
+    delta = {"stop_reason": "refusal", "stop_sequence": None, "stop_details": stop_details}
+    mock = mock_sse(
+        [
+            {"type": "message_delta", "delta": delta, "usage": {"output_tokens": 1}},
+            {"type": "message_stop"},
+        ]
+    )
+
+    @fx.gen
+    def run():
+        service = yield from client.AnthropicClient()
+        _, events = yield from service.create_message_stream(_PAYLOAD)
+        return (yield from events.run_collect())
+
+    found: Any = yield from run.pipe(fx.provide(client.layer(api_key=redact("sk-test-key")))).pipe(
+        fx.provide(mock.layer)
+    )
+    deltas = [event for event in found if event["type"] == "message_delta"]
+    assert [event["delta"].get("stop_details") for event in deltas] == [stop_details]
