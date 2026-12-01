@@ -14,6 +14,7 @@ from pyfect.encoding.xml._model import (
     XmlError,
     invalid_event,
 )
+from pyfect.encoding.xml._path import ClarkName, Segment
 
 
 class _Open:
@@ -45,9 +46,10 @@ class _Open:
 
 
 class Collector:
-    def __init__(self, path: Sequence[str], max_element_size: float) -> None:
+    def __init__(self, path: Sequence[Segment], max_element_size: float) -> None:
         self.out: list[Element] = []
         self._path = path
+        self._clark = any(isinstance(segment, ClarkName) for segment in path)
         self._max_element_size = max_element_size
         self._depth = 0
         # Number of open elements, from the root, that match the path
@@ -65,13 +67,15 @@ class Collector:
             self._text(value)
 
     def _start(self, event: StartElement) -> None:
+        if self._clark and event.local_name is None:
+            raise invalid_event(
+                f"start tag <{event.name}> without local_name for a path in Clark notation: "
+                'decode with namespaces="strict"'
+            )
         depth = self._depth
         self._depth += 1
         if not self._stack:
-            if self._matched != depth:
-                return
-            segment = self._path[depth]
-            if segment not in ("*", event.name):
+            if self._matched != depth or not self._path[depth].matches(event):
                 return
             self._matched += 1
             if self._matched < len(self._path):

@@ -303,6 +303,11 @@ Names are reported as written, prefix and all. With `namespaces="strict"`, `deco
 and fail with a `"Syntax"` error on a document that is not namespace-well-formed, such as one
 using an undeclared prefix. The declarations of open elements count against `max_token_size`.
 
+With those events, a path given to `elements` can match namespaces: `"{urn:feed}item"` matches
+`item` in `urn:feed` whatever its prefix, `"{*}item"` in any namespace or none, and `"{}item"` in no
+namespace. Without `namespaces="strict"`, such a path fails with an `"InvalidEvent"` error. Other
+names in a path match as written.
+
 ## Zip and tar
 
 `pyfect.encoding.zip` and `pyfect.encoding.tar` read an archive as a stream of entries, each with a

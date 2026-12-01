@@ -24,7 +24,7 @@ from pyfect._primitives import _FailCause, _Succeed, _Suspend  # pyright: ignore
 from pyfect._public import publish
 from pyfect.channel import Channel, from_transform
 from pyfect.channel._base import AnyPull, end_with
-from pyfect.encoding.xml._chars import is_name, quoted
+from pyfect.encoding.xml._chars import quoted
 from pyfect.encoding.xml._collector import Collector
 from pyfect.encoding.xml._inputs import Machine, TextInput, Utf8Input
 from pyfect.encoding.xml._model import (
@@ -41,6 +41,7 @@ from pyfect.encoding.xml._model import (
     XmlErrorKind,
 )
 from pyfect.encoding.xml._parser import Parser
+from pyfect.encoding.xml._path import parse_segment
 from pyfect.encoding.xml._writer import Writer
 from pyfect.exit import Success
 from pyfect.exit import fail as fail_exit
@@ -214,6 +215,14 @@ def elements[IE = Never, D = None](
     match is written once its end tag arrives, with all its descendants; everything
     else is skipped. Whitespace between children is kept as strings.
 
+    A name in Clark notation, ``{uri}local``, matches an element by its namespace
+    and local name, whatever its prefix. ``{*}local`` matches the local name in any
+    namespace or none, and ``{}local`` in no namespace. The local name has no prefix
+    and can't be ``*``. Other names match as written, including prefixes. A path with
+    a name in Clark notation needs events decoded with ``namespaces="strict"``: any
+    start tag without a ``local_name`` fails with ``"InvalidEvent"``, even outside a
+    match. The collected ``Element`` has names as written, without namespaces.
+
     A collected element over ``max_element_size`` (UTF-16 code units of its names,
     attributes and text; 16 MiB by default, ``math.inf`` disables it) fails with
     ``"Limit"``. The size counts characters, not memory, so use a lower limit for
@@ -223,11 +232,8 @@ def elements[IE = Never, D = None](
         raise TypeError(f"Xml: elements path must be a sequence of names, got {quoted(path)}")
     if not path:
         raise ValueError("Xml: elements path must not be empty")
-    for name in path:
-        if name != "*" and not is_name(name):
-            raise ValueError(f"Xml: invalid element name in path: {quoted(name)}")
+    segments = tuple(parse_segment(name) for name in path)
     limit = _check_limit("maxElementSize", max_element_size, _DEFAULT_MAX_ELEMENT_SIZE)
-    segments = tuple(path)
     return _make_channel(lambda: Collector(segments, limit))
 
 
