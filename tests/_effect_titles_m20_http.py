@@ -8,7 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/http/HttpMiddleware.test.ts": ("sends access-control-max-age when maxAge is 0",),
     "effect/test/httpapi/HttpApiBuilder.test.ts": (
         "redacts Redacted path, query and header fields in server spans and route logs without listing them",  # noqa: E501
     ),

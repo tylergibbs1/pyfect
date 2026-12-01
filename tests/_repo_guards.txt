@@ -192,6 +192,7 @@ tests/test_mcp_stdio_framing_guard.py::test_mcp_code_does_not_split_lines_itself
 tests/test_mssql_index_ddl_guard.py::test_sql_server_indexes_are_created_with_their_table
 tests/test_object_is_guard.py::test_only_js_compares_number_signs
 tests/test_object_is_guard.py::test_the_guard_finds_a_hand_written_object_is
+tests/test_optional_number_guard.py::test_the_guard_sees_each_kind_of_condition
 tests/test_origin.py::test_every_server_request_upgrade_checks_the_origin
 tests/test_os_wait_guard.py::test_callbacks_that_wait_on_another_thread_use_os_wait
 tests/test_os_wait_guard.py::test_the_check_lets_a_required_waits_for_parameter_pass_through
@@ -363,6 +364,7 @@ tests/test_js_round.py::test_no_floor_of_x_plus_a_half  # slow: 4.1 s serial
 tests/test_mcp_stdio_stdout.py::test_nothing_on_the_ai_server_path_writes_to_stdout  # slow: 1.6 s serial
 tests/test_memoryview_ownership.py::test_every_memoryview_is_made_in_a_with_statement  # slow: 5.0 s serial
 tests/test_optional_adapters.py::test_only_the_adapter_modules_import_their_library  # slow: 3.6 s serial
+tests/test_optional_number_guard.py::test_no_condition_reads_an_optional_number_as_a_bool  # slow: 2.2 s serial
 tests/test_otel.py::test_only_pyfect_otel_imports_opentelemetry  # slow: 3.7 s serial
 tests/test_owned_fd_guard.py::test_threads_reach_descriptors_only_through_owned_fd  # slow: 6.3 s serial
 tests/test_ports.py::test_no_test_picks_a_port_and_frees_it_before_use  # slow: 3.5 s serial
