@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.5 (2026-12-01)
+
+### Fixed
+
+- `xml.elements`' error for an invalid name in its path gives the real reason when the name has
+  a `{` and a `}` but doesn't start with `{`: `" {urn:a}b"` says there is whitespace before the
+  `{`, and `"a{b}c"` says braces are only allowed in a namespace at the start. Both gave a reason
+  about the `}`. The names it rejects are the same.
+
+### Docs
+
+- The MCP guide says how to cache the tools of `list_tools_with_cache_hint`: who may share a
+  list, when its `ttl_ms` starts, and what a TTL of 0 or no hint means. Its example keeps each
+  access token's lists apart.
+
 ## 0.7.4 (2026-12-01)
 
 ### Added
