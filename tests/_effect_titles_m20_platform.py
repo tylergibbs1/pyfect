@@ -48,7 +48,4 @@ TITLES: dict[str, tuple[str, ...]] = {
     "platform/node-shared/test/NodeStdio.test.ts": (
         "exits when stdin consumers stop while the pipe stays open and supports later reads",
     ),
-    "platform/node/test/NodeWorkerRunner.test.ts": (
-        "terminates an unresponsive worker at CloseTimeout",
-    ),
 }

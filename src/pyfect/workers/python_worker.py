@@ -5,7 +5,8 @@ for each worker id, a ``ThreadWorker(target)`` (a function run on a thread
 of its own, which runs its own runtime) or a ``ProcessWorker(args)`` (a
 child Python process). The code in the worker serves its parent with
 ``python_worker_runner.layer``. Closing a run's scope asks the worker to
-close and waits up to five seconds for it to exit before killing it::
+close and kills it if it has not exited within ``worker.CloseTimeout`` (five
+seconds by default)::
 
     platform = python_worker.layer(lambda _: ProcessWorker(["-m", "app.worker"]))
 
@@ -21,7 +22,7 @@ from typing import cast
 
 from pyfect import exit as Exit
 from pyfect._core import Effect
-from pyfect.effect import gen, sync, try_
+from pyfect.effect import context, gen, sync, try_
 from pyfect.layer import Layer, merge
 from pyfect.layer import succeed as layer_succeed
 from pyfect.scope import fork_in
@@ -29,6 +30,7 @@ from pyfect.workers._port import Exited, Raised, Received, Unreadable, WorkerHan
 from pyfect.workers._process import ProcessWorker
 from pyfect.workers._thread import ThreadWorker
 from pyfect.workers.worker import (
+    CloseTimeout,
     ListenOptions,
     PlatformMessage,
     SetupOptions,
@@ -41,7 +43,8 @@ from pyfect.workers.worker import (
 from pyfect.workers.worker_error import WorkerError, WorkerReceiveError, WorkerSpawnError
 
 CLOSE_TIMEOUT = "5 seconds"
-"""Seconds a closing worker gets to exit before it is killed."""
+"""How long a closing worker gets to exit before it is killed, read when it closes, unless
+a ``worker.CloseTimeout`` was provided where it was run."""
 
 
 class _Port:
@@ -68,6 +71,7 @@ def _setup(options: SetupOptions[WorkerHandle]) -> Effect[_Port, WorkerError]:
 
     @gen
     def setup():
+        provided = (yield from context()).get_or_none(CloseTimeout)
         worker = yield from try_(handle.start, spawn_error)
 
         def close(_: object) -> Effect[None]:
@@ -77,7 +81,7 @@ def _setup(options: SetupOptions[WorkerHandle]) -> Effect[_Port, WorkerError]:
             return (
                 try_(ask)
                 .flat_map(lambda _: worker.exited.wait())
-                .timeout(CLOSE_TIMEOUT)
+                .timeout(CLOSE_TIMEOUT if provided is None else provided)
                 .as_void()
                 .catch_cause(lambda _: sync(worker.kill))
             )

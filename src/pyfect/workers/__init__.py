@@ -27,7 +27,14 @@ from pyfect.workers import (
     worker_runner,
 )
 from pyfect.workers.python_worker import ProcessWorker, ThreadWorker, WorkerHandle
-from pyfect.workers.worker import Spawner, Worker, WorkerPlatform, layer_spawner, make_platform
+from pyfect.workers.worker import (
+    CloseTimeout,
+    Spawner,
+    Worker,
+    WorkerPlatform,
+    layer_spawner,
+    make_platform,
+)
 from pyfect.workers.worker_error import (
     WorkerError,
     WorkerReceiveError,
@@ -39,6 +46,7 @@ from pyfect.workers.worker_error import (
 from pyfect.workers.worker_runner import WorkerRunner, WorkerRunnerPlatform
 
 __all__ = [
+    "CloseTimeout",
     "ProcessWorker",
     "Spawner",
     "ThreadWorker",

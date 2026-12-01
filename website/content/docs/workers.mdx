@@ -31,6 +31,11 @@ fails `send` (or `run`, if it was sent before the worker was ready), with a
 `WorkerError` whose `reason` is `WorkerSpawnError`, `WorkerSendError`,
 `WorkerReceiveError` or `WorkerUnknownError`.
 
+When a run's scope closes, the platform asks the worker to close and kills it if it has not
+exited within 5 seconds (a thread can't be killed, so the platform stops waiting for it).
+Provide `worker.CloseTimeout`, a `Duration`, where the worker is run or its pool is built to
+change that: `duration.seconds(1)` stops waiting after a second.
+
 Each message is pickled when it is sent, to a thread worker as to a process worker, so the
 other side gets a copy: a change made after `send` never reaches it. A message that can't be
 pickled fails `send`. `send(message, transfers)` moves the values in `transfers` to a thread

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from _timing import wait_until
+from _unresponsive_worker import UnresponsiveWorker
 
 import pyfect as fx
 from pyfect import effect, layer, testing
@@ -20,6 +21,7 @@ from pyfect import schema as S
 from pyfect._core import Effect
 from pyfect.context import Tag
 from pyfect.deferred import Deferred
+from pyfect.duration import seconds
 from pyfect.queue import Queue
 from pyfect.rpc import RpcGroup
 from pyfect.rpc import client as rpc_client
@@ -40,7 +42,7 @@ from pyfect.workers import (
     python_worker_runner,
     transferable,
 )
-from pyfect.workers.worker import Worker
+from pyfect.workers.worker import CloseTimeout, Worker
 from pyfect.workers.worker_runner import WorkerRunnerPlatform
 
 _ECHO = """
@@ -267,6 +269,42 @@ def test_a_worker_that_does_not_exit_when_closed_is_killed(
     yield from scoped(body)
     pid = int(pid_file.read_text())
     wait_until(lambda: _gone(pid), what=f"worker {pid} to be reaped", poll=0.05)
+
+
+@testing.effect
+def test_without_a_close_timeout_the_constant_is_read_when_the_worker_closes(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    worker = UnresponsiveWorker(monkeypatch)
+    scope = yield from worker.start(lambda running: running)
+    monkeypatch.setattr(python_worker, "CLOSE_TIMEOUT", "2 seconds")
+
+    closing = yield from scope.close(Exit.void).fork()
+    yield from testing.adjust("1999 millis")
+    assert worker.kills == 0
+    yield from testing.adjust("1 millis")
+    yield from closing.join()
+    assert worker.kills == 1
+
+
+@testing.effect
+def test_a_provided_close_timeout_wins_over_the_constant(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(python_worker, "CLOSE_TIMEOUT", "2 seconds")
+    worker = UnresponsiveWorker(monkeypatch)
+    # The default, provided: it still wins.
+    scope = yield from worker.start(effect.provide_service(CloseTimeout, seconds(5)))
+
+    closing = yield from scope.close(Exit.void).fork()
+    yield from testing.adjust("4999 millis")
+    assert worker.kills == 0
+    yield from testing.adjust("1 millis")
+    yield from closing.join()
+    assert worker.kills == 1
+
+
+def test_the_close_timeout_and_its_constant_default_to_5_seconds() -> None:
+    assert fx.run_blocking(CloseTimeout()) == seconds(5)
+    assert python_worker.CLOSE_TIMEOUT == "5 seconds"
 
 
 def _gone(pid: int) -> bool:

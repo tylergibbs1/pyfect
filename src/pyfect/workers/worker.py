@@ -22,8 +22,9 @@ from typing import Any, Generic, Literal, Never, Protocol, Self, TypeVar, cast
 from pyfect._core import Effect, Restore, uninterruptible_mask
 from pyfect._effect_args import require_effect
 from pyfect._service_copy import replaced
-from pyfect.context import Tag
+from pyfect.context import Reference, Tag
 from pyfect.deferred import Deferred
+from pyfect.duration import Duration, seconds
 from pyfect.effect import gen, provide_service, succeed, suspend, sync, try_
 from pyfect.fiber_set import FiberSet
 from pyfect.latch import Latch
@@ -108,6 +109,17 @@ class Spawner(Tag[SpawnerFn], key="effect/workers/Worker/Spawner"):
 
 def layer_spawner(spawner: SpawnerFn) -> Layer[Spawner]:
     return layer_succeed(Spawner, spawner)
+
+
+class CloseTimeout(Reference[Duration], key="effect/workers/Worker/CloseTimeout"):
+    """How long a closing worker may take to exit before its platform kills it (5 seconds).
+    ``python_worker`` reads it when a worker starts running, so provide it where the worker is
+    run or its pool is built. When none is provided there, it uses
+    ``python_worker.CLOSE_TIMEOUT``, read when the worker closes."""
+
+    @classmethod
+    def default(cls) -> Duration:
+        return seconds(5)
 
 
 class WorkerPlatformService:
@@ -278,6 +290,7 @@ def make_platform[W, P: Port](
 
 
 __all__ = [
+    "CloseTimeout",
     "ListenOptions",
     "PlatformMessage",
     "Port",
