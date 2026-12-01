@@ -38,12 +38,9 @@ TITLES: dict[str, tuple[str, ...]] = {
         "preserves enum properties in elicitation schemas",
     ),
     "effect/test/ai/McpServer/McpServer.test.ts": (
-        "invalid custom JSON Schema fragment or title annotation",
         "lists a dynamic tool as registered when its schema and metadata are mutated later",
         "lists the replacement after a listed tool is re-registered",
         "records target telemetry only for registered tools, prompts, and static resources",
         "replaces a re-registered tool in place",
-        "reports handler InvalidParams as -32602 on 2025-06-18 while preserving return mode",
-        "reports handler InvalidParams as an isError tool result on 2025-11-25",
     ),
 }

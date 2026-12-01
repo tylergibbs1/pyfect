@@ -53,6 +53,12 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "maps crypto backend failures without exposing diagnostics",
         ),
     },
+    10942: {
+        "effect/test/ai/McpServer/McpServer.test.ts": (
+            "reports handler InvalidParams as -32602 on 2025-06-18 while preserving return mode",
+            "reports handler InvalidParams as an isError tool result on 2025-11-25",
+        ),
+    },
     10972: {
         "effect/test/cluster/ClusterCron.test.ts": (
             "runs a failed instant once and moves on to the next (calculateNextRunFromPrevious: %s)",  # noqa: E501
@@ -61,6 +67,11 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     10976: {
         "effect/test/http/HttpEffect.test.ts": (
             "reports a failed cause without the built-in client errors",
+        ),
+    },
+    10982: {
+        "effect/test/ai/McpServer/McpServer.test.ts": (
+            "invalid custom JSON Schema fragment or title annotation",
         ),
     },
 }
