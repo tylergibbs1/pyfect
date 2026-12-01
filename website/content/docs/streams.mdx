@@ -126,6 +126,26 @@ limits are in [Security defaults](/docs/http-server#security-defaults).
 
 <include lang="text">../../snippets/streams/line_limits.out</include>
 
+## Waiting for a line with a time limit
+
+An unfinished line belongs to one run of `split_lines()` (as in Effect). If you start a new
+reader after a timeout, it doesn't have the part of the line the old one read: if `hel` arrives
+before the timeout and `lo\n` after it, the new reader returns `lo`. Use one reader for the
+whole input, have it put its lines on a queue, and put the timeout on taking from the queue
+instead of on the reader. A timeout then stops only the wait, and the reader keeps running:
+
+<CodeOutput>
+
+<include meta='title="line_timeout.py"'>../../snippets/streams/line_timeout.py</include>
+
+<include lang="text">../../snippets/streams/line_timeout.out</include>
+
+</CodeOutput>
+
+Once the input has ended and every queued line has been taken, `take()` fails with `Done`, so a
+real reader should treat that as the end of input. This example's input never ends, so it uses
+`or_die()`.
+
 ## Custom operators
 
 When no operator fits, write one as a `Channel` and run the stream through it with
