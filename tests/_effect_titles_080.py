@@ -27,6 +27,13 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "stream rerun without items produces NoSuchElementError",
         ),
     },
+    # Today a running non-detached child that leads its own group can have that whole group
+    # signalled. Effect signals only the child, so its children could keep running.
+    10846: {
+        "platform/node-shared/test/NodeChildProcessSpawner.test.ts": (
+            "does not signal or poll the process group when terminating a running child",
+        ),
+    },
     10868: {
         "effect/test/cluster/ClusterWorkflowEngine.test.ts": (
             "fails an awaited self-execution with a stored defect while allowing discarded self-execution",  # noqa: E501
