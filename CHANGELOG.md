@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.2 (2026-12-01)
+
+### Added
+
+- `catch_reasons(Error, or_else=f)` type-checks with no cases (from Effect #10802): `f` handles
+  every reason. It already ran, but pyright rejected the call. An `f` that fails with its
+  reason types like `unwrap_reason(Error)`.
+- `encoding.xml.elements` paths can match namespaces in Clark notation (from Effect #10684):
+  `{uri}local` matches an element's namespace and local name, `{*}local` the local name in any
+  namespace or none, and `{}local` in no namespace. These paths need events decoded with
+  `namespaces="strict"`; any start tag without a `local_name` fails with `"InvalidEvent"`.
+  Other paths match names as written, as before.
+
 ## 0.7.1 (2026-12-01)
 
 ### Fixed
