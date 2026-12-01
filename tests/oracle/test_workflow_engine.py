@@ -1203,10 +1203,7 @@ def test_layer_memory_closes_finalizers_registered_before_suspension():
 @testing.effect
 def test_layer_memory_closes_every_suspended_run_scope_when_a_finalizer_dies():
     """WorkflowEngine / layerMemory closes every suspended run scope and wakes its parent when a
-    finalizer dies
-
-    Effect #10885's title. Before it, Effect's was:
-    WorkflowEngine / layerMemory closes every suspended run scope when a finalizer dies"""
+    finalizer dies"""
     gate = durable_deferred.make("WorkflowEngine/SuspendedScopeDefect/Gate")
     finalized: list[int] = []
     runs = 0

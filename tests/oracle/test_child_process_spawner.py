@@ -1115,7 +1115,10 @@ def test_should_resolve_exit_code_after_closing_the_original_scope_of_an_unrefed
 def test_should_cleanup_descendants_after_an_unrefed_parent_exits_non_zero(
     live_services: Services[Platform], tmp: str
 ):
-    """should cleanup descendants after an unrefed parent exits non-zero"""
+    """should cleanup descendants after an unrefed parent exits non-zero
+
+    Effect #10931 (4.1.7) reversed this title: the group of an unref'ed child is left alone.
+    That waits for 0.8.0, so this pins what 0.7.x does."""
     name = _fixture(tmp, "parent-exits-early", "parent-exits-early-")
     scope = CloseableScope()
     handle = yield from _in_scope(scope, make(f"./{name}.sh", cwd=tmp))

@@ -119,7 +119,10 @@ def test_retains_delta_checkpoints_after_a_failed_export():
 
 @testing.effect
 def test_does_not_regress_delta_checkpoints_when_exports_complete_out_of_order():
-    """does not regress delta checkpoints when exports complete out of order"""
+    """does not regress delta checkpoints when exports complete out of order
+
+    Effect #10887 (4.1.7) removed this title: overlapping flushes no longer export at the
+    same time. pyfect's still do, so this pins what 0.7.x does."""
     started = yield from fx.for_each(range(2), lambda _: fx.Deferred[None].make())
     releases = yield from fx.for_each(range(2), lambda _: fx.Deferred[None].make())
     seen = Collector()

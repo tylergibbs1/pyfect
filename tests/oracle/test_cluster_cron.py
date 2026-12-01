@@ -319,7 +319,10 @@ def test_catches_up_in_order_with_calculate_next_run_from_previous_after_a_resta
 
 @testing.effect
 def test_retries_a_failed_run_with_calculate_next_run_from_previous_before_later_instants():
-    """retries a failed run with calculateNextRunFromPrevious before later instants"""
+    """retries a failed run with calculateNextRunFromPrevious before later instants
+
+    Effect #10972 (4.1.7) replaced this title: a failed run is no longer retried. That waits
+    for 0.8.0, so this pins what 0.7.x does."""
     attempts: list[str] = []
 
     @fx.gen

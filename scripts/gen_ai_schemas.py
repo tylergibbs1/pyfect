@@ -120,7 +120,15 @@ OPENAI = Target(
     "openai", "OpenAI", "FunctionToolCall", "OpenAi", docs_site="https://developers.openai.com"
 )
 OPENROUTER = Target(
-    "openrouter", "OpenRouter", "ChatResult", "OpenRouter", docs_site="https://openrouter.ai"
+    "openrouter",
+    "OpenRouter",
+    "ChatResult",
+    "OpenRouter",
+    docs_site="https://openrouter.ai",
+    # 4.1.7 (#10907) declares `ChatStreamChunk.provider`, which refuses a chunk whose `provider`
+    # is not a string or null; such a chunk decodes today, with the key dropped. The stricter
+    # decoding isn't for a patch release, so the package follows 4.1.5's Generated.ts.
+    release="4.1.5",
 )
 TARGETS = {target.name: target for target in (OPENAI, OPENROUTER)}
 

@@ -10,6 +10,7 @@ MEMO_MAP = "`Layer.makeMemoMap` / `forkMemoMap` / `makeMemoMapUnsafe`"
 SATISFIES = "`satisfiesSuccessType`"
 KEYS = "Context keys"
 REPORTED = "`Runtime.errorReported`"
+INTERNAL = "Effect's `@internal` runtime exports"
 
 SCOPE = Module(
     "Scope",
@@ -67,6 +68,8 @@ CONTEXT = Module(
         "addUnsafe": (KEYS, "`ctx.add(tag, service)`"),
         "getOrUndefinedUnsafe": (KEYS, "`ctx.get_or_none(tag)`"),
         "hasSameCache": ("`Context.hasSameCache`", "not ported"),
+        "shareDefaultValue": (INTERNAL, "not public"),
+        "getReferenceUnsafe": (INTERNAL, "not public"),
     },
 )
 
@@ -100,6 +103,7 @@ SCHEDULER = Module(
     "effect/src/Scheduler.ts",
     ("pyfect.scheduler",),
     renamed={"Scheduler": "pyfect.scheduler.CurrentScheduler"},
+    pythonic={"getDefaultScheduler": (INTERNAL, "not public")},
 )
 
 SEMAPHORE = Module(

@@ -33,11 +33,14 @@ runs:
       with:
         node-version-file: .node-version
 
-    - name: Check out Effect 4.1.5
+    - name: Check out Effect 4.1.7
       if: inputs.tests == 'true'
       shell: bash
       run: |
         git init -q "$PYFECT_EFFECT_REF"
+        # OpenRouter's generated package follows Effect 4.1.5 (`release` in scripts/gen_ai_schemas.py).
+        git -C "$PYFECT_EFFECT_REF" fetch -q --depth 1 https://github.com/Effect-TS/effect.git e3aca1f1484e623cee09b7f3fa18d6ff5d66c0e8
+        git -C "$PYFECT_EFFECT_REF" tag effect@4.1.5 FETCH_HEAD
         git -C "$PYFECT_EFFECT_REF" fetch -q --depth 1 https://github.com/Effect-TS/effect.git "$EFFECT_COMMIT"
         git -C "$PYFECT_EFFECT_REF" checkout -q FETCH_HEAD
 

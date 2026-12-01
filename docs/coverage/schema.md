@@ -5,7 +5,7 @@ Coverage counts ported, renamed and §4 exports.
 
 | Module | Exports | Ported | Renamed | §4 | Missing | Coverage |
 |---|---|---|---|---|---|---|
-| Schema | 409 | 320 | 46 | 43 | 0 | 100% |
+| Schema | 410 | 320 | 47 | 43 | 0 | 100% |
 | SchemaAST | 135 | 58 | 8 | 69 | 0 | 100% |
 | SchemaGetter | 53 | 48 | 0 | 5 | 0 | 100% |
 | SchemaTransformation | 50 | 37 | 5 | 8 | 0 | 100% |
@@ -14,7 +14,7 @@ Coverage counts ported, renamed and §4 exports.
 | SchemaRepresentation | 100 | 88 | 6 | 6 | 0 | 100% |
 | JsonSchema | 16 | 8 | 8 | 0 | 0 | 100% |
 | Codegen | 11 | 9 | 0 | 2 | 0 | 100% |
-| **All** | 829 | | | | 0 | 100% |
+| **All** | 830 | | | | 0 | 100% |
 
 ## Schema
 
@@ -388,6 +388,7 @@ Coverage counts ported, renamed and §4 exports.
 | `Headers` | renamed | `pyfect.http.schema.Headers` |
 | `RetryAfter` | renamed | `pyfect.http.schema.RetryAfter` |
 | `RetryAfterFromString` | renamed | `pyfect.http.schema.RetryAfterFromString` |
+| `LinkHeaderFromString` | renamed | `pyfect.http.schema.LinkHeaderFromString` |
 | `UrlParams` | renamed | `pyfect.http.schema.UrlParams` |
 | `JsonFromUrlParamsField` | renamed | `pyfect.http.schema.JsonFromUrlParamsField` |
 | `RecordFromUrlParams` | renamed | `pyfect.http.schema.RecordFromUrlParams` |

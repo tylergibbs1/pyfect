@@ -213,10 +213,7 @@ def test_delete_processed_forgets_request_families_completed_before_the_cutoff(
 def test_does_not_store_late_envelopes_or_replies_for_a_request_delete_processed_removed(
     backend: Backend,
 ):
-    """does not store late envelopes or replies for a request deleteProcessed removed
-
-    Effect #10985's title. Before it, Effect's was:
-    does not store an AckChunk or Interrupt for a request deleteProcessed removed"""
+    """does not store late envelopes or replies for a request deleteProcessed removed"""
 
     def body(env: Env) -> Body:
         storage = env.storage

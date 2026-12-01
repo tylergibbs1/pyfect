@@ -61,6 +61,7 @@ SCHEMA = Module(
                 "Headers",
                 "RetryAfter",
                 "RetryAfterFromString",
+                "LinkHeaderFromString",
                 "UrlParams",
                 "JsonFromUrlParamsField",
                 "RecordFromUrlParams",

@@ -12,13 +12,23 @@ name a section 4 row of ``docs/PARITY.md`` or say why it was not reached.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
+import _effect_titles_080
+import _effect_titles_m20_ai
+import _effect_titles_m20_core
+import _effect_titles_m20_http
+import _effect_titles_m20_platform
+import _effect_titles_m20_schema
+import _effect_titles_m20_sql
 from _effect_titles_m18 import M18_REASON
 from _effect_titles_m18 import TITLES as M18_TITLES
 from _effect_titles_m19 import M19_REASON
 from _effect_titles_m19 import TITLES as M19_TITLES
+
+M20_REASON = "NOT_PORTED new in Effect 4.1.7 (milestone M20), not ported yet"
 
 
 @dataclass(frozen=True)
@@ -34,6 +44,15 @@ def _whole(reason: str, *paths: str) -> list[Omission]:
 
 def _some(path: str, reason: str, pattern: str) -> Omission:
     return Omission(path, reason, re.compile(pattern))
+
+
+def _listed(reason: str, titles: Mapping[str, Iterable[str]]) -> list[Omission]:
+    """An omission for each title, so the guard also fails on one that is ported by now."""
+    return [
+        _some(path, reason, f"^{re.escape(title)}$")
+        for path, own in titles.items()
+        for title in own
+    ]
 
 
 _TS_TOOLING = "the TypeScript monorepo's own tooling, which works on TypeScript sources"
@@ -58,11 +77,24 @@ _NODE_STREAMS = "Node's streams and `EventTarget`: `process`, `socket` and `http
 NOT_PORTED_HTTP2 = "NOT_PORTED HTTP/2 on Node's server: `http.hypercorn_server` differs below ASGI"
 
 OMISSIONS: tuple[Omission, ...] = (
+    *_listed(M18_REASON, M18_TITLES),
+    *_listed(M19_REASON, M19_TITLES),
     *(
-        Omission(path, reason, re.compile("|".join(f"^{re.escape(t)}$" for t in titles)))
-        for reason, listed in ((M18_REASON, M18_TITLES), (M19_REASON, M19_TITLES))
-        for path, titles in listed.items()
-        if titles
+        omission
+        for area in (
+            _effect_titles_m20_ai,
+            _effect_titles_m20_sql,
+            _effect_titles_m20_http,
+            _effect_titles_m20_schema,
+            _effect_titles_m20_platform,
+            _effect_titles_m20_core,
+        )
+        for omission in _listed(M20_REASON, area.TITLES)
+    ),
+    *(
+        omission
+        for change, titles in _effect_titles_080.TITLES.items()
+        for omission in _listed(f"NOT_PORTED waits for 0.8.0 (Effect #{change})", titles)
     ),
     *_whole(
         _TS_TOOLING,
@@ -318,6 +350,45 @@ OMISSIONS: tuple[Omission, ...] = (
         "segment's name, so the child maps the caller's memory and writes into it "
         "(`test_workers_shared_memory.py`)",
         r"^a child process rejects a shared array instead of copying it$",
+    ),
+    _some(
+        "effect/test/Context.test.ts",
+        "JavaScript can load two copies of a module; Python loads `pyfect.context` once",
+        r"^reads services and reference defaults from contexts built by another copy of effect$",
+    ),
+    _some(
+        "effect/test/Fiber.test.ts",
+        "the fiber members that another installed version of Effect calls; Python loads one pyfect",
+        r"^keeps the members that primitives from other versions call$",
+    ),
+    _some(
+        "effect/test/RuntimeDataEquality.test.ts",
+        "section 4: `__eq__` and `hash` are the equality; this calls `[Equal.symbol]` and "
+        "`[Hash.symbol]` before a fresh JavaScript module graph has loaded the rest",
+        r"^(compare|hash) nested values structurally when \[(Equal|Hash)\.symbol\] is called",
+    ),
+    _some(
+        "effect/test/encoding/Base64Url.test.ts",
+        _JS_RUNTIME + ": it counts calls of Node's `Buffer.from`",
+        r"^encodes and decodes padded input with Buffer$",
+    ),
+    _some(
+        "effect/test/http/FetchHttpClient.test.ts",
+        _JS_RUNTIME + ": a replaced `globalThis.fetch`; pyfect's client is httpx's",
+        r"^uses the current globalThis\.fetch on each request by default$",
+    ),
+    _some(
+        "platform/node-shared/test/NodeChildProcessSpawner.test.ts",
+        "Node's proxy process: it starts commands from a small Node process, since a spawn can "
+        "stall the event loop of a Node process that holds much memory outside the JavaScript "
+        "heap; pyfect starts a process on a blocking thread (`process/_live.py`)",
+        r"^does not send a command again|^fails a spawn whose exit is lost"
+        r"|^fails to build (the proxy process layer|when the proxy process)"
+        r"|^generates the default launcher's program|^keeps stdio and kill working, fails exitCode"
+        r"|^never sends a spawn that is interrupted|^reports a duplex write failure"
+        r"|^retires proxy processes|^runs the proxy process from a packaged"
+        r"|^sends spawns waiting on a proxy process|^stops escalating, does not signal on release"
+        r"|^stops the proxy process",
     ),
     # --- Schema: the module docstrings of tests/oracle/test_schema*.py give these groups.
     *_whole(

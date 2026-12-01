@@ -343,7 +343,10 @@ def test_allows_an_in_flight_batch_export_to_finish_during_shutdown():
 
 @testing.effect
 def test_exports_remaining_telemetry_concurrently_and_waits_for_all_requests():
-    """exports remaining telemetry concurrently and waits for all requests"""
+    """exports remaining telemetry concurrently and waits for all requests
+
+    Effect #10887 (4.1.7) replaced this title along with its new queue and concurrency
+    limits. Their defaults wait for 0.8.0, so this pins what 0.7.x does."""
     scope = fx.CloseableScope()
     http, _, releases, started = yield from _controlled_client(2)
     batches: list[list[int]] = []

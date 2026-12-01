@@ -18,14 +18,14 @@ Coverage counts ported, renamed and §4 exports.
 | SecureRandom | 7 | 7 | 0 | 0 | 0 | 100% |
 | Signature | 22 | 22 | 0 | 0 | 0 | 100% |
 | WebCrypto | 2 | 2 | 0 | 0 | 0 | 100% |
-| JoseError | 13 | 13 | 0 | 0 | 0 | 100% |
+| JoseError | 14 | 13 | 0 | 0 | 1 | 92% |
 | Jwe | 3 | 3 | 0 | 0 | 0 | 100% |
 | Jwk | 18 | 18 | 0 | 0 | 0 | 100% |
 | Jwks | 6 | 6 | 0 | 0 | 0 | 100% |
 | Jws | 5 | 5 | 0 | 0 | 0 | 100% |
 | Jwt | 7 | 7 | 0 | 0 | 0 | 100% |
 | NodeCrypto | 10 | 10 | 0 | 0 | 0 | 100% |
-| **All** | 197 | | | | 0 | 100% |
+| **All** | 198 | | | | 1 | 99% |
 
 ## Aead
 
@@ -233,6 +233,7 @@ Coverage counts ported, renamed and §4 exports.
 |---|---|---|
 | `InvalidToken` | ported | `pyfect.jose.jose_error.InvalidToken` |
 | `InvalidKey` | ported | `pyfect.jose.jose_error.InvalidKey` |
+| `CryptoFailed` | missing |  |
 | `InvalidArgument` | ported | `pyfect.jose.jose_error.InvalidArgument` |
 | `AlgorithmNotAllowed` | ported | `pyfect.jose.jose_error.AlgorithmNotAllowed` |
 | `SignatureVerificationFailed` | ported | `pyfect.jose.jose_error.SignatureVerificationFailed` |

@@ -367,7 +367,10 @@ def _chain(error: BaseException) -> str:
 
 @testing.effect
 def test_never_exposes_crypto_backend_diagnostics():
-    """never exposes crypto backend diagnostics"""
+    """never exposes crypto backend diagnostics
+
+    Effect #10922 (4.1.7) replaced this title: some failures get a ``CryptoFailed`` reason.
+    That waits for 0.8.0, so this pins what 0.7.x does."""
     marker = "backend-secret-marker"
     failure = fx.fail(
         CryptoError(

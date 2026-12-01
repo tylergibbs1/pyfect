@@ -1,0 +1,66 @@
+"""Effect 4.1.7 test titles whose behaviour waits for pyfect 0.8.0 (docs/VERSIONING.md), by the
+Effect change they came with. They are open (NOT_PORTED), never permanent omissions; the branch
+that makes a change deletes its titles.
+
+pyfect keeps its own tests of the 0.7.x behaviour until then.
+"""
+
+from __future__ import annotations
+
+TITLES: dict[int, dict[str, tuple[str, ...]]] = {
+    10818: {
+        "effect/test/workflow/Workflow.test.ts": (
+            "captures compensation defects in Complete results by default",
+            "lets compensation defects escape when CaptureDefects is disabled",
+        ),
+        "effect/test/workflow/WorkflowEngine.test.ts": (
+            "layerMemory resumes a waiting parent when a child's compensation defects",
+        ),
+    },
+    10820: {
+        "effect/test/rpc/RpcClient.test.ts": (
+            "links a batched HTTP request to every caller RPC span in a root batch span",
+        ),
+    },
+    10835: {
+        "effect/test/reactivity/Atom.test.ts": (
+            "stream rerun without items produces NoSuchElementError",
+        ),
+    },
+    10868: {
+        "effect/test/cluster/ClusterWorkflowEngine.test.ts": (
+            "fails an awaited self-execution with a stored defect while allowing discarded self-execution",  # noqa: E501
+        ),
+    },
+    10887: {
+        "effect/test/observability/OtlpExporter.test.ts": (
+            "normalizes fractional maxBatchSize and NaN limits without wedging or unbounding",
+        ),
+    },
+    10909: {
+        "effect/test/cluster/ClusterWorkflowEngine.test.ts": (
+            "parks an exhausted Activity.retry under SuspendOnFailure and replays stored failures on resume",  # noqa: E501
+            "retries a failing activity under SuspendOnFailure",
+        ),
+        "effect/test/workflow/WorkflowEngine.test.ts": (
+            "layerMemory isolates RetryingExecution when a child started inside Activity.retry wakes its parent",  # noqa: E501
+            "layerMemory parks an exhausted Activity.retry under SuspendOnFailure and replays stored failures on resume",  # noqa: E501
+            "layerMemory retries a failing activity under SuspendOnFailure",
+        ),
+    },
+    10922: {
+        "effect/test/jose/Jws.test.ts": (
+            "maps crypto backend failures without exposing diagnostics",
+        ),
+    },
+    10972: {
+        "effect/test/cluster/ClusterCron.test.ts": (
+            "runs a failed instant once and moves on to the next (calculateNextRunFromPrevious: %s)",  # noqa: E501
+        ),
+    },
+    10976: {
+        "effect/test/http/HttpEffect.test.ts": (
+            "reports a failed cause without the built-in client errors",
+        ),
+    },
+}

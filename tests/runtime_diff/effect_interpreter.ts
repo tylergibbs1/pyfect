@@ -1,4 +1,4 @@
-// Effect 4.1.5's side of the runtime differential tester (tests/runtime_diff):
+// Effect 4.1.7's side of the runtime differential tester (tests/runtime_diff):
 //   node tests/runtime_diff/effect_interpreter.ts PROGRAMS.json > ANSWERS.json
 //   node tests/runtime_diff/effect_interpreter.ts --serve   (a program per stdin line, an answer per line)
 // PROGRAMS.json is a list of cases, {"program": ..., "budget": n}: a program in program.py's
@@ -18,17 +18,7 @@ const R = `${EFFECT}/packages/effect/src/`
 // in its file, so a changed source stops the interpreter before it answers anything, naming
 // every patch to update, instead of comparing against the wrong runtime.
 type Patch = { why: string; file: string; from: string; to: string }
-const PATCHES: Array<Patch> = [
-  {
-    // Effect #10857 (0d2bb4a4b, on Effect main after the 4.1.5 tag): Stream.merge forks both
-    // sides with startImmediately, as pyfect's Channel.merge does. Comes out when the pin
-    // (EFFECT_COMMIT) includes 0d2bb4a4b.
-    why: "MERGE_START",
-    file: "Channel.ts",
-    from: "        Effect.forkIn(forkedScope)\n      )\n    yield* runSide(\"left\"",
-    to: "        Effect.forkIn(forkedScope, { startImmediately: true })\n      )\n    yield* runSide(\"left\""
-  }
-]
+const PATCHES: Array<Patch> = []
 registerHooks({
   load(url, context, nextLoad) {
     const loaded = nextLoad(url, context)

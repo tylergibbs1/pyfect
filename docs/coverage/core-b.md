@@ -7,15 +7,15 @@ Coverage counts ported, renamed and §4 exports.
 |---|---|---|---|---|---|---|
 | Scope | 11 | 8 | 2 | 1 | 0 | 100% |
 | Layer | 44 | 34 | 2 | 8 | 0 | 100% |
-| Context | 23 | 13 | 2 | 8 | 0 | 100% |
+| Context | 25 | 13 | 2 | 10 | 0 | 100% |
 | ManagedRuntime | 2 | 1 | 0 | 1 | 0 | 100% |
 | Fiber | 11 | 9 | 1 | 1 | 0 | 100% |
 | References | 19 | 17 | 2 | 0 | 0 | 100% |
-| Scheduler | 4 | 3 | 1 | 0 | 0 | 100% |
+| Scheduler | 5 | 3 | 1 | 1 | 0 | 100% |
 | Semaphore | 11 | 9 | 2 | 0 | 0 | 100% |
 | Latch | 10 | 8 | 2 | 0 | 0 | 100% |
 | Runtime | 7 | 4 | 0 | 3 | 0 | 100% |
-| **All** | 142 | | | | 0 | 100% |
+| **All** | 145 | | | | 0 | 100% |
 
 ## Scope
 
@@ -103,6 +103,8 @@ Coverage counts ported, renamed and §4 exports.
 | `getOrUndefinedUnsafe` | §4 | `ctx.get_or_none(tag)` (§4: Context keys) |
 | `getUnsafe` | ported | `pyfect.context.Context.get_unsafe` |
 | `get` | ported | `pyfect.context.Context.get` |
+| `shareDefaultValue` | §4 | not public (§4: Effect's `@internal` runtime exports) |
+| `getReferenceUnsafe` | §4 | not public (§4: Effect's `@internal` runtime exports) |
 | `getOption` | ported | `pyfect.context.Context.get_option` |
 | `merge` | ported | `pyfect.context.Context.merge` |
 | `mergeAll` | ported | `pyfect.context.Context.merge_all` |
@@ -161,6 +163,7 @@ Coverage counts ported, renamed and §4 exports.
 
 | Effect | Status | pyfect |
 |---|---|---|
+| `getDefaultScheduler` | §4 | not public (§4: Effect's `@internal` runtime exports) |
 | `Scheduler` | renamed | `pyfect.scheduler.CurrentScheduler` |
 | `MixedScheduler` | ported | `pyfect.scheduler.MixedScheduler` |
 | `MaxOpsBeforeYield` | ported | `pyfect.scheduler.MaxOpsBeforeYield` |
