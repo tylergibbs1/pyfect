@@ -142,9 +142,10 @@ instead of on the reader. A timeout then stops only the wait, and the reader kee
 
 </CodeOutput>
 
-Once the input has ended and every queued line has been taken, `take()` fails with `Done`, so a
-real reader should treat that as the end of input. This example's input never ends, so it uses
-`or_die()`.
+`timeout_option` gives `Some(line)` for a line and `None` for a timeout. Once the input has ended
+and every queued line has been taken, `take()` fails with `Done`, which `timeout_option` doesn't
+turn into `None`. `result()` gives that failure as an `Err`, so the example can treat it as the
+end of the input.
 
 ## Custom operators
 

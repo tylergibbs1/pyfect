@@ -301,7 +301,8 @@ class FileSystemService(ABC):
     ) -> Stream[bytes, PlatformError]:
         """The file's bytes from ``offset``, ``chunk_size`` at a time, up to
         ``bytes_to_read`` of them. The file opens when the stream starts and
-        closes when it ends."""
+        closes when it ends. A FIFO has no positions, so ``offset`` doesn't skip
+        any of its bytes."""
 
         def make() -> Generator[
             Effect[Any, PlatformError, Scope], Any, Stream[bytes, PlatformError]
