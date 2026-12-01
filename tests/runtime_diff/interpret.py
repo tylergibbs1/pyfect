@@ -11,7 +11,7 @@ once the clock had passed every sleep (it is interrupted then).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import reduce
@@ -113,8 +113,16 @@ def error_name(error: object) -> Json:
     return f"other:{error}"
 
 
+class CauseJson(list[Json]):
+    """A cause as the answer has it, with the fiber ids the answer leaves out: the fibers
+    its interrupts came from, in order."""
+
+    interruptors: tuple[int | None, ...] = ()
+
+
 def cause_json(cause: Cause[object]) -> Json:
-    reasons: list[Json] = []
+    reasons = CauseJson()
+    reasons.interruptors = tuple(r.fiber_id for r in cause.reasons if isinstance(r, Interrupt))
     for reason in cause.reasons:
         if isinstance(reason, Fail):
             reasons.append(["fail", error_name(reason.error)])
@@ -492,6 +500,14 @@ class _Run:
         return go
 
 
+def _causes(found: Json) -> Iterator[CauseJson]:
+    if isinstance(found, CauseJson):
+        yield found
+    elif isinstance(found, (list, dict)):
+        for item in found.values() if isinstance(found, dict) else found:
+            yield from _causes(item)
+
+
 @dataclass(frozen=True, slots=True)
 class Observed:
     """A run's answer, and its exit with the fiber ids the answer leaves out (``None`` when
@@ -501,12 +517,11 @@ class Observed:
     exit: fx.Exit[Any, Any] | None
 
     def repeats_an_interrupt(self) -> bool:
-        """Whether one fiber's interrupt is in the exit's cause more than once."""
-        if not isinstance(self.exit, fx.Failure):
-            return False
-        cause = cast("fx.Failure[object]", self.exit).cause
-        by = [r.fiber_id for r in cause.reasons if isinstance(r, Interrupt)]
-        return len(set(by)) < len(by)
+        """Whether one fiber's interrupt is more than once in a cause of the answer, its exit's
+        or a logged one's. Each is checked alone: two exits can end with one interrupt."""
+        return any(
+            len(set(cause.interruptors)) < len(cause.interruptors) for cause in _causes(self.answer)
+        )
 
 
 class _Undecided(fiber_module._Yielded):  # pyright: ignore[reportPrivateUsage]

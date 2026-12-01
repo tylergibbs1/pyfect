@@ -86,29 +86,79 @@ def case_from_json(row: dict[str, Json]) -> Case:
 PARITY_149: set[str] = set()
 
 
+def _exits_apart(mine: Json, effect: Json) -> list[tuple[list[Json], list[Json]]] | None:
+    """The causes that differ, if only a failed exit's cause may (one pair, or none when the
+    two are the same); ``None`` if anything else differs."""
+    if mine == effect:
+        return []
+    if not (isinstance(mine, dict) and isinstance(effect, dict)):
+        return None
+    if not mine.keys() == effect.keys() == {"cause"}:
+        return None
+    mine_cause, effect_cause = mine["cause"], effect["cause"]
+    if not (isinstance(mine_cause, list) and isinstance(effect_cause, list)):
+        return None
+    return [(mine_cause, effect_cause)]
+
+
+def _events_apart(mine: Json, effect: Json) -> list[tuple[list[Json], list[Json]]] | None:
+    """``_exits_apart`` for two events: all but a logged exit, which is the detail or the
+    second of a numbered one's ``[i, exit]``, must be the same."""
+    if mine == effect:
+        return []
+    if not (isinstance(mine, list) and isinstance(effect, list)):
+        return None
+    if len(mine) != 5 or len(effect) != 5 or mine[:4] != effect[:4]:
+        return None
+    detail, theirs = mine[4], effect[4]
+    if isinstance(detail, list) and isinstance(theirs, list):
+        if len(detail) != 2 or len(theirs) != 2 or detail[0] != theirs[0]:
+            return None
+        detail, theirs = detail[1], theirs[1]
+    return _exits_apart(detail, theirs)
+
+
+def _causes_apart(mine: Json, effect: Json) -> list[tuple[list[Json], list[Json]]] | None:
+    """The causes that differ, of the final exit and of logged ones, or ``None`` if anything
+    else in the answers does: an event more, missing or in another place, its time, position,
+    id or kind, ``stuck``, or whether an exit succeeded."""
+    if not (isinstance(mine, dict) and isinstance(effect, dict)):
+        return None
+    if {**mine, "exit": None, "log": None} != {**effect, "exit": None, "log": None}:
+        return None
+    mine_log, effect_log = mine.get("log"), effect.get("log")
+    if not (isinstance(mine_log, list) and isinstance(effect_log, list)):
+        return None
+    if len(mine_log) != len(effect_log):
+        return None
+    apart = _exits_apart(mine.get("exit"), effect.get("exit"))
+    for event, theirs in zip(mine_log, effect_log, strict=True):
+        more = _events_apart(event, theirs)
+        if apart is None or more is None:
+            return None
+        apart = apart + more
+    return apart
+
+
+def _keeps_decided_reasons(mine: list[Json], effect: list[Json]) -> bool:
+    """For two causes that differ: ending with all of ``effect``, ``mine`` is longer."""
+    return (
+        ["interrupt"] in effect
+        and not any(isinstance(r, list) and r[:1] == ["die"] for r in effect)
+        and mine[-len(effect) :] == effect
+    )
+
+
 def parity_149(mine: Json, effect: Json) -> bool:
     """Whether the answers have the shape of docs/PARITY.md's "A decided result lost at a
     step-budget pause": Effect can auto-yield holding a decided failure (of any kind) and an
-    interrupt drops it, while pyfect keeps it. So pyfect's cause is the decided reasons and
-    then Effect's, which has an interrupt and no defect, and nothing else differs.
+    interrupt drops it, while pyfect keeps it. So each cause that differs, the final exit's
+    or a logged exit's, is in pyfect the decided reasons and then Effect's, which has an
+    interrupt and no defect, and nothing else differs.
 
     Any extra reason has this shape, so ``difference`` also asks for its cause."""
-    if not (isinstance(mine, dict) and isinstance(effect, dict)):
-        return False
-    mine_exit, effect_exit = mine.get("exit"), effect.get("exit")
-    if not (isinstance(mine_exit, dict) and isinstance(effect_exit, dict)):
-        return False
-    mine_cause, effect_cause = mine_exit.get("cause"), effect_exit.get("cause")
-    if not (isinstance(mine_cause, list) and isinstance(effect_cause, list)):
-        return False
-    if {**mine, "exit": None} != {**effect, "exit": None}:
-        return False
-    return (
-        ["interrupt"] in effect_cause
-        and not any(isinstance(r, list) and r[:1] == ["die"] for r in effect_cause)
-        and len(mine_cause) > len(effect_cause)
-        and mine_cause[-len(effect_cause) :] == effect_cause
-    )
+    apart = _causes_apart(mine, effect)
+    return bool(apart) and all(_keeps_decided_reasons(*pair) for pair in apart)
 
 
 def _held_a_decided_failure(case: Case, mine: Observed, effect: Json) -> bool:
