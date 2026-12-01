@@ -13,7 +13,6 @@ Effect's ``Equal.equals``.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from functools import partial
 from typing import Any, cast
 
 from pyfect._equal import equals
@@ -169,13 +168,14 @@ def _suspend(node: ast.Suspend) -> Equivalence[object]:
 def _class(node: ast.Class) -> Equivalence[Any]:
     match node.side:
         case "decode" | "type":
+            shape = node.shape
+
             # The fields are compiled on first use: a class may hold itself.
-            return partial(_same_fields, node.shape)
+            def equivalent(a: Any, b: Any) -> bool:
+                fields = _compiled(shape.fields.to_type())
+                values_of = shape.values_of
+                return with_fresh_stack(lambda: fields(values_of(a), values_of(b)))
+
+            return equivalent
         case "encode" | "encoded":
             return _compiled(node.shape.encoded)
-
-
-def _same_fields(shape: ast.ClassShape, a: Any, b: Any) -> bool:
-    fields = _compiled(shape.fields.to_type())
-    values_of = shape.values_of
-    return with_fresh_stack(lambda: fields(values_of(a), values_of(b)))
