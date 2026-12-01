@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.3 (2026-12-01)
+
+### Added
+
+- `workers.worker.CloseTimeout` (also `workers.CloseTimeout`), from Effect #10990: a reference
+  to how long a closing worker may take to exit before `python_worker` kills it, 5 seconds by
+  default. Provide it where the worker is run or its pool is built. When none is provided,
+  `python_worker.CLOSE_TIMEOUT` is still used, and still read when the worker closes.
+
+### Fixed
+
+- `middleware.cors(max_age=0)` sends `access-control-max-age: 0` on a preflight (from Effect
+  #10840). It sent no header, so browsers kept the answer for their default 5 seconds instead
+  of not caching it. `None` still sends no header.
+- `Stdio.stdin` no longer loses input when a read is interrupted, such as by a timeout. The
+  worker thread still took the next chunk, but it was dropped, and the next read waited for
+  more. Now the next read of the same `sys.stdin` gets it, or the end of input or the error.
+  While a read is unfinished, later reads of that `sys.stdin` share it instead of each taking
+  another thread, so a custom `sys.stdin` that allows parallel reads now gets them one at a
+  time. Code that reads `sys.stdin` itself, or a child process that inherits it,
+  still can't get what an interrupted read took.
+- `xml.elements`' error for an invalid name in its path now says why the name is invalid:
+  `"{urn:a}*"` adds `(the local name cannot be "*")`. The rest of the message, its `ValueError`
+  type and the names it rejects are the same.
+
+### Docs
+
+- The streams guide's table of decoder limits lists `max_element_size` under `xml.elements()`,
+  not `xml.decode()`, and `max_buffer_size` under RPC's `serialization.layer_ndjson_with()`, not
+  `layer_ndjson`, which takes no options. The guide also says that elements matched by a
+  namespace path keep their names as written, prefixes included.
+
 ## 0.7.2 (2026-12-01)
 
 ### Added
