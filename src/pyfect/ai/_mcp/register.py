@@ -207,9 +207,11 @@ def register_toolkit[N: LiteralString, RP, HE, R](
 
     A tool's ``inputSchema`` is its parameters' JSON Schema, which must be
     an object; a success is the call's ``structuredContent`` and its JSON
-    text. Invalid parameters are a JSON-RPC invalid-params error, a declared
-    failure an ``isError`` result, and anything else is logged, reported and
-    answered with a generic ``isError`` result.
+    text. Invalid parameters, and an ``InvalidParams`` the tool does not
+    declare, are invalid input, as from ``add_tool``: a JSON-RPC invalid-params
+    error, or an ``isError`` result from 2025-11-25. A declared failure is an
+    ``isError`` result, and anything else is logged, reported and answered
+    with a generic ``isError`` result.
 
     A tool with a ``content`` mapper (``tool_content``) answers a success with
     the mapper's blocks, and lists no ``outputSchema``."""
@@ -357,6 +359,9 @@ def _tool_handler(
                 return fail(InvalidParams(cast("AiError", error).reason.message))
             if origin == "handler" and is_declared_failure(error):
                 return declared_failure_result(error).catch_cause(internal_tool_error)
+            # Effect checks this first, so a declared one is invalid input too: that is 0.8.0's.
+            if origin == "handler" and isinstance(error, InvalidParams):
+                return fail(error)
         return internal_tool_error(cause)
 
     def to_result(result: HandlerResult) -> Effect[CallToolResult, Any, McpRequestContext]:

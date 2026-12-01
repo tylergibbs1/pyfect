@@ -29,11 +29,13 @@ from pyfect.ai import ai_error as AiErr
 from pyfect.ai import mcp_protocol as P
 from pyfect.ai import mcp_schema as MS
 from pyfect.ai import mcp_server as M
+from pyfect.ai import mcp_test
 from pyfect.ai import tool as T
 from pyfect.ai import toolkit as K
 from pyfect.ai._mcp.core import ResourceEntry, ToolEntry
 from pyfect.context import Context, Tag
 from pyfect.redacted import Redacted
+from pyfect.result import Err, Ok, Result
 
 from ._mcp import StdioHarness, stdio_harness
 
@@ -958,6 +960,65 @@ def test_distinguishes_failures_from_decoding_failures(origin: str, failure_mode
         assert isinstance(error, AiErr.AiError)
         assert type(error.reason).__name__ == origin
         assert len(logged) == 1
+
+
+def _rejects(
+    tool: Any, protocol: P.AnyProtocolAdapter
+) -> fx.Effect[Result[MS.CallToolResult, MS.McpError], Any, Any]:
+    """The answer to a call of ``tool``, whose handler fails with ``InvalidParams``."""
+
+    def reject(_: object, __: object) -> fx.Effect[Never, Any]:
+        return fx.fail(MS.InvalidParams("id must be numeric"))
+
+    kit = K.make(tool)
+    served = M.toolkit(kit).pipe(layer.provide(kit.to_layer(tool.handler(cast("Any", reject)))))
+
+    @fx.gen
+    def run():
+        client = yield from mcp_test.make_client(served, protocols=[protocol])
+        call: Any = {"name": tool.name, "arguments": {}}
+        return (yield from client.call_tool(call).result())
+
+    return run
+
+
+@testing.effect
+def test_an_undeclared_invalid_params_is_the_calls_invalid_input():
+    """The undeclared half of Effect #10942's two titles; their declared half is held for
+    0.8.0, so neither is ported."""
+    tool = T.make("Undeclared", success=S.String)
+    failed = yield from _rejects(tool, P.v2025_06_18)
+    assert isinstance(failed, Err)
+    assert (failed.error.code, failed.error.message) == (-32602, "id must be numeric")
+    answered = yield from _rejects(tool, P.v2025_11_25)
+    assert isinstance(answered, Ok)
+    assert answered.value == {
+        "isError": True,
+        "content": [{"type": "text", "text": "id must be numeric"}],
+    }
+
+
+@pytest.mark.parametrize("failure", [S.Any, S.instance_of(MS.InvalidParams)], ids=["any", "own"])
+@pytest.mark.parametrize("protocol", [P.v2025_06_18, P.v2025_11_25], ids=["2025-06", "2025-11"])
+@testing.effect
+def test_a_declared_invalid_params_is_still_a_tool_error(
+    protocol: P.AnyProtocolAdapter, failure: Any
+):
+    """A guard: Effect #10942 also changes this, which waits for 0.8.0."""
+    tool = T.make("Declared", success=S.String, failure=failure)
+    answered = yield from _rejects(tool, protocol)
+    assert isinstance(answered, Ok)
+    assert answered.value.get("isError") is True
+    assert _text(answered.value) == "id must be numeric"
+
+
+@testing.effect
+def test_an_undeclared_invalid_params_in_return_mode_stays_generic():
+    """A guard: the fix is for failures raised in the default "error" mode."""
+    tool = T.make("ReturnMode", success=S.String, failure_mode="return")
+    answered = yield from _rejects(tool, P.v2025_06_18)
+    assert isinstance(answered, Ok)
+    assert _text(answered.value) == M.INTERNAL_TOOL_ERROR_MESSAGE
 
 
 @testing.effect
