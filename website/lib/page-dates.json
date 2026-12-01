@@ -172,8 +172,8 @@
     "sha256": "69b762fcd074af6acfed87692517e3cf3e7cfe8635816a699d9dedc2c02efc1b"
   },
   "platform": {
-    "date": "2026-11-26",
-    "sha256": "0530a4bde1adacca1a203d7cb630b37d5fbef1d5c573f68b0647e5ce418be622"
+    "date": "2026-12-01",
+    "sha256": "4ffd4f3f59e804182d7ce920c165792eafcb228ab9ef8f53a55ddca39865db2f"
   },
   "postgres": {
     "date": "2026-11-26",
