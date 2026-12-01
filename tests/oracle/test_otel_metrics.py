@@ -229,6 +229,36 @@ def test_reports_the_same_delta_to_every_registered_reader():
 
 
 @testing.effect
+def test_keeps_counter_deltas_across_a_failed_collection():
+    """keeps counter deltas across a failed collection"""
+
+    @fx.gen
+    def program():
+        services = yield from fx.context()
+        producer = MetricProducer(Resource({}), services, "delta")
+        requests = metric.counter("requests", incremental=True)
+        fail = False
+
+        def read(_: fx.Context) -> metric.GaugeState[float]:
+            if fail:
+                raise RuntimeError("read failed")
+            return metric.GaugeState(0)
+
+        metric.register_unsafe(metric.gauge("flaky"), services, read)
+        yield from requests.update(5)
+        producer.collect()
+
+        yield from requests.update(3)
+        fail = True
+        with pytest.raises(RuntimeError, match="read failed"):
+            producer.collect()
+        fail = False
+        assert _numbers(_find(producer.collect(), "requests"))[0].value == 3
+
+    yield from _isolated(program)
+
+
+@testing.effect
 def test_reports_a_removed_and_recreated_series_from_zero_with_delta_temporality():
     """reports a removed and recreated series from zero with delta temporality"""
 

@@ -35,10 +35,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/observability/OtlpMetrics.test.ts": (
         "serializes overlapping flushes and sends a fresh delta snapshot",
     ),
-    "opentelemetry/test/OtelMetrics.test.ts": (
-        "keeps counter deltas across a failed collection",
-        "keeps series of one metric apart by their attributes across collections",
-    ),
     "platform/node-shared/test/NodeChildProcessSpawner.test.ts": (
         "does not signal or poll the process group when terminating a running child",
     ),

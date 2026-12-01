@@ -369,3 +369,26 @@ def test_delta_frequencies_and_summaries_report_changes_since_the_last_collectio
         assert _delta_values(data, "latency_sum") == [({}, 4)]
 
     yield from program.pipe(fx.provide_service(metric.MetricRegistry, {}))
+
+
+@testing.effect
+def test_each_attribute_set_has_its_own_delta_and_points_copy_the_attributes():
+    @fx.gen
+    def program():
+        services = yield from fx.context()
+        producer = MetricProducer(Resource({}), services, "delta")
+        requests = metric.counter("requests")
+        ok = requests.with_attributes({"status": "200"})
+        failed = requests.with_attributes({"status": "500"})
+        yield from ok.update(3)
+        yield from failed.update(1)
+        for point in _points(_metrics(producer.collect())["requests"]):
+            assert isinstance(point.attributes, dict)
+            point.attributes["status"] = "changed by an exporter"
+        yield from failed.update(4)
+        assert _delta_values(producer.collect(), "requests") == [
+            ({"status": "200"}, 0),
+            ({"status": "500"}, 4),
+        ]
+
+    yield from program.pipe(fx.provide_service(metric.MetricRegistry, {}))

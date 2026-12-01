@@ -86,4 +86,9 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "invalid custom JSON Schema fragment or title annotation",
         ),
     },
+    10987: {
+        "opentelemetry/test/OtelMetrics.test.ts": (
+            "keeps series of one metric apart by their attributes across collections",
+        ),
+    },
 }
