@@ -47,6 +47,11 @@ _UNKNOWN_CONSTRAINT = "unknown"
 _FOR_KEY = re.compile(r"\bfor key\s+(?:'([^']*)'|`([^`]*)`|([^\s'`]+))", re.IGNORECASE)
 
 
+class UnconfirmedSettingError(Exception):
+    """A new connection's session did not take a setting the client asked for, so the
+    connection was closed instead of used (a ``ConnectionError`` reason)."""
+
+
 def _errno(cause: object) -> int | None:
     """The errno of asyncmy's ``MySQLError(errno, message)``."""
     from asyncmy.errors import MySQLError
@@ -84,6 +89,8 @@ def duplicate_entry_constraint(cause: BaseException) -> str:
 
 def classify(cause: object, *, message: str, operation: str) -> SqlErrorReason:
     """The reason for an asyncmy error (or any other cause)."""
+    if isinstance(cause, UnconfirmedSettingError):
+        return ConnectionError(cause=cause, message=message, operation=operation)
     errno = _errno(cause)
     if errno == _DUPLICATE_ENTRY and isinstance(cause, BaseException):
         return UniqueViolation(
@@ -101,4 +108,4 @@ def catch(message: str, operation: str) -> Callable[[BaseException], SqlError]:
     return lambda cause: SqlError(reason=classify(cause, message=message, operation=operation))
 
 
-__all__ = ["catch", "classify", "duplicate_entry_constraint"]
+__all__ = ["UnconfirmedSettingError", "catch", "classify", "duplicate_entry_constraint"]

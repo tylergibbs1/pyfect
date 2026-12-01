@@ -2,10 +2,12 @@
 
 ``mysql_server`` (session scope) starts one container of the official
 ``mysql`` image the first time a test asks for it and removes it when the
-test process exits. Containers carry the ``pyfect.test=mysql`` label and
-the pid of the process that started them; a session first removes the
-labelled containers of processes that are gone (a crashed run), so none
-outlive their session for long. Without Docker (or asyncmy), the tests
+test process exits. ``mysql_autocommit_off_server`` does the same with a
+second container, whose global ``autocommit`` is off from its start.
+Containers carry the ``pyfect.test=mysql`` label and the pid of the
+process that started them; a session first removes the labelled
+containers of processes that are gone (a crashed run), so none outlive
+their session for long. Without Docker (or asyncmy), the tests
 that need a server skip.
 
 The database ``test`` is empty at start; ``root`` (password ``root``) and
@@ -87,6 +89,14 @@ def _wait_ready(server: MysqlServer) -> None:
 
 
 def _start() -> MysqlServer:
+    return _start_with()
+
+
+def _start_autocommit_off() -> MysqlServer:
+    return _start_with("--autocommit=0")
+
+
+def _start_with(*flags: str) -> MysqlServer:
     _containers.require_docker()
     reap_stale()
     _containers.pull(IMAGE)
@@ -114,6 +124,7 @@ def _start() -> MysqlServer:
         IMAGE,
         "--innodb-flush-log-at-trx-commit=0",
         "--skip-log-bin",
+        *flags,
     )
     if started.returncode != 0:
         raise _containers.ContainerFailed(f"cannot start MySQL: {started.stderr.strip()}")
@@ -132,6 +143,12 @@ SERVER = SharedServer[MysqlServer](
     "MySQL server", "asyncmy", (RuntimeError, OSError, subprocess.SubprocessError)
 )
 
+AUTOCOMMIT_OFF_SERVER = SharedServer[MysqlServer](
+    "MySQL server with autocommit off",
+    "asyncmy",
+    (RuntimeError, OSError, subprocess.SubprocessError),
+)
+
 
 def server() -> MysqlServer:
     """The shared server, started on first use (``_shared_server``)."""
@@ -143,10 +160,18 @@ def mysql_server() -> MysqlServer:
     return server()
 
 
-def query_now(sql: str, *, root: bool = False) -> list[tuple[Any, ...]]:
-    """Run ``sql`` with the ``mysql`` client in the container (for test
-    setup); the rows come back as tab-separated text."""
-    current = server()
+@pytest.fixture(scope="session")
+def mysql_autocommit_off_server() -> MysqlServer:
+    return AUTOCOMMIT_OFF_SERVER.get(_start_autocommit_off)
+
+
+def query_now(
+    sql: str, *, root: bool = False, on: MysqlServer | None = None
+) -> list[tuple[Any, ...]]:
+    """Run ``sql`` with the ``mysql`` client in the container of ``on`` (the
+    shared server by default), in a session of its own; the rows come back
+    as tab-separated text."""
+    current = server() if on is None else on
     user, password = ("root", "root") if root else ("test", "test")
     ran = _docker(
         "exec",
@@ -167,4 +192,13 @@ def query_now(sql: str, *, root: bool = False) -> list[tuple[Any, ...]]:
     return [tuple(line.split("\t")) for line in ran.stdout.splitlines()]
 
 
-__all__ = ["IMAGE", "LABEL", "MysqlServer", "mysql_server", "query_now", "reap_stale", "server"]
+__all__ = [
+    "IMAGE",
+    "LABEL",
+    "MysqlServer",
+    "mysql_autocommit_off_server",
+    "mysql_server",
+    "query_now",
+    "reap_stale",
+    "server",
+]

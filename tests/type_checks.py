@@ -250,6 +250,8 @@ from pyfect.sql import sqlite as sql_sqlite
 from pyfect.sql.client import SqlClient
 from pyfect.sql.connection import Row, ValueRow
 from pyfect.sql.error import ResultLengthMismatch, SqlError
+from pyfect.sql.mysql import _asyncmy as mysql_asyncmy
+from pyfect.sql.mysql import _session as mysql_session
 from pyfect.sql.statement import Fragment, Statement
 from pyfect.sql.statement import Literal as SqlLiteral
 from pyfect.stream import Stream
@@ -5893,6 +5895,12 @@ def sql_pg_driver(
     sql_pg.PgConnectionConfig(port="5432")  # pyright: ignore[reportArgumentType]
     sql_pg.PgConnectionConfig(password="secret")  # pyright: ignore[reportArgumentType]
     queue.offer(sql_pg.Notification(1, "events", ""))  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+
+
+def sql_mysql_session(unconfirmed: mysql_asyncmy.Adapted) -> None:
+    """A session takes only a connection whose settings were read back from the server
+    (``open_confirmed``), not one asyncmy has just opened."""
+    mysql_session.Session(unconfirmed, {})  # pyright: ignore[reportArgumentType]
 
 
 def sql_mysql_driver(mysql_sql: sql_mysql.MysqlClientService) -> None:

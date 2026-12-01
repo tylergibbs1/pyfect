@@ -6,7 +6,7 @@ from __future__ import annotations
 import codecs
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Any, NewType, Protocol, cast
 
 import asyncmy
 from asyncmy.constants import CLIENT, FIELD_TYPE
@@ -16,6 +16,7 @@ from asyncmy.cursors import DictCursor as _DictCursor
 from asyncmy.cursors import SSDictCursor as _SSDictCursor
 
 from pyfect import _json_text as json_text
+from pyfect.sql.mysql.error import UnconfirmedSettingError
 
 type Description = tuple[tuple[Any, ...], ...]
 
@@ -60,6 +61,8 @@ class RawConnection(Protocol):
     def thread_id(self) -> int: ...
     def cursor(self, cursor: type[Any]) -> Any: ...
     async def prepare(self, query: str) -> PreparedStatement: ...
+    async def query(self, sql: str) -> object: ...
+    async def commit(self) -> None: ...
     async def ensure_closed(self) -> None: ...
     def close(self) -> None: ...
 
@@ -140,7 +143,7 @@ _CONVERSIONS: dict[Any, Any] = {
 
 
 def connect_keywords(options: Mapping[str, Any]) -> dict[str, Any]:
-    """``asyncmy.connect``'s keywords for ``options``: autocommit on,
+    """The keywords for ``options`` that a connection is opened with: autocommit on,
     several statements per text query, utf8mb4 and JSON parsed, unless
     ``options`` say otherwise."""
     return {
@@ -247,16 +250,88 @@ def adapt(conn: Any) -> Adapted:
 
 
 async def connect(options: Mapping[str, Any]) -> Adapted:
-    """A connection, checked and set up by ``adapt``."""
+    """A connection, checked and set up by ``adapt``, or closed if that fails. Its session's
+    settings are only what asyncmy made of them: enough to send a ``KILL``. Statements run
+    on one from ``open_confirmed``."""
     connecting = cast(
-        "Callable[..., Awaitable[object]]",
+        "Callable[..., Awaitable[Any]]",
         asyncmy.connect,  # pyright: ignore[reportUnknownMemberType]
     )
-    return adapt(await connecting(**options))
+    conn = await connecting(**options)
+    try:
+        return adapt(conn)
+    except BaseException:
+        conn.close()
+        raise
+
+
+Confirmed = NewType("Confirmed", Adapted)
+"""A connection whose session was read back from the server with the autocommit its client
+asked for (``init_command`` may then turn it off, see ``_set_up``). Only ``open_confirmed``
+makes one, and a ``Session`` takes nothing else."""
+
+
+async def open_confirmed(options: Mapping[str, Any]) -> Confirmed:
+    """A connection for statements, closed if any step of its setup fails. ``autocommit`` and
+    ``init_command`` run here, not in asyncmy, which sends ``SET AUTOCOMMIT`` only if the
+    status it holds differs: a server whose default is off says on in its greeting."""
+    opened = await connect({**options, "autocommit": None, "init_command": None})
+    try:
+        await _set_up(opened.raw, options["autocommit"], options.get("init_command"))
+    except BaseException:
+        opened.raw.close()
+        raise
+    return Confirmed(opened)
+
+
+async def _set_up(conn: RawConnection, autocommit: object, init_command: str | None) -> None:
+    """``autocommit`` as asyncmy takes it: ``None`` leaves the session's as it is."""
+    if autocommit is None:
+        await _initialize(conn, init_command)
+        return
+    wanted = bool(autocommit)
+    started_on = await _autocommit_is_on(conn)
+    if wanted and not started_on:
+        # Set first, so an init_command that turns it off again has the last word.
+        await _set_autocommit(conn, wanted)
+        await _initialize(conn, init_command)
+        return
+    await _initialize(conn, init_command)
+    is_on = started_on if init_command is None else await _autocommit_is_on(conn)
+    if is_on != wanted:
+        await _set_autocommit(conn, wanted)
+
+
+async def _initialize(conn: RawConnection, init_command: str | None) -> None:
+    """Run ``init_command`` as asyncmy does. The ``COMMIT`` also reads the results of its
+    later statements, so one that failed raises."""
+    if init_command is not None:
+        await conn.query(init_command)
+        await conn.commit()
+
+
+async def _set_autocommit(conn: RawConnection, on: bool) -> None:
+    await conn.query(f"SET SESSION autocommit = {on:d}")
+    if await _autocommit_is_on(conn) != on:
+        raise UnconfirmedSettingError(
+            f"the server accepted SET SESSION autocommit = {on:d}, "
+            f"but the session's autocommit is still {not on:d}"
+        )
+
+
+async def _autocommit_is_on(conn: RawConnection) -> bool:
+    """The session's own value, from the server: a row if it is on, so the answer doesn't
+    depend on the app's ``conv``."""
+    cursor = text_cursor(conn, as_tuples=True)
+    await cursor.execute("SELECT NULL FROM DUAL WHERE @@SESSION.autocommit = 1")
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return len(rows) > 0
 
 
 __all__ = [
     "Adapted",
+    "Confirmed",
     "Cursor",
     "Description",
     "PreparedStatement",
@@ -270,6 +345,7 @@ __all__ = [
     "end_unbuffered_result",
     "is_server_error",
     "kill",
+    "open_confirmed",
     "result_settled",
     "stream_cursor",
     "text_cursor",

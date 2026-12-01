@@ -13,6 +13,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+import asyncmy
 import pytest
 from asyncmy.connection import Connection
 
@@ -121,3 +122,15 @@ class _Fixed:
 def test_a_connection_without_the_internals_fails_at_adapt(conn: object) -> None:
     with pytest.raises(_asyncmy.UnsupportedAsyncmyError, match=r"asyncmy .* is not supported"):
         _asyncmy.adapt(conn)
+
+
+def test_a_connection_without_the_internals_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[bool] = []
+
+    async def connect(**_options: Any) -> object:
+        return SimpleNamespace(close=lambda: closed.append(True))
+
+    monkeypatch.setattr(asyncmy, "connect", connect)
+    with pytest.raises(_asyncmy.UnsupportedAsyncmyError):
+        asyncio.run(_asyncmy.connect({}))
+    assert closed == [True]

@@ -20,7 +20,7 @@ from typing import Any, cast
 
 from pyfect import _json_text as json_text
 from pyfect.sql.mysql import _asyncmy
-from pyfect.sql.mysql._asyncmy import Adapted, Cursor, PreparedStatement
+from pyfect.sql.mysql._asyncmy import Confirmed, Cursor, PreparedStatement
 from pyfect.sql.mysql._bind import bind
 from pyfect.sql.mysql._literal import text_literal
 
@@ -77,7 +77,7 @@ class Session:
         "raw",
     )
 
-    def __init__(self, connection: Adapted, options: Mapping[str, Any]) -> None:
+    def __init__(self, connection: Confirmed, options: Mapping[str, Any]) -> None:
         self.raw = connection.raw
         self._writes = connection.writes
         self._options = options
@@ -93,7 +93,7 @@ class Session:
 
     @staticmethod
     async def open(options: Mapping[str, Any]) -> Session:
-        return Session(await _asyncmy.connect(options), options)
+        return Session(await _asyncmy.open_confirmed(options), options)
 
     @property
     def usable(self) -> bool:

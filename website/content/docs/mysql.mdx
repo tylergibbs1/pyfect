@@ -23,6 +23,13 @@ ignored, as in Effect, and the URL's query takes mysql2's `ssl` object
 `connectTimeout` in milliseconds. To read the
 settings from the environment, use `mysql.layer_config({"url": fx.config.redacted("DATABASE_URL")})`.
 
+Autocommit is on, whatever the server's default. Before a connection runs its first
+statement, the client reads the session's `autocommit` from the server and sets it if it has
+to; a connection that doesn't take the setting is closed, and the statement fails with a
+`ConnectionError`. `connect_options` can change this: `autocommit` as `False` turns it off,
+and as `None` leaves the session's own value alone. An `init_command` that turns autocommit
+off keeps it off only if the session started with it off; if it started on, it ends on.
+
 Statements are prepared on the server and cached per connection. Set
 `disable_prepared_statements=True` for servers or proxies that don't support them; the
 values are then escaped into the text. A few things work differently than on SQLite and

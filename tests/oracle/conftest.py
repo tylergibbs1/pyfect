@@ -7,7 +7,7 @@ from ._clickhouse import clickhouse_server
 from ._cluster_harness import cluster_db
 from ._libsql import libsql_server
 from ._mssql import mssql_server
-from ._mysql import mysql_server
+from ._mysql import mysql_autocommit_off_server, mysql_server
 from ._postgres import cancel_gate, closing_listener, pg_server
 
 __all__ = [
@@ -17,6 +17,7 @@ __all__ = [
     "cluster_db",
     "libsql_server",
     "mssql_server",
+    "mysql_autocommit_off_server",
     "mysql_server",
     "pg_server",
 ]
