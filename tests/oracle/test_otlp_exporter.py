@@ -11,10 +11,15 @@ checks is a response whose body stream records that it was read.
 
 from __future__ import annotations
 
+import gc
+import threading
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, Never
 
 import pytest
+from _timing import HANG_SECONDS
 
 import pyfect as fx
 from pyfect import config_provider, duration, layer, logger, metric, stream, testing
@@ -1170,3 +1175,224 @@ def test_a_late_failure_starts_a_new_cooldown_only_once_the_last_has_expired(
     assert (attempts, len(warnings)) == (3, warned)
     yield from scope.close(fx.Success(None))
     assert attempts == 3
+
+
+@dataclass
+class _HeldClock:
+    """A clock set by hand, counting its reads. ``held`` runs once, inside a read on the
+    thread named ``hold``, after that read has its time."""
+
+    millis: int = 0
+    reads: int = 0
+    hold: str | None = None
+    held: Callable[[], None] = lambda: None
+
+    def current_time_millis_unsafe(self) -> float:
+        return self.millis
+
+    def monotonic_unsafe(self) -> float:
+        return self.millis / 1000
+
+    def now_nanos_unsafe(self) -> int:
+        now = self.millis * 1_000_000
+        self.reads += 1
+        if threading.current_thread().name == self.hold:
+            self.hold = None
+            self.held()
+        return now
+
+    def monotonic_nanos_unsafe(self) -> int:
+        return self.millis * 1_000_000
+
+    def sleep(self, duration: Duration) -> fx.Effect[None]:
+        return fx.never
+
+
+def _push_held_at_the_pause_end(
+    clock: _HeldClock, exporter: otlp_exporter.Exporter, item: Any, meanwhile: Callable[[], None]
+) -> list[BaseException]:
+    """Push ``item`` on another thread, running ``meanwhile`` on this one while that push is
+    held in its clock read; what the push raised."""
+    reading, resume = threading.Event(), threading.Event()
+    raised: list[BaseException] = []
+
+    def held() -> None:
+        reading.set()
+        assert resume.wait(HANG_SECONDS)
+
+    def push() -> None:
+        try:
+            exporter.push(item)
+        except BaseException as error:
+            raised.append(error)
+
+    clock.hold, clock.held = "held-push", held
+    thread = threading.Thread(target=push, name="held-push", daemon=True)
+    thread.start()
+    try:
+        assert reading.wait(HANG_SECONDS)
+        meanwhile()
+    finally:
+        resume.set()
+        thread.join(HANG_SECONDS)
+    assert not thread.is_alive()
+    return raised
+
+
+@contextmanager
+def _held_clock_exporter(
+    *statuses: int, max_batch_size: int = 10, body: Callable[[list[Any]], None] = lambda _: None
+) -> Generator[tuple[_HeldClock, otlp_exporter.Exporter, Callable[[], None]]]:
+    """A clock, an exporter with no timer whose posts are answered with ``statuses`` and then
+    200, and its flush. Each flush is a run of its own, on the thread that calls it."""
+    clock, scope, answers = _HeldClock(), CloseableScope(), list(statuses)
+    _, http = collector(
+        lambda request: response.make(request, status=answers.pop(0) if answers else 200)
+    )
+
+    def payload(items: list[Any]) -> HttpBody:
+        body(items)
+        return http_body.EMPTY
+
+    @fx.gen
+    def build():
+        exporter = yield from _make_exporter_raw(max_batch_size, payload, duration.infinity)
+        return exporter, (yield from otlp_exporter.Flusher())
+
+    exporter, flusher = fx.run_blocking(
+        build.pipe(fx.provide_service(HttpClient, http))
+        .pipe(layer.provide(otlp_exporter.layer_flusher))
+        .pipe(fx.provide_service(Clock, clock))
+        .pipe(fx.scope.provide(scope))
+    )
+    try:
+        yield clock, exporter, lambda: fx.run_blocking(flusher.flush)
+    finally:
+        fx.run_blocking(scope.close(fx.Success(None)))
+
+
+def test_two_threads_can_push_as_a_pause_ends():
+    """Not an Effect title: JavaScript has one thread. Another thread's push ends the pause
+    while a push is reading the clock; neither raises, and both items are sent."""
+    sent: list[Any] = []
+    with _held_clock_exporter(400, body=sent.extend) as (clock, exporter, flush):
+        exporter.push("failed")
+        flush()
+        clock.millis = 60_000
+        raised = _push_held_at_the_pause_end(
+            clock, exporter, "held", lambda: exporter.push("meanwhile")
+        )
+        assert raised == []
+        flush()
+    assert sent == ["failed", "meanwhile", "held"]
+
+
+def test_a_push_that_saw_a_pause_end_leaves_a_newer_one_on():
+    """Not an Effect title: while a push reads the clock at the end of a pause, another thread's
+    failed export starts a new pause. The held push may keep its item, as it overlaps that
+    start, but a push after it is dropped until the new pause ends."""
+    sent: list[Any] = []
+    with _held_clock_exporter(400, 400, body=sent.extend) as (clock, exporter, flush):
+        exporter.push("first failed")
+        flush()
+        clock.millis = 60_000
+
+        def fail_again() -> None:
+            exporter.push("second failed")
+            flush()
+
+        assert _push_held_at_the_pause_end(clock, exporter, "held", fail_again) == []
+        assert sent == ["first failed", "second failed"]
+        clock.millis = 119_999
+        exporter.push("dropped")
+        clock.millis = 120_000
+        exporter.push("kept")
+        flush()
+    assert "dropped" not in sent
+    assert sent[-1] == "kept"
+
+
+def test_an_ended_pause_stays_ended_when_the_clock_goes_back():
+    """Not an Effect title: the first push at the end of a pause ends it for good."""
+    sent: list[Any] = []
+    with _held_clock_exporter(400, body=sent.extend) as (clock, exporter, flush):
+        exporter.push("failed")
+        flush()
+        clock.millis = 60_000
+        exporter.push("ends it")
+        clock.millis = 0
+        exporter.push("clock went back")
+        flush()
+    assert sent == ["failed", "ends it", "clock went back"]
+
+
+def test_a_push_reads_the_clock_only_while_a_pause_is_on():
+    """Not an Effect title: once for each push until one finds that the pause has run out."""
+    with _held_clock_exporter(400) as (clock, exporter, flush):
+
+        def reads() -> int:
+            before = clock.reads
+            exporter.push("item")
+            return clock.reads - before
+
+        assert [reads(), reads()] == [0, 0]
+        flush()
+        assert [reads(), reads()] == [1, 1]
+        clock.millis = 60_000
+        assert [reads(), reads()] == [1, 0]
+
+
+def test_items_pushed_while_a_batch_is_encoded_wait_for_the_next():
+    """Not an Effect title: ``body`` pushes again on its own thread, enough to fill a batch.
+    Each item is sent once, in order, and no request is empty."""
+    batches: list[list[int]] = []
+    more = [3, 4, 5]
+
+    def encode(items: list[Any]) -> None:
+        batches.append(list(items))
+        pushed, more[:] = list(more), []
+        for item in pushed:
+            exporter.push(item)
+
+    with _held_clock_exporter(max_batch_size=2, body=encode) as (_, exporter, flush):
+        exporter.push(1)
+        exporter.push(2)
+        flush()
+    assert batches[0] == [1, 2]
+    assert all(batches)
+    assert [item for batch in batches for item in batch] == [1, 2, 3, 4, 5]
+
+
+def test_an_item_whose_destructor_pushes_is_sent_and_so_is_what_it_pushed():
+    """Not an Effect title: an exporter frees each item after its export or, when a pause
+    drops it, as the pause starts. A push from its destructor is like any other."""
+    sent: list[str] = []
+    freed: list[str] = []
+
+    class Item:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def __del__(self) -> None:
+            freed.append(self.name)
+            exporter.push(f"from {self.name}")
+
+    def encode(items: list[Any]) -> None:
+        sent.extend(item if isinstance(item, str) else item.name for item in items)
+        if len(sent) == 2:
+            # Waits in the buffer when this export fails, so the pause drops it.
+            exporter.push(Item("dropped"))
+
+    with _held_clock_exporter(200, 400, body=encode) as (clock, exporter, flush):
+        exporter.push(Item("exported"))
+        flush()
+        gc.collect()
+        assert (sent, freed) == (["exported"], ["exported"])
+        flush()
+        gc.collect()
+        assert sent == ["exported", "from exported"]
+        assert freed == ["exported", "dropped"]
+        clock.millis = 60_000
+        exporter.push("after")
+        flush()
+    assert sent == ["exported", "from exported", "after"]

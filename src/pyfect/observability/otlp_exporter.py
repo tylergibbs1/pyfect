@@ -10,6 +10,7 @@ share ``layer_flusher``, so one ``flush`` drains traces, logs and metrics.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, Never, Self
@@ -198,20 +199,33 @@ def _post(url: str, headers: _headers.Input | None, label: str) -> HttpClientReq
     )
 
 
+@dataclass(slots=True, eq=False)
+class _Pause:
+    """One pause after a failed export. ``over`` only ever becomes true, so ending
+    a pause cannot end a newer one, nor can the clock going back restart it."""
+
+    until: Final[int]
+    over: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class _Timer:
     """The export interval: ``armed`` is open while there is something to
-    export, and changes in the same synchronous step as the buffer check, so
-    no push is stranded. ``wake`` cuts a sleep short once a flush disarmed it."""
+    export. A push from any thread buffers its item before opening it, and a
+    disarm checks the buffer again after closing it, so no push is stranded.
+    ``wake`` cuts a sleep short once a flush disarmed it."""
 
     armed: Latch
     keep_armed: bool
     wake: Latch = field(default_factory=Latch)
 
-    def disarm_if_empty(self, buffered: bool) -> None:
-        if self.keep_armed or buffered or not self.armed.close_unsafe():
+    def disarm_if_empty(self, buffered: Callable[[], bool]) -> None:
+        if self.keep_armed or buffered() or not self.armed.close_unsafe():
             return
-        self.wake.open_unsafe()
+        if buffered():
+            self.armed.open_unsafe()
+        else:
+            self.wake.open_unsafe()
 
     def loop(
         self,
@@ -227,9 +241,21 @@ class _Timer:
                 yield from sleep(interval).race(self.wake.wait())
                 fiber = yield from export
                 yield from fiber.await_exit()
-                self.disarm_if_empty(buffered())
+                self.disarm_if_empty(buffered)
 
         return run
+
+
+def _take(buffer: deque[Any]) -> list[Any]:
+    """Empty ``buffer`` of what it holds now, so pushes meanwhile cannot keep this going.
+    Each item goes to one caller, whichever threads call it."""
+    items: list[Any] = []
+    for _ in range(len(buffer)):
+        try:
+            items.append(buffer.popleft())
+        except IndexError:  # Another caller took the rest.
+            break
+    return items
 
 
 def _export_scope(outer: CloseableScope) -> Effect[tuple[CloseableScope, FiberSet[None, Never]]]:
@@ -282,23 +308,29 @@ def make(
         request = _post(url, headers, label)
 
         exports_empty = max_batch_size == "disabled" and export_empty
-        disabled_until: int | None = None
-        buffer: list[Any] = []
+        pause: _Pause | None = None
+        # Pushed to and taken from by any thread, so never replaced: a push could
+        # add to the old one after its items were taken.
+        buffer: deque[Any] = deque()
+
+        def buffered() -> bool:
+            return bool(buffer)
 
         def is_disabled() -> bool:
-            nonlocal disabled_until
-            if disabled_until is None:
+            current = pause
+            if current is None or current.over:
                 return False
-            if now_millis_unsafe(clock) < disabled_until:
+            if now_millis_unsafe(clock) < current.until:
                 return True
-            disabled_until = None
+            current.over = True
             return False
 
         def export() -> Effect[None, Any]:
-            nonlocal buffer
-            if is_disabled() or (not buffer and not exports_empty):
+            if is_disabled():
                 return succeed(None)
-            items, buffer = buffer, []
+            items = _take(buffer)
+            if not items and not exports_empty:
+                return succeed(None)
             payload, on_success = body(items)
             batch = request.set_body(payload)
             response = (
@@ -309,11 +341,11 @@ def make(
             return response.and_then(on_success).as_void().with_tracer_enabled(False)
 
         def disable(cause: Cause[object]) -> Effect[None]:
-            nonlocal disabled_until, buffer
+            nonlocal pause
             if is_disabled():
                 return succeed(None)
-            disabled_until = now_millis_unsafe(clock) + _DISABLED_MILLIS
-            buffer = []
+            pause = _Pause(now_millis_unsafe(clock) + _DISABLED_MILLIS)
+            _take(buffer)
             return log_warning("Disabling exporter for 60 seconds", cause)
 
         run_export: Effect[None] = (
@@ -342,10 +374,8 @@ def make(
         # shutdown flush.
         # An infinite interval never fires: no loop waits for it (Effect #10556).
         if interval.is_finite():
-            yield from timer.loop(
-                interval, export_fibers.run(run_export), lambda: bool(buffer)
-            ).fork_in(inner)
-        export_now = run_export.and_then(sync(lambda: timer.disarm_if_empty(bool(buffer))))
+            yield from timer.loop(interval, export_fibers.run(run_export), buffered).fork_in(inner)
+        export_now = run_export.and_then(sync(lambda: timer.disarm_if_empty(buffered)))
 
         flusher = yield from Flusher()
         yield from flusher.register(export_now).pipe(provide(inner))
