@@ -242,6 +242,7 @@ tests/test_regex_repeat_guard.py::test_no_src_pattern_repeats_more_than_one_char
 tests/test_regression_patches.py::test_every_patch_is_used_by_a_guard
 tests/test_repo_guards.py::test_a_scan_is_found_through_constants_helpers_and_fixtures
 tests/test_repo_guards.py::test_every_listed_test_exists_once
+tests/test_repo_guards.py::test_every_test_that_scans_the_repository_is_listed
 tests/test_repo_guards.py::test_the_ci_only_tests_come_last_and_each_part_is_sorted
 tests/test_repo_guards.py::test_the_list_reads_tests_reasons_and_comments
 tests/test_request_scope_owner.py::test_only_http_effect_ejects_the_request_scope
@@ -343,6 +344,7 @@ tests/test_duration_literals.py::test_the_prose_guard_finds_durations_called_sec
 tests/test_duration_millis_guard.py::test_no_duration_times_a_thousand  # slow: 2.8 s serial
 tests/test_duration_overflow_guard.py::test_no_float_power_outside_js_power  # slow: 1.5 s serial
 tests/test_epoch_millis_guard.py::test_no_float_epoch_millisecond_math  # slow: 1.5 s serial
+tests/test_error_layouts.py::test_no_error_class_adds_storage_to_its_instances  # slow: 2.1 s serial
 tests/test_fd_count_guard.py::test_tests_count_only_their_own_descriptors  # slow: 2.4 s serial
 tests/test_fiber_dispatch.py::test_fibers_queue_tasks_on_a_named_dispatcher  # slow: 4.1 s serial
 tests/test_fiber_dispatch.py::test_the_scan_sees_the_cross_thread_sites  # slow: 3.8 s serial
@@ -369,7 +371,6 @@ tests/test_pytester_module_names.py::test_no_pytester_module_shadows_the_standar
 tests/test_range_check_guard.py::test_two_sided_range_checks_reject_nan  # slow: 3.1 s serial
 tests/test_regex_backtracking.py::test_every_scanning_pattern_runs_in_linear_time  # slow: 1.7 s serial
 tests/test_released_handoffs.py::test_every_handoff_to_an_owned_thread_or_loop_checks_its_lifetime  # slow: 3.4 s serial
-tests/test_repo_guards.py::test_every_test_that_scans_the_repository_is_listed  # slow: 2.9 s serial
 tests/test_resume_cleanup.py::test_no_resume_in_src_chains_work_after_its_result  # slow: 1.3 s serial
 tests/test_run_caller_context.py::test_a_fibers_first_run_is_scheduled_only_through_start  # slow: 4.3 s serial
 tests/test_schedule_saturation_guard.py::test_combinator_never_dies  # slow: 11.7 s serial

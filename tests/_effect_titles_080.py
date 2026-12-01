@@ -53,6 +53,11 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "maps crypto backend failures without exposing diagnostics",
         ),
     },
+    10939: {
+        "effect/test/Config.test.ts": (
+            "keeps ConfigError message readable after cause replacement",
+        ),
+    },
     10942: {
         "effect/test/ai/McpServer/McpServer.test.ts": (
             "reports handler InvalidParams as -32602 on 2025-06-18 while preserving return mode",
