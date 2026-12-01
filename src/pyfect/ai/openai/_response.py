@@ -283,6 +283,18 @@ def _web_search_result(item: W.OutputItem) -> dict[str, Any]:
     return result
 
 
+def _executed(
+    id: str | None, name: str, *, params: object, result: object, is_failure: bool
+) -> list[Part]:
+    """The call OpenAI ran and its result. Both say so: replaying the turn
+    takes a result that doesn't for a local tool's."""
+    ran: Part = {"id": id, "name": name, "providerExecuted": True}
+    return [
+        {"type": "tool-call", **ran, "params": params},
+        {"type": "tool-result", **ran, "isFailure": is_failure, "result": result},
+    ]
+
+
 class _Output:
     """The parts of each output item."""
 
@@ -322,48 +334,28 @@ class _Output:
         yield from ()
         name = self.names.get_custom_name("code_interpreter")
         status = P.or_default(item.get("status"), "completed")
-        return [
-            {
-                "type": "tool-call",
-                "id": item["id"],
-                "name": name,
-                "params": {"code": item.get("code"), "container_id": item["container_id"]},
-                "providerExecuted": True,
-            },
-            {
-                "type": "tool-result",
-                "id": item["id"],
-                "name": name,
-                "isFailure": status != "completed",
-                "result": {"status": status, "outputs": item.get("outputs")},
-                "providerExecuted": True,
-            },
-        ]
+        return _executed(
+            item["id"],
+            name,
+            params={"code": item.get("code"), "container_id": item["container_id"]},
+            result={"status": status, "outputs": item.get("outputs")},
+            is_failure=status != "completed",
+        )
 
     def file_search_call(self, item: W.OutputItem) -> Gen[list[Part]]:
         yield from ()
         name = self.names.get_custom_name("file_search")
-        return [
-            {
-                "type": "tool-call",
-                "id": item["id"],
-                "name": name,
-                "params": {},
-                "providerExecuted": True,
+        return _executed(
+            item["id"],
+            name,
+            params={},
+            result={
+                "status": item["status"],
+                "queries": item["queries"],
+                "results": item.get("results"),
             },
-            {
-                "type": "tool-result",
-                "id": item["id"],
-                "name": name,
-                "isFailure": item["status"] != "completed",
-                "result": {
-                    "status": item["status"],
-                    "queries": item["queries"],
-                    "results": item.get("results"),
-                },
-                "providerExecuted": True,
-            },
-        ]
+            is_failure=item["status"] != "completed",
+        )
 
     def function_call(self, item: W.OutputItem) -> Gen[list[Part]]:
         self.has_tool_calls = True
@@ -386,24 +378,14 @@ class _Output:
         name = self.names.get_custom_name("image_generation")
         status = P.or_default(item.get("status"), "completed")
         result = item.get("result")
-        return [
-            {
-                "type": "tool-call",
-                "id": item["id"],
-                "name": name,
-                "params": {},
-                "providerExecuted": True,
-            },
-            {
-                "type": "tool-result",
-                "id": item["id"],
-                "name": name,
-                "isFailure": status != "completed",
-                "result": {"result": result}
-                if status == "completed"
-                else {"status": status, "result": result},
-            },
-        ]
+        completed = status == "completed"
+        return _executed(
+            item["id"],
+            name,
+            params={},
+            result={"result": result} if completed else {"status": status, "result": result},
+            is_failure=not completed,
+        )
 
     def local_shell_call(self, item: W.OutputItem) -> Gen[list[Part]]:
         yield from ()
@@ -421,24 +403,14 @@ class _Output:
         request = item.get("approval_request_id")
         id = item["id"] if request is None else self.approvals.get(request, item["id"])
         name, params = yield from mcp_call(self.names, item["arguments"], "makeResponse")
-        return [
-            {
-                "type": "tool-call",
-                "id": id,
-                "name": name,
-                "params": params,
-                "providerExecuted": True,
-            },
-            {
-                "type": "tool-result",
-                "id": id,
-                "name": name,
-                "isFailure": item.get("error") is not None,
-                "providerExecuted": True,
-                "result": mcp_result(item),
-                "metadata": {KEY: item_metadata(item.get("id"))},
-            },
-        ]
+        call, result = _executed(
+            id,
+            name,
+            params=params,
+            result=mcp_result(item),
+            is_failure=item.get("error") is not None,
+        )
+        return [call, {**result, "metadata": {KEY: item_metadata(item.get("id"))}}]
 
     def mcp_approval_request(self, item: W.OutputItem) -> Gen[list[Part]]:
         approval = P.or_default(item.get("approval_request_id"), item["id"])
@@ -505,23 +477,13 @@ class _Output:
         tool = web_search_tool(self.options)
         name = self.names.get_custom_name("web_search" if tool is None else tool.name)
         preview = tool is not None and tool.name == "OpenAiWebSearchPreview"
-        return [
-            {
-                "type": "tool-call",
-                "id": item["id"],
-                "name": name,
-                "params": {} if preview or "action" not in item else {"action": item["action"]},
-                "providerExecuted": True,
-            },
-            {
-                "type": "tool-result",
-                "id": item["id"],
-                "name": name,
-                "isFailure": item["status"] != "completed",
-                "result": _web_search_result(item),
-                "providerExecuted": True,
-            },
-        ]
+        return _executed(
+            item["id"],
+            name,
+            params={} if preview or "action" not in item else {"action": item["action"]},
+            result=_web_search_result(item),
+            is_failure=item["status"] != "completed",
+        )
 
 
 _OUTPUT: dict[str, Callable[[_Output, W.OutputItem], Gen[list[Part]]]] = {

@@ -25,6 +25,7 @@ from pyfect import stream as St
 from pyfect import testing
 from pyfect.ai import _provider as P
 from pyfect.ai import ai_error as E
+from pyfect.ai import chat as C
 from pyfect.ai import language_model as lm
 from pyfect.ai import prompt as Pr
 from pyfect.ai import response as R
@@ -42,7 +43,7 @@ from pyfect.layer import succeed as layer_succeed
 from pyfect.redacted import make as redact
 from pyfect.schema import transformation as Tf
 
-from ._ai_http import MockHttp, mock_json, text_response
+from ._ai_http import MockHttp, json_response, mock_json, text_response
 
 
 class Input(TypedDict):
@@ -926,6 +927,45 @@ def test_stored_provider_item_referenced_once():
         {"type": "item_reference", "id": "ws_123"},
         {"type": "item_reference", "id": "msg_123"},
         _user("Continue"),
+    ]
+
+
+def _image_item(status: str) -> dict[str, Any]:
+    return {
+        "type": "image_generation_call",
+        "id": "ig_123",
+        "status": status,
+        "result": "aW1hZ2U=" if status == "completed" else None,
+    }
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+@pytest.mark.parametrize("store", [False, True])
+@testing.effect
+def test_replays_chat_after_image_generation(store: bool, status: str):
+    """generateText / message preparation / assistant messages / replays Chat after image generation with store=%s
+
+    Effect's test is the completed image; a failed one is replayed the same way."""  # noqa: E501
+
+    # The second answer is text: pyfect rejects a response repeating the prompt's call id.
+    def answer(request: Any) -> fx.Effect[Any]:
+        output = [_image_item(status)] if len(mock.requests) == 1 else [text_output("Welcome")]
+        return fx.succeed(json_response(request, response_body(output=output)))
+
+    mock = MockHttp(answer)
+    kit = K.make(OT.ImageGeneration())
+    chat = yield from C.empty
+
+    @fx.gen
+    def turns():
+        yield from chat.generate_text("Draw a cat", toolkit=kit)
+        yield from chat.generate_text("Thanks", toolkit=kit)
+
+    yield from _provided(turns, mock, "gpt-4o-mini", {"store": store})
+    assert mock.bodies[1]["input"] == [
+        _user("Draw a cat"),
+        *([{"type": "item_reference", "id": "ig_123"}] if store else []),
+        _user("Thanks"),
     ]
 
 
