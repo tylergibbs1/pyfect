@@ -93,7 +93,8 @@ def test_preserves_every_elicitation_enum_form():
 
 
 def test_preserves_enum_properties_in_elicitation_schemas():
-    """preserves enum properties in elicitation schemas
+    """ai/McpServer/McpProtocol.test.ts: MCP v2025-06-18 schema / preserves enum properties in
+    elicitation schemas
 
     Effect's is 2025-06-18's own payload schema; pyfect has one for every revision."""
     request = {
