@@ -33,7 +33,7 @@ import pytest
 
 import pyfect as fx
 import pyfect._fiber as fiber_module
-from pyfect import pubsub, stream
+from pyfect import pubsub, stdio, stream
 from pyfect import scope as fx_scope
 from pyfect._wake_tracking import WakeTracker
 from pyfect.ai import _budget, language_model, prompt, tool_ledger
@@ -572,6 +572,40 @@ def _pool_case() -> _Case:
     return _Case(setup, op, check, wake)
 
 
+class _OneChunk:
+    """Standard input of one chunk, then its end."""
+
+    def __init__(self) -> None:
+        self.chunks = [b"1"]
+
+    def readline(self) -> str:
+        return self.chunks.pop().decode() if self.chunks else ""
+
+
+def _stdin_case() -> _Case:
+    """A finished read that nobody claimed: a pull claims its chunk, or leaves it for the
+    next."""
+
+    def setup() -> fx.Effect[Any]:
+        source: Any = _OneChunk()
+        wait = stdio._wait_for_read(source)  # pyright: ignore[reportPrivateUsage]
+        return wait.map(lambda _: source)
+
+    def op(source: Any, seen: list[Any]) -> fx.Effect[Any, Any]:
+        pull = stdio._pull(source)  # pyright: ignore[reportPrivateUsage]
+        return pull.map(seen.extend)
+
+    def check(source: Any, seen: list[Any]) -> fx.Effect[str | None]:
+        def verdict(exit_: fx.Exit[tuple[bytes, ...], Any]) -> str | None:
+            left = exit_.value if isinstance(exit_, fx.Success) else ()
+            return None if [*seen, *left] == [b"1"] else f"saw {seen}, left {left}"
+
+        pull = stdio._pull(source)  # pyright: ignore[reportPrivateUsage]
+        return pull.exit().map(verdict)
+
+    return _Case(setup, op, check)
+
+
 # Not transactions (``TxQueue.take``): as in Effect's ``tx``, the commit runs
 # in an uninterruptible region, and an interrupt that arrives meanwhile fails
 # the caller when the region ends, with the commit applied.
@@ -601,6 +635,7 @@ _CASES: dict[str, _Case] = {
     "synchronized_ref.update": _synchronized_ref_case(),
     "tool_ledger.begin (memory)": _tool_ledger_case(),
     "ai budget tool call": _budget_case("tool call"),
+    "stdio.stdin (read there)": _stdin_case(),
     "ai budget request reservation": _budget_case("request"),
     "semaphore.take (free)": _semaphore_case(parked=False),
     "semaphore.take (woken)": _semaphore_case(parked=True),

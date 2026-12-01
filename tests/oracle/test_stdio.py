@@ -6,8 +6,13 @@ the ``sys`` streams, replaced here with ``monkeypatch``.
 """
 
 import io
+import subprocess
+import sys
+import textwrap
+import threading
 
 import pytest
+from _subprocess import SUBPROCESS_TIMEOUT
 
 import pyfect as fx
 from pyfect import sink, stdio, stream, testing
@@ -81,3 +86,46 @@ def test_reads_terminal_state_when_the_effects_run(monkeypatch: pytest.MonkeyPat
     assert fx.run_blocking(checks) == (True, True, False)
     set_tty(False, True, None)
     assert not fx.run_blocking(service.stderr_is_terminal)
+
+
+_NODE_STDIO = textwrap.dedent(
+    """
+    import pyfect as fx
+    from pyfect import stdio
+
+    @fx.gen
+    def program():
+        io = yield from stdio.Stdio()
+        echo_chunk = io.stdin.take(1).run(io.stdout())
+        yield from echo_chunk
+        yield from fx.sleep("20 millis")
+        yield from echo_chunk
+        yield from io.stdin.run_drain().timeout_option("50 millis")
+
+    fx.run_blocking(program.pipe(fx.provide(stdio.layer)))
+    """
+)
+
+
+def test_exits_when_stdin_consumers_stop_while_the_pipe_stays_open():
+    """NodeStdio / exits when stdin consumers stop while the pipe stays open and supports later reads"""  # noqa: E501
+    # Both reads finish before the interrupted one, and nothing reads after it, so this can't
+    # see input an interrupted read takes: test_stdio_interrupted_read.py covers that.
+    with subprocess.Popen(
+        [sys.executable, "-c", _NODE_STDIO], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as child:
+        assert child.stdin is not None
+        assert child.stdout is not None
+        stop = threading.Timer(SUBPROCESS_TIMEOUT, child.kill)
+        stop.start()
+        try:
+            child.stdin.write(b"a")
+            child.stdin.flush()
+            written = child.stdout.read(1)
+            child.stdin.write(b"b")
+            child.stdin.flush()
+            written += child.stdout.read()
+            assert (child.wait(), written) == (0, b"ab")
+        finally:
+            stop.cancel()
+            child.kill()

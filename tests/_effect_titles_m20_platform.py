@@ -45,7 +45,4 @@ TITLES: dict[str, tuple[str, ...]] = {
     "platform/node-shared/test/NodeFileSystem.test.ts": (
         "writeAll does not rewrite bytes when a later chunk fails with ESPIPE",
     ),
-    "platform/node-shared/test/NodeStdio.test.ts": (
-        "exits when stdin consumers stop while the pipe stays open and supports later reads",
-    ),
 }

@@ -15,18 +15,24 @@ a byte stream::
 
 from __future__ import annotations
 
+import os
 import sys
+import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from typing import IO, Any, Literal, Never, Protocol, Self
 
 from pyfect import sink as sink_
 from pyfect import stream as stream_
-from pyfect._core import Effect
+from pyfect._blocking_pool import pool
+from pyfect._core import WOKEN, Effect
 from pyfect._effect_args import require_effect
 from pyfect._js import text_encode
+from pyfect._os_wait import Cancel, Resume, os_wait
 from pyfect._service_copy import replaced
+from pyfect.cause import die
 from pyfect.context import Tag
-from pyfect.effect import fail, succeed, sync, try_blocking
+from pyfect.effect import fail, fail_cause, succeed, suspend, sync, try_blocking
 from pyfect.errors import Done
 from pyfect.layer import Layer
 from pyfect.layer import succeed as layer_succeed
@@ -235,34 +241,149 @@ def _output(method: Literal["stdout", "stderr"]) -> OutputSink:
     return make
 
 
-def _read_chunk() -> bytes:
-    target = _stream("stdin")
-    if target is None:
+def _read_chunk(source: IO[Any] | None) -> bytes:
+    if source is None:
         return b""
-    binary: IO[bytes] | None = getattr(target, "buffer", None)
+    binary: IO[bytes] | None = getattr(source, "buffer", None)
     if binary is None:
-        return text_encode(str(target.readline()))
+        return text_encode(str(source.readline()))
     read1: Callable[[int], bytes] | None = getattr(binary, "read1", None)
     return binary.read(65536) if read1 is None else read1(65536)
 
 
-def _next_input(data: bytes) -> Effect[tuple[bytes, ...], Done]:
-    return succeed((data,)) if data else fail(Done())
+class _Read:
+    """A read of ``source`` on a blocking thread, and a future for each pull waiting for it,
+    whose callback wakes the pull. Interrupting them leaves the read running: its
+    ``outcome`` (``None`` until it finishes) stays until a pull claims it."""
+
+    __slots__ = ("outcome", "source", "waiting")
+
+    def __init__(self, source: IO[Any] | None, first: Future[None]) -> None:
+        self.source = source
+        self.waiting = [first]
+        self.outcome: tuple[bytes | BaseException] | None = None
+
+    def run(self) -> None:
+        try:
+            outcome = _read_chunk(self.source)
+        except BaseException as error:
+            self._finish(error)  # the pull that claims it fails with it
+            raise
+        self._finish(outcome)
+
+    def _finish(self, outcome: bytes | BaseException) -> None:
+        with _Shared.lock:
+            self.outcome = (outcome,)
+            waiting, self.waiting = self.waiting, []
+        for pull in waiting:
+            # A wake-up that raises (its run's loop has closed) is logged by the future,
+            # and the pulls after it are still woken.
+            pull.set_result(None)
+
+
+class _Shared:
+    """The process's unclaimed reads, at most one per ``sys.stdin`` object. They are found by
+    identity, as the object may be unhashable or allow no weak references. ``lock`` guards
+    ``reads`` and what each read holds, and is never held while a fiber is woken."""
+
+    lock = threading.Lock()
+    reads: tuple[_Read, ...] = ()
+
+
+def _reset_after_fork() -> None:
+    # A forked child has none of the parent's threads, so no read of theirs ends there.
+    _Shared.lock = threading.Lock()
+    _Shared.reads = ()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
+
+
+def _read_of(source: IO[Any] | None) -> _Read | None:
+    return next((read for read in _Shared.reads if read.source is source), None)
+
+
+def _claim(source: IO[Any] | None) -> tuple[bytes | BaseException] | None:
+    """The outcome of ``source``'s finished read, which no other pull gets from now on."""
+    with _Shared.lock:
+        read = _read_of(source)
+        if read is None or read.outcome is None:
+            return None
+        _Shared.reads = tuple(other for other in _Shared.reads if other is not read)
+        # An error's traceback holds ``read``: without this, each would keep the other.
+        outcome, read.outcome = read.outcome, None
+        return outcome
+
+
+def _wait_for_read(source: IO[Any] | None) -> Effect[None]:
+    """Wait for the read of ``source``, starting one if there is none."""
+
+    def register(resume: Resume[None, Never]) -> Cancel | None:
+        woken: Future[None] = Future()
+        woken.add_done_callback(lambda _: resume(WOKEN))
+        with _Shared.lock:
+            read = _read_of(source)
+            if read is None:
+                read = _Read(source, woken)
+                pool().submit(read.run)
+                _Shared.reads = (*_Shared.reads, read)
+            elif read.outcome is None:
+                read.waiting.append(woken)
+            joined = read if read.outcome is None else None
+        if joined is None:
+            resume(WOKEN)
+            return None
+
+        def forget() -> None:
+            with _Shared.lock:
+                if woken in joined.waiting:
+                    joined.waiting.remove(woken)
+
+        return forget
+
+    return os_wait(register, waits_for="work")
+
+
+def _pull(source: IO[Any] | None) -> Effect[tuple[bytes, ...], PlatformError | Done]:
+    """The next chunk of ``source``. A woken pull tries again, and one of them claims the
+    result, as an exit in the same step; the others wait for another read."""
+    return suspend(lambda: _attempt(source))
+
+
+def _attempt(source: IO[Any] | None) -> Effect[tuple[bytes, ...], PlatformError | Done]:
+    claimed = _claim(source)
+    if claimed is None:
+        return _wait_for_read(source).flat_map(lambda _: _pull(source))
+    (outcome,) = claimed
+    if isinstance(outcome, Exception):
+        return fail(_error("stdin")(outcome))
+    if isinstance(outcome, BaseException):
+        return fail_cause(die(outcome))
+    return succeed((outcome,)) if outcome else fail(Done())
+
+
+def _pull_stdin() -> Effect[tuple[bytes, ...], PlatformError | Done]:
+    try:
+        source = _stream("stdin")
+    except AttributeError as cause:
+        return fail(_error("stdin")(cause))
+    return _pull(source)
 
 
 live = StdioService(
     args=sync(lambda: tuple(sys.argv[1:])),
     stdout=_output("stdout"),
     stderr=_output("stderr"),
-    stdin=stream_.from_pull(
-        succeed(try_blocking(_read_chunk, _error("stdin")).flat_map(_next_input))
-    ),
+    stdin=stream_.from_pull(succeed(suspend(_pull_stdin))),
     stdin_is_terminal=_is_terminal("stdin"),
     stdout_is_terminal=_is_terminal("stdout"),
     stderr_is_terminal=_is_terminal("stderr"),
 )
 """The process's arguments and standard streams. Reads and writes run on a
-worker thread; an interrupted read leaves its thread waiting for input."""
+worker thread. An interrupted read leaves its thread waiting for input, and
+what it reads goes to the next pull of ``stdin``. Code that reads
+``sys.stdin`` itself, or a child that inherits it, can't get those bytes."""
 
 layer: Layer[Stdio] = layer_succeed(Stdio, live)
 """The live ``Stdio``: the process's arguments and standard streams."""
