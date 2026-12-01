@@ -64,6 +64,13 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "reports handler InvalidParams as an isError tool result on 2025-11-25",
         ),
     },
+    # Widening ``mcp_client.ClientProtocolVersion`` also widens the client's output types
+    # (``McpClientService.protocol_version``, ``TransportService.protocol``).
+    10943: {
+        "effect/test/ai/McpClient.test.ts": (
+            "should connect and call tools on 2025-03-26 and 2025-06-18",
+        ),
+    },
     10972: {
         "effect/test/cluster/ClusterCron.test.ts": (
             "runs a failed instant once and moves on to the next (calculateNextRunFromPrevious: %s)",  # noqa: E501

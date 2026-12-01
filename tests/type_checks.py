@@ -8877,6 +8877,10 @@ def check_mcp_client_calls(
     assert_type(service.call_tool(tool), fx.Effect[mcp_schema_module.CallToolResult, McpErr])
     assert_type(service.call_tool(tool, schema=S.Struct(AiWeather)), fx.Effect[AiWeather, McpErr])
     assert_type(service.list_tools(), fx.Effect[list[mcp_schema_module.Tool], McpErr])
+    assert_type(
+        service.list_tools_with_cache_hint(),
+        fx.Effect[mcp_client_module.ToolsWithCacheHint, McpErr],
+    )
     # failure_mode="return" gives tool errors to the model, so a call fails with nothing.
     assert_type(
         mcp_client_module.toolkit(service),

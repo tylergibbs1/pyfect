@@ -479,6 +479,58 @@ def test_validates_modern_read_cache_fields(cached: bool):
 
 
 @testing.effect
+def test_combines_cache_hints_across_pages():
+    """McpClient / should combine cache hints across paginated modern tool lists"""
+
+    def listing(pages: list[dict[str, Any]]) -> fx.Effect[Scripted, McpClientError, Any]:
+        def reply(message: dict[str, Any], request: HttpClientRequest) -> HttpClientResponse:
+            if message["method"] != "tools/list":
+                return scripted_reply(P.v2026_07_28, message, request)
+            index = int(message["params"].get("cursor", "0"))
+            more = {"nextCursor": str(index + 1)} if index + 1 < len(pages) else {}
+            tools = [{**SLOW_TOOL, "name": f"t{index}"}]
+            result = {**DISCOVER_RESULT, **pages[index], "tools": tools, **more}
+            return json_result(request, message, result)
+
+        return scripted_http(reply)
+
+    mixed = yield from listing(
+        [
+            {"ttlMs": 60_000, "cacheScope": "public"},
+            {"ttlMs": 5_000, "cacheScope": "private"},
+            {"ttlMs": 30_000, "cacheScope": "public"},
+        ]
+    )
+    from_mixed = yield from mixed.client.list_tools_with_cache_hint()
+    assert [tool["name"] for tool in from_mixed.tools] == ["t0", "t1", "t2"]
+    assert from_mixed.cache_hint == C.ListCacheHint(ttl_ms=5_000, cache_scope="private")
+
+    shared = yield from listing(
+        [{"ttlMs": 60_000, "cacheScope": "public"}, {"ttlMs": 90_000, "cacheScope": "public"}]
+    )
+    from_shared = yield from shared.client.list_tools_with_cache_hint()
+    assert from_shared.cache_hint == C.ListCacheHint(ttl_ms=60_000, cache_scope="public")
+    assert [t["name"] for t in (yield from shared.client.list_tools())] == ["t0", "t1"]
+
+
+@testing.effect
+def test_omits_the_cache_hint_when_there_is_none():
+    """McpClient / should omit the cache hint when the server or protocol provides none"""
+    legacy = yield from connect(P.v2025_11_25)
+    from_legacy = yield from legacy.list_tools_with_cache_hint()
+    assert any(tool["name"] == "add" for tool in from_legacy.tools)
+    assert from_legacy.cache_hint is None
+
+    no_tools = yield from scripted_http(
+        lambda message, request: json_result(
+            request, message, {**DISCOVER_RESULT, "capabilities": {}}
+        )
+    )
+    result = yield from no_tools.client.list_tools_with_cache_hint()
+    assert result == C.ToolsWithCacheHint(tools=[], cache_hint=None)
+
+
+@testing.effect
 def test_fails_with_limit_error_when_one_page_exceeds_the_item_limit():
     """McpClient / should fail with LimitError when one discovery page exceeds the item limit"""
     prompts = [{"name": "p"}] * 150_000

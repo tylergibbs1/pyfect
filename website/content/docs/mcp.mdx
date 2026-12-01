@@ -84,6 +84,11 @@ connecting and each `list_tools`, `list_prompts` or `list_resources` scan. `call
 `get_prompt` and `read_resource` wait as long as the server takes, as in Effect, unless you
 pass them a `timeout=` of their own, as the `call_tool` below does.
 
+`list_tools_with_cache_hint` lists the same tools with the server's `cache_hint` for them, on
+2026-07-28 only (it is `None` before, or when the server does not offer tools). `ttl_ms` is
+how many milliseconds the server says the whole list stays fresh, the lowest of its pages, and
+`cache_scope` is `"public"` only if every page is. The client caches nothing itself.
+
 <CodeOutput>
 
 <include meta='title="calculator.py"'>../../snippets/mcp/calculator.py</include>

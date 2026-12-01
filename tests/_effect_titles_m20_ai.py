@@ -9,9 +9,6 @@ from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/ai/McpClient.test.ts": (
-        "should combine cache hints across paginated modern tool lists",
-        "should connect and call tools on 2025-03-26 and 2025-06-18",
-        "should omit the cache hint when the server or protocol provides none",
         "should pause and continue a 2026-07-28 tool call while keeping prompts unsupported",
         "should refuse input capabilities and continuation fields on 2025-11-25",
     ),

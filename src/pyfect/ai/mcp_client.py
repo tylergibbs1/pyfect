@@ -26,7 +26,10 @@ from pyfect._core import Effect
 from pyfect.ai._mcp.client_discovery import (
     DEFAULT_DISCOVERY_LIMITS,
     DiscoveryLimitsOptions,
+    ListCacheHint,
     check_cacheable,
+    combine_hints,
+    page_hint,
     paginate,
     resolve_limits,
 )
@@ -107,6 +110,22 @@ def _decode(schema: S.Top, value: object) -> Effect[Any, McpClientError]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ToolsWithCacheHint:
+    """The result of ``McpClientService.list_tools_with_cache_hint``."""
+
+    tools: list[McpTool]
+    cache_hint: ListCacheHint | None
+    """The whole list's hint (Effect's ``cacheHint``): ``None`` before
+    2026-07-28, or when the server does not advertise tools."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Listed:
+    items: list[Any]
+    cache_hint: ListCacheHint | None
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class McpClientService:
     """A connected client (Effect's ``McpClient``)."""
@@ -143,26 +162,38 @@ class McpClientService:
         schema: S.Top,
         timeout: DurationInput | None,
         limits: DiscoveryLimitsOptions | None,
-    ) -> Effect[list[Any], McpClientError]:
-        def decode_page(raw: dict[str, Any]) -> Effect[dict[str, Any], McpClientError]:
-            return self._check_cacheable(raw).and_then(_decode(schema, raw))
+    ) -> Effect[_Listed, McpClientError]:
+        modern = self.protocol_version == "2026-07-28"
 
         @gen
         def run():
             bounds = yield from resolve_limits(limits, self._skills.limits)
             if self.capabilities.get(kind) is None:
-                return list[Any]()
-            return (
-                yield from paginate(
-                    self._request,
-                    label=kind,
-                    method=f"{kind}/list",
-                    key=kind,
-                    params={},
-                    limits=bounds,
-                    decode_page=decode_page,
-                )
+                return _Listed([], None)
+            # This run's own: the same effect can run again, or twice at once.
+            hints: list[ListCacheHint] = []
+
+            def decode_page(raw: dict[str, Any]) -> Effect[dict[str, Any], McpClientError]:
+                @gen
+                def page():
+                    hint = yield from page_hint(modern, raw)
+                    decoded: dict[str, Any] = yield from _decode(schema, raw)
+                    if hint is not None:
+                        hints.append(hint)
+                    return decoded
+
+                return page
+
+            items = yield from paginate(
+                self._request,
+                label=kind,
+                method=f"{kind}/list",
+                key=kind,
+                params={},
+                limits=bounds,
+                decode_page=decode_page,
             )
+            return _Listed(items, combine_hints(hints))
 
         deadline = self._timeout if timeout is None else from_input_unsafe(timeout)
         return self._deadline(run, f"{kind} discovery", deadline)
@@ -173,8 +204,24 @@ class McpClientService:
         """Every tool the server lists (and this transport can call), within
         the client's discovery deadline and limits (``timeout`` and
         ``limits`` override them)."""
+        return self._list_tools(timeout, limits).map(lambda listed: listed.tools)
+
+    def list_tools_with_cache_hint(
+        self, *, timeout: DurationInput | None = None, limits: DiscoveryLimitsOptions | None = None
+    ) -> Effect[ToolsWithCacheHint, McpClientError]:
+        """The tools of ``list_tools``, with its bounds and errors, and the
+        server's cache hint for them (Effect's ``listToolsWithCacheHint``):
+        the lowest ``ttl_ms`` of the pages, and ``"public"`` only if every
+        page is. The client itself caches nothing."""
+        return self._list_tools(timeout, limits)
+
+    def _list_tools(
+        self, timeout: DurationInput | None, limits: DiscoveryLimitsOptions | None
+    ) -> Effect[ToolsWithCacheHint, McpClientError]:
         return self._list("tools", LIST_TOOLS.success_schema, timeout, limits).map(
-            lambda tools: [t for t in tools if self._is_callable(t)]
+            lambda listed: ToolsWithCacheHint(
+                [t for t in listed.items if self._is_callable(t)], listed.cache_hint
+            )
         )
 
     def list_prompts(
@@ -184,14 +231,18 @@ class McpClientService:
         none when it does not advertise prompts. Fails with an
         ``McpClientError``: a ``ConfigurationError`` for invalid limits, a
         limit or timeout error past the bounds, or the request's error."""
-        return self._list("prompts", LIST_PROMPTS.success_schema, timeout, limits)
+        return self._list("prompts", LIST_PROMPTS.success_schema, timeout, limits).map(
+            lambda listed: listed.items
+        )
 
     def list_resources(
         self, *, timeout: DurationInput | None = None, limits: DiscoveryLimitsOptions | None = None
     ) -> Effect[list[Resource], McpClientError]:
         """Every resource the server lists, with the bounds and errors of
         ``list_prompts``; none when it does not advertise resources."""
-        return self._list("resources", LIST_RESOURCES.success_schema, timeout, limits)
+        return self._list("resources", LIST_RESOURCES.success_schema, timeout, limits).map(
+            lambda listed: listed.items
+        )
 
     def list_skills(
         self,
@@ -625,6 +676,7 @@ __all__ = [
     "ClientProtocolVersion",
     "DiscoveryLimitsOptions",
     "InvalidSkill",
+    "ListCacheHint",
     "McpClient",
     "McpClientError",
     "McpClientService",
@@ -632,6 +684,7 @@ __all__ = [
     "OnInvalidSkill",
     "RemoteTool",
     "ToolDescriptor",
+    "ToolsWithCacheHint",
     "Transport",
     "TransportService",
     "http",

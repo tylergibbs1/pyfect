@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypedDict, cast
 
@@ -81,9 +81,41 @@ _CACHEABLE_RESULT = S.Struct(_CacheableResult, ttlMs=S.Int.check(S.is_greater_th
 """What a 2026-07-28 list result has besides its items."""
 
 
+@dataclass(frozen=True, slots=True)
+class ListCacheHint:
+    """How long a 2026-07-28 server says a list stays fresh (Effect's
+    ``ListCacheHint``)."""
+
+    ttl_ms: int
+    """How long, in whole milliseconds (Effect's ``ttlMs``)."""
+    cache_scope: Literal["public", "private"]
+    """Whether a shared cache may keep the list (Effect's ``cacheScope``)."""
+
+
+def page_hint(modern: bool, raw: object) -> Effect[ListCacheHint | None, McpClientError]:
+    """A 2026-07-28 list or read result's cache fields; earlier revisions
+    have none."""
+    if not modern:
+        return succeed(None)
+
+    def hint(result: _CacheableResult) -> ListCacheHint:
+        return ListCacheHint(result["ttlMs"], result["cacheScope"])
+
+    return decode(_CACHEABLE_RESULT, raw).map(hint)
+
+
 def check_cacheable(modern: bool, raw: object) -> Effect[None, McpClientError]:
-    """A 2026-07-28 list or read result's cache fields."""
-    return decode(_CACHEABLE_RESULT, raw).as_void() if modern else succeed(None)
+    """That a 2026-07-28 list or read result has its cache fields."""
+    return page_hint(modern, raw).as_void()
+
+
+def combine_hints(hints: Sequence[ListCacheHint]) -> ListCacheHint | None:
+    """The hint of a list with these pages: the lowest ``ttl_ms``, and
+    ``"public"`` only if every page is."""
+    if not hints:
+        return None
+    public = all(hint.cache_scope == "public" for hint in hints)
+    return ListCacheHint(min(hint.ttl_ms for hint in hints), "public" if public else "private")
 
 
 type Request = Callable[[str, JsonObject, McpTool | None], Effect[Any, McpClientError]]
