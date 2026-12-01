@@ -8,12 +8,14 @@ streams response bodies so a test reads events as the server writes them.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 import pyfect as fx
 from pyfect import layer
 from pyfect.ai import mcp_protocol as P
+from pyfect.ai import mcp_schema as MS
 from pyfect.ai import mcp_server as M
 from pyfect.exit import Success
 from pyfect.http import request as R
@@ -124,6 +126,19 @@ def read_message(response: HttpClientResponse) -> fx.Effect[Any]:
         return events[-1] if events else None
 
     return response.text.map(last).or_die()
+
+
+@fx.fn
+def assert_rejection(response: HttpClientResponse, status: int, *patterns: str):
+    """Effect's ``assertTransportRejection``. The whole body is checked, so
+    it says nothing but the JSON-RPC error."""
+    assert response.status == status
+    body: Json = yield from read_message(response)
+    message = body["error"]["message"]
+    error = {"code": MS.INVALID_REQUEST_ERROR_CODE, "message": message}
+    assert body == {"jsonrpc": "2.0", "id": None, "error": error}
+    for pattern in patterns:
+        assert re.search(pattern, message, re.IGNORECASE), message
 
 
 def initialize_session(

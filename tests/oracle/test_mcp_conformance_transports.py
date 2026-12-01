@@ -22,7 +22,7 @@ from pyfect.ai import mcp_schema as MS
 from pyfect.exit import Success
 
 from ._mcp import stdio_harness
-from ._mcp_http import Conformance, Json, conformance
+from ._mcp_http import Conformance, Json, assert_rejection, conformance
 
 STATEFUL = [P.v2024_11_05, P.v2025_03_26, P.v2025_06_18, P.v2025_11_25]
 HEADER_REVISIONS = [P.v2025_06_18, P.v2025_11_25]
@@ -155,7 +155,7 @@ def test_must_reject_json_rpc_batches(protocol: P.AnyProtocolAdapter):
     """Mcp Conformance / Transports / Streamable HTTP / Sending Messages to the Server / MUST reject JSON-RPC batches"""  # noqa: E501
     test = yield from conformance(protocol)
     response = yield from test.post([test.initialize_request()])
-    assert response.status >= 400
+    yield from assert_rejection(response, 400, "batch")
 
 
 @pytest.mark.parametrize("protocol", STATEFUL, ids=_id)
@@ -220,7 +220,7 @@ def test_must_require_the_application_json_content_type_for_post_requests(
         response = yield from test.request(
             "POST", test.initialize_request(), {"content-type": content_type}
         )
-        assert response.status == 415, content_type
+        yield from assert_rejection(response, 415, "content-type", "application/json")
 
 
 @pytest.mark.parametrize("protocol", STATEFUL, ids=_id)
@@ -248,7 +248,7 @@ def test_must_require_clients_to_accept_application_json_and_text_event_stream(
         "",
     ):
         response = yield from test.request("POST", test.initialize_request(), {"accept": accept})
-        assert response.status == 406, accept
+        yield from assert_rejection(response, 406, "application/json", "text/event-stream")
 
 
 @pytest.mark.parametrize("protocol", STATEFUL, ids=_id)
@@ -302,6 +302,7 @@ def test_must_return_method_not_allowed_when_get_sse_is_not_offered(
     response = yield from test.request("GET")
     assert response.status == 405
     assert response.headers.get("allow") == "POST"
+    assert (yield from response.text) == ""
 
 
 @pytest.mark.parametrize("protocol", STATEFUL, ids=_id)
@@ -360,6 +361,19 @@ def test_must_reject_an_unknown_session_identifier_with_not_found(
         {"Mcp-Protocol-Version": protocol.protocol_version, "Mcp-Session-Id": "unknown-session"},
     )
     assert response.status == 404
+    error = yield from test.decode_error(response)
+    assert error["id"] == test.ping_request()["id"]
+    assert error["error"]["code"] == MS.INVALID_REQUEST_ERROR_CODE
+    assert "initialize" in error["error"]["message"]
+    assert "MCP-Session-Id" in error["error"]["message"]
+    headers = {
+        "Mcp-Protocol-Version": protocol.protocol_version,
+        "Mcp-Session-Id": "unknown-session",
+    }
+    # Effect also answers a batch 404, whatever the revision. Here one on a revision
+    # without batches stays 400 until 0.8.0 (``test_mcp_http_batch_sessions.py``).
+    malformed = yield from test.harness.post_text("{", headers)
+    yield from assert_rejection(malformed, 404, "initialize", "MCP-Session-Id")
 
 
 @pytest.mark.parametrize("protocol", STATEFUL, ids=_id)
@@ -487,6 +501,8 @@ def test_must_validate_the_origin_header_before_every_mcp_route(protocol: P.AnyP
         body = test.initialize_request(3) if method == "POST" else None
         response = yield from test.request(method, body, {"origin": ATTACKER})
         assert response.status == 403, method
+        if method != "HEAD":
+            yield from assert_rejection(response, 403, "origin")
 
 
 # --- Stateless modern -----------------------------------------------------------------------
@@ -567,6 +583,14 @@ def test_should_return_http_404_when_a_request_needs_an_unavailable_server_capab
 
 
 @testing.effect
+def test_should_reject_json_rpc_batches():
+    """Mcp Conformance / Transports > Stateless modern / should reject JSON-RPC batches"""
+    test = yield from conformance(MODERN)
+    response = yield from test.request("POST", [_modern_request(4)], _modern_headers())
+    yield from assert_rejection(response, 400, "batch")
+
+
+@testing.effect
 def test_should_require_application_json_content_and_both_response_media_types_for_http_post():
     """Mcp Conformance / Transports > Stateless modern / should require application/json content and both supported response media types for HTTP POST"""  # noqa: E501
     test = yield from conformance(MODERN)
@@ -585,10 +609,10 @@ def test_should_require_application_json_content_and_both_response_media_types_f
         response = yield from test.request(
             "POST", body, {**_modern_headers(), "content-type": content_type}
         )
-        assert response.status == 415, content_type
+        yield from assert_rejection(response, 415, "content-type", "application/json")
     for accept in ("application/json", "text/event-stream", "*/*", ""):
         response = yield from test.request("POST", body, {**_modern_headers(), "accept": accept})
-        assert response.status == 406, accept
+        yield from assert_rejection(response, 406, "application/json", "text/event-stream")
 
 
 @testing.effect
@@ -608,6 +632,7 @@ def test_should_reject_get_and_unsupported_http_methods_when_only_post_is_availa
         response = yield from test.request(method)
         assert response.status == 405, method
         assert response.headers.get("allow") == "POST"
+        assert (yield from response.text) == ""
 
 
 @testing.effect
@@ -618,3 +643,5 @@ def test_should_reject_every_mcp_http_route_when_its_origin_is_not_explicitly_al
         body = _modern_request(6) if method == "POST" else None
         response = yield from test.request(method, body, {**_modern_headers(), "origin": ATTACKER})
         assert response.status == 403, method
+        if method != "HEAD":
+            yield from assert_rejection(response, 403, "origin")

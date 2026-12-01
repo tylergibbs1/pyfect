@@ -54,7 +54,14 @@ from pyfect.queue import Queue
 from pyfect.run import default_teardown
 
 from ._mcp import CLIENT_INFO, in_memory_http, stdio_harness
-from ._mcp_http import http_harness, initialize_session, read_message, server_layer, sse_reader
+from ._mcp_http import (
+    assert_rejection,
+    http_harness,
+    initialize_session,
+    read_message,
+    server_layer,
+    sse_reader,
+)
 
 ALL = [P.v2026_07_28, P.v2025_11_25, P.v2025_06_18, P.v2025_03_26, P.v2024_11_05]
 
@@ -657,7 +664,7 @@ def test_rejects_delete_with_a_missing_or_unknown_session():
     missing = yield from http.execute(R.delete(URL))
     unknown = yield from http.execute(R.delete(URL).set_headers({"mcp-session-id": "unknown"}))
     assert missing.status == 400
-    assert unknown.status == 404
+    yield from assert_rejection(unknown, 404, "initialize", "MCP-Session-Id")
 
 
 @testing.effect

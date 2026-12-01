@@ -37,7 +37,9 @@ from pyfect.ai._mcp.http_admission import (
     Admitter,
     Rejected,
     Session,
+    Unaddressed,
     Unparsable,
+    invalid_request,
 )
 from pyfect.ai.mcp_protocol import Registry
 from pyfect.ai.mcp_schema import SUBSCRIPTIONS_LISTEN, JsonObject
@@ -293,10 +295,35 @@ def _open_session(
 
 
 def _rejected(rejection: Rejected) -> HttpServerResponse:
-    if rejection.error is None:
-        return _empty(rejection.status)
     body: JsonObject = {"jsonrpc": "2.0", "id": rejection.id, "error": rejection.error}
     return response.json_unsafe(body, status=rejection.status)
+
+
+_UNSUPPORTED_CONTENT_TYPE = invalid_request(415, "Content-Type must be application/json")
+_NOT_ACCEPTABLE = invalid_request(
+    406, "Accept header must include both application/json and text/event-stream"
+)
+
+
+def _lookup(
+    sessions: _Sessions, session_id: str, now: float
+) -> Effect[tuple[Connection | None, Session]]:
+    """The live session ``session_id`` names; one that has expired is closed,
+    and is then as unknown as one that never was."""
+
+    @gen
+    def run():
+        connection, expired = sessions.sessions.get(session_id, now)
+        if expired is not None:
+            yield from expired.close()
+        session: Session = (
+            "unknown"
+            if connection is None or connection.protocol is None
+            else (connection.protocol)
+        )
+        return connection, session
+
+    return run
 
 
 def _batch(
@@ -335,17 +362,12 @@ def _post(sessions: _Sessions, request: ServerRequest) -> Effect[HttpServerRespo
         connection: Connection | None = None
         session: Session = "absent"
         if session_id is not None:
-            connection, expired = table.get(session_id, now)
-            if expired is not None:
-                yield from expired.close()
-            session = (
-                "unknown"
-                if connection is None or connection.protocol is None
-                else (connection.protocol)
-            )
+            connection, session = yield from _lookup(sessions, session_id, now)
         admission = admitter.admit(request.headers, message, session)
         if isinstance(admission, Rejected):
             return _rejected(admission)
+        if isinstance(admission, Unaddressed):
+            return _empty(400)
         headers = {} if isinstance(session, str) else {VERSION_HEADER: session.protocol_version}
         if isinstance(message, list) and connection is not None:  # admitted: names a session
             batch = cast("list[object]", message)
@@ -379,18 +401,13 @@ def _delete(sessions: _Sessions, request: ServerRequest) -> Effect[HttpServerRes
     @gen
     def run():
         now = yield from monotonic()
-        connection, expired = sessions.sessions.get(session_id, now)
-        if expired is not None:
-            yield from expired.close()
-        if connection is None or connection.protocol is None:
-            return _empty(404)
-        checked = Admitter(sessions.registry).session(
-            request.headers, connection.protocol, initialize=False
-        )
+        connection, session = yield from _lookup(sessions, session_id, now)
+        checked = Admitter(sessions.registry).session(request.headers, session, initialize=False)
         if isinstance(checked, Rejected):
-            return _empty(checked.status)
+            return _rejected(checked)
         sessions.sessions.pop(session_id)
-        yield from connection.close()
+        if connection is not None:
+            yield from connection.close()
         return _empty(204)
 
     return run
@@ -429,20 +446,24 @@ def serve(
             origin = request.headers.get("origin")
             return origin is None or origin in allowed
 
+        def forbidden(request: ServerRequest) -> Effect[HttpServerResponse]:
+            origin = request.headers.get("origin")
+            return succeed(_rejected(invalid_request(403, f"Origin '{origin}' is not allowed")))
+
         def not_allowed(request: ServerRequest) -> Effect[HttpServerResponse]:
             if not admitted(request):
-                return succeed(_empty(403))
+                return forbidden(request)
             return succeed(_empty(405, {"allow": "POST, DELETE" if terminate else "POST"}))
 
         def post(request: ServerRequest) -> Effect[HttpServerResponse]:
             if not admitted(request):
-                return succeed(_empty(403))
+                return forbidden(request)
             content_type = _media_types(request.headers.get("content-type"))
             if not content_type or content_type[0] != "application/json":
-                return succeed(_empty(415))
+                return succeed(_rejected(_UNSUPPORTED_CONTENT_TYPE))
             accepted = _media_types(request.headers.get("accept"))
             if "application/json" not in accepted or "text/event-stream" not in accepted:
-                return succeed(_empty(406))
+                return succeed(_rejected(_NOT_ACCEPTABLE))
             posted = _post(sessions, request)
             if not request_services:
                 return posted
@@ -456,7 +477,7 @@ def serve(
             if not terminate:
                 return not_allowed(request)
             if not admitted(request):
-                return succeed(_empty(403))
+                return forbidden(request)
             return _delete(sessions, request)
 
         for method in ("GET", "PUT", "PATCH", "OPTIONS"):

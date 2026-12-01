@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from pyfect import _json_text
-from pyfect.ai.mcp_protocol import AnyProtocolAdapter
+from pyfect.ai.mcp_protocol import AnyProtocolAdapter, Registry
 from pyfect.ai.mcp_schema import (
     Annotations,
     CallToolResult,
@@ -22,6 +22,17 @@ from pyfect.ai.mcp_schema import (
 )
 
 type Wire = dict[str, Any]
+
+
+_MAX_REQUESTED_VERSION = 64
+
+
+def unsupported_version_message(requested: str, registry: Registry) -> str:
+    """The text of every unsupported-version error, over HTTP and in a request."""
+    if len(requested) > _MAX_REQUESTED_VERSION:
+        requested = f"{requested[:_MAX_REQUESTED_VERSION]}..."
+    supported = ", ".join(registry.versions)
+    return f"Unsupported protocol version '{requested}'; supported versions: {supported}"
 
 
 def _without(value: Mapping[str, Any], *keys: str) -> Wire:

@@ -31,7 +31,7 @@ from pyfect.http.client import HttpClientService
 from pyfect.http.response import HttpClientResponse
 
 from ._mcp import CLIENT_INFO, Json, in_memory_http, stdio_harness
-from ._mcp_http import conformance, read_message
+from ._mcp_http import assert_rejection, conformance, read_message
 
 URL = "http://localhost/mcp"
 ACCEPT = "application/json, text/event-stream"
@@ -147,6 +147,30 @@ PING: Json = {"jsonrpc": "2.0", "method": "ping", "params": {}, "id": 0}
 # --- McpServer.test.ts -------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("requested", "shown"),
+    [("9999-01-01", "9999-01-01"), ("9" * 5000, "9" * 64 + "...")],
+    ids=["short", "long"],
+)
+@testing.effect
+def test_an_unsupported_version_reads_the_same_over_http_and_stdio(requested: str, shown: str):
+    """Not an Effect title: the text is shared and bounded, ``data`` is unchanged."""
+    protocols = (P.v2026_07_28, P.v2025_06_18)
+    error = {
+        "code": -32022,
+        "message": f"Unsupported protocol version '{shown}'; "
+        "supported versions: 2026-07-28, 2025-06-18",
+        "data": {"supported": ["2026-07-28", "2025-06-18"], "requested": requested},
+    }
+    http = yield from _http(protocols)
+    response = yield from _post(http, PING, {"mcp-protocol-version": requested})
+    assert response.status == 400
+    assert (yield from _json(response))["error"] == error
+    stdio = yield from stdio_harness(P.v2025_06_18, protocols)
+    meta = {"io.modelcontextprotocol/protocolVersion": requested}
+    assert (yield from stdio.send_request("tools/list", {"_meta": meta}))["error"] == error
+
+
 @testing.effect
 def test_validates_supplied_protocol_versions_on_post():
     """McpServer / validates supplied protocol versions on POST"""
@@ -159,9 +183,13 @@ def test_validates_supplied_protocol_versions_on_post():
     assert response.status == 400
     assert (yield from _json(response))["error"] == {
         "code": -32022,
-        "message": "Unsupported protocol version '9999-01-01'",
+        "message": ("Unsupported protocol version '9999-01-01'; supported versions: 2025-06-18"),
         "data": {"supported": ["2025-06-18"], "requested": "9999-01-01"},
     }
+    batch = yield from _post(http, [PING], unsupported)
+    assert batch.status == 400
+    body = yield from _json(batch)
+    assert (body["id"], body["error"]["code"]) == (None, -32022)
     malformed = yield from _post_text(http, "{", unsupported)
     assert malformed.status == 400
     assert (yield from _json(malformed))["error"]["code"] == -32022
@@ -253,8 +281,12 @@ def test_rejects_stateless_requests_inside_a_legacy_http_batch():
     http = yield from _http(protocols, registrations=_registrations(calls))
     headers = yield from _session(http, "2025-03-26")
     response = yield from _post(http, _STATELESS_IN_BATCH, headers)
-    assert response.status == 400
-    assert (yield from response.text) == ""
+    yield from assert_rejection(response, 400, "batch")
+    for version, status in (("2026-07-28", 400), ("2025-03-26", 200)):
+        pinged = yield from _post(http, [PING], {**headers, "mcp-protocol-version": version})
+        assert pinged.status == status
+        if status == 400:
+            yield from assert_rejection(pinged, 400, "batch")
     assert calls == []
 
 

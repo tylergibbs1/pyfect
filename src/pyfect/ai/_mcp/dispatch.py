@@ -1237,7 +1237,7 @@ def _offers_stateless(registry: Registry) -> bool:
 
 def _unsupported_version(requested: str, registry: Registry) -> McpError:
     return ProtocolError(
-        "Unsupported protocol version",
+        projection.unsupported_version_message(requested, registry),
         {"requested": requested, "supported": list(registry.versions)},
         error_code=UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
     )

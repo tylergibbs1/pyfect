@@ -11,6 +11,7 @@ from typing import Any, Literal, cast
 
 from pyfect.ai._mcp import skills
 from pyfect.ai._mcp.dispatch import CLIENT_CAPABILITIES_META, PROTOCOL_VERSION_META
+from pyfect.ai._mcp.projection import unsupported_version_message
 from pyfect.ai._mcp.routing_header import decode_routing_header
 from pyfect.ai.mcp_protocol import AnyProtocolAdapter, Registry
 from pyfect.ai.mcp_schema import (
@@ -59,12 +60,17 @@ class Accepted:
 @dataclass(frozen=True, slots=True)
 class Rejected:
     status: int
-    error: JsonObject | None = None
-    """The JSON-RPC error of the reply; none for an empty one."""
+    error: JsonObject
+    """The JSON-RPC error of the reply."""
     id: RequestId | None = None
 
 
-type Admission = Accepted | Rejected
+@dataclass(frozen=True, slots=True)
+class Unaddressed:
+    """A stateless-only server has no session or request to answer: 400, no body."""
+
+
+type Admission = Accepted | Rejected | Unaddressed
 
 type Session = AnyProtocolAdapter | Literal["absent", "unknown"]
 """The protocol of the session the POST names, when it names a live one."""
@@ -92,8 +98,31 @@ def _error(code: int, message: str, data: object = None) -> JsonObject:
     return error
 
 
+def invalid_request(status: int, message: str) -> Rejected:
+    return Rejected(status, _error(INVALID_REQUEST_ERROR_CODE, message))
+
+
 def _header_mismatch(message: str) -> Rejected:
     return Rejected(400, _error(HEADER_MISMATCH_ERROR_CODE, message))
+
+
+def _is_request(message: object) -> bool:
+    record = _record(message) or {}
+    return (
+        record.get("jsonrpc") == "2.0"
+        and ("id" not in record or _is_id(record["id"]))
+        and isinstance(record.get("method"), str)
+    )
+
+
+def _is_response(message: object) -> bool:
+    record = _record(message) or {}
+    return (
+        record.get("jsonrpc") == "2.0"
+        and "id" in record
+        and (_is_id(record["id"]) or record["id"] is None)
+        and (("result" in record) != ("error" in record))
+    )
 
 
 def has_request_protocol_version(message: object) -> bool:
@@ -114,17 +143,36 @@ class Admitter:
     def _has_stateful(self) -> bool:
         return any(not p.is_stateless for p in self.registry.protocols)
 
+    def _is_stateless_version(self, headers: Mapping[str, str]) -> bool:
+        stateless = self._stateless
+        return stateless is not None and headers.get(VERSION_HEADER) == stateless.protocol_version
+
+    def _revisions(
+        self, headers: Mapping[str, str], session: Session
+    ) -> Sequence[AnyProtocolAdapter]:
+        """What a POST may be speaking: its session's revision, or, with no live
+        session, the one its header names, else any the server has."""
+        if not isinstance(session, str):
+            return (session,)
+        version = headers.get(VERSION_HEADER)
+        return [p for p in self.registry.protocols if version in (None, p.protocol_version)]
+
     def unsupported(self, requested: str) -> Rejected:
         data = {"supported": list(self.registry.versions), "requested": requested}
-        message = f"Unsupported protocol version '{requested}'"
+        message = unsupported_version_message(requested, self.registry)
         return Rejected(400, _error(UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE, message, data))
 
     def session(
         self, headers: Mapping[str, str], session: Session, *, initialize: bool
     ) -> Rejected | AnyProtocolAdapter | None:
-        """The session's protocol, checked against the version header."""
+        """The session's protocol, checked against the version header: the
+        one answer single messages, batches and DELETE give a bad session."""
         if session == "unknown":
-            return Rejected(404)
+            return invalid_request(
+                404,
+                "Unknown or expired MCP-Session-Id; send initialize without an "
+                "MCP-Session-Id header to start a new session",
+            )
         version = headers.get(VERSION_HEADER)
         bound = None if session == "absent" else session
         if not initialize and version is not None:
@@ -205,30 +253,19 @@ class Admitter:
             version = headers.get(VERSION_HEADER)
             if version is not None and version not in self.registry.versions:
                 return self.unsupported(version)
-            selected = self.select(headers, None, session)
             # Session and protocol-header errors take precedence over parse errors.
-            if isinstance(selected, Rejected) and (
-                selected.error is None or selected.error["code"] == HEADER_MISMATCH_ERROR_CODE
-            ):
-                return selected
+            if not self._is_stateless_version(headers):
+                selected = self.session(headers, session, initialize=False)
+                if isinstance(selected, Rejected):
+                    return selected
             return Rejected(200, _error(PARSE_ERROR_CODE, "Parse error"))
         if isinstance(parsed, list):
             return self._batch(headers, cast("list[object]", parsed), session)
         record = _record(parsed) or {}
         has_id = "id" in record
         id = parse_request_id(record.get("id"))
-        is_rpc = record.get("jsonrpc") == "2.0"
-        is_request = (
-            is_rpc
-            and (not has_id or _is_id(record["id"]))
-            and isinstance(record.get("method"), str)
-        )
-        is_response = (
-            is_rpc
-            and has_id
-            and (_is_id(record["id"]) or record["id"] is None)
-            and (("result" in record) != ("error" in record))
-        )
+        is_request = _is_request(parsed)
+        is_response = _is_response(parsed)
         selected = self.select(headers, parsed, session)
         if isinstance(selected, Rejected):
             return Rejected(selected.status, selected.error, id)
@@ -242,7 +279,7 @@ class Admitter:
         stateless = selected is not None and selected.is_stateless
         if method != "initialize" and not has_session and not stateless:
             if not self._has_stateful:
-                return Rejected(400, None, id)
+                return Unaddressed()
             message = "MCP-Session-Id header is required; send initialize to start a session"
             return Rejected(400, _error(INVALID_REQUEST_ERROR_CODE, message), id)
         if is_request and stateless and method not in STATELESS_METHODS:
@@ -255,15 +292,28 @@ class Admitter:
     ) -> Admission:
         if not messages:
             return Rejected(400, _error(INVALID_REQUEST_ERROR_CODE, "Invalid Request"))
-        selected = self.select(headers, messages, session)
+        # The session is looked up last: a 404 asks for a new one, which helps only a
+        # batch with nothing else wrong. Effect looks it up first.
+        live = "absent" if session == "unknown" else session
+        checked = self.session(headers, live, initialize=False)
+        if isinstance(checked, Rejected):
+            return checked
         if (
-            isinstance(selected, Rejected)
+            self._is_stateless_version(headers)
             or any(has_request_protocol_version(m) for m in messages)
             or any((_record(m) or {}).get("method") == "initialize" for m in messages)
-            or isinstance(session, str)
-            or not session.accepts_batches
+            or session == "absent"
+            or not any(p.accepts_batches for p in self._revisions(headers, session))
         ):
-            return Rejected(400)
+            return invalid_request(
+                400,
+                "JSON-RPC batches are not supported; send each message in its own POST request",
+            )
+        found = self.session(headers, session, initialize=False)
+        if isinstance(found, Rejected):
+            if all(_is_request(m) or _is_response(m) for m in messages):
+                return found
+            return Rejected(400, _error(INVALID_REQUEST_ERROR_CODE, "Invalid Request"))
         expects_answer = any(
             "method" in record and "id" in record
             for record in (_record(m) for m in messages)
