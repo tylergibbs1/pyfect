@@ -37,7 +37,7 @@ jobs:
         run: uv sync --locked --python 3.13.18
 
       - name: Run each guard against its bug
-        run: uv run python scripts/check_regression_guards.py
+        run: uv run --no-sync python scripts/check_regression_guards.py
 
   report:
     needs: [guards]

@@ -133,3 +133,28 @@ def test_a_container_that_never_serves_fails_once_with_its_state_and_logs(
         ]
     )
     result.stdout.no_fnmatch_line("*test hung*")
+
+
+_SLOW_DRIVER = """
+from oracle._shared_server import SharedServer
+
+shared = SharedServer[str]("slow server", "slow_driver", ())
+
+
+def test_uses_it():
+    assert shared.get(lambda: "up") == "up"
+"""
+
+
+def test_importing_a_servers_driver_is_not_part_of_the_tests_time(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+):
+    """A driver's cold import can be slow (``pytds`` loads OpenSSL), and is part of the start."""
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parents[1]))
+    pytester.makepyfile(
+        slow_driver="import time\n\ntime.sleep(0.6)\n", test_uses_slow_driver=_SLOW_DRIVER
+    )
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", "-p", "_timeout", "-o", "test_timeout=0.3"
+    )
+    result.assert_outcomes(passed=1)

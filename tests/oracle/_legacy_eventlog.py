@@ -152,7 +152,8 @@ class LegacyDb:
         def body():
             yield from Server.Storage()
 
-        assert isinstance(self.run(body), fx.Success)
+        ended = self.run(body)
+        assert isinstance(ended, fx.Success), ended
 
     def bind(self, public_key: str) -> None:
         """Authenticates ``public_key`` once, as a server does."""
@@ -161,14 +162,16 @@ class LegacyDb:
             storage = yield from Server.Storage()
             yield from storage.get_or_create_session_auth_binding(public_key, bytes(32))
 
-        assert isinstance(self.run(body), fx.Success)
+        ended = self.run(body)
+        assert isinstance(ended, fx.Success), ended
 
     def write(self, pair: Pair, tag: str) -> None:
         def body():
             storage = yield from Server.Storage()
             yield from storage.write(pair[0], StoreId(pair[1]), [batch(tag)])
 
-        assert isinstance(self.run(body), fx.Success)
+        ended = self.run(body)
+        assert isinstance(ended, fx.Success), ended
 
     def read(self, pair: Pair, logs: list[str] | None = None) -> list[str]:
         """The tags of the pair's batches; raises the store's refusal."""

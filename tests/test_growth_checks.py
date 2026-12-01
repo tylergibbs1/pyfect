@@ -25,6 +25,7 @@ from pathlib import Path
 import _source
 import pytest
 from _growth import (
+    FACTOR,
     MIN_SECONDS,
     PAIR_SAMPLE_SECONDS,
     RUNS,
@@ -105,6 +106,53 @@ def test_tests_read_cpu_time_only_through_the_growth_helper() -> None:
         if Path(name).name.startswith("test_") and _time_calls(tree) & _CPU_CLOCKS
     ]
     assert readers == [], "use tests/_growth.py (both sizes in turn, the least of each)"
+
+
+def _short_guard_steps(tree: ast.Module) -> list[str]:
+    """The tests marked ``@guards`` that measure growth over a step below ``FACTOR``."""
+    return [
+        test.name
+        for test in tree.body
+        if isinstance(test, ast.FunctionDef)
+        and any(
+            isinstance(mark, ast.Call)
+            and isinstance(mark.func, ast.Name)
+            and mark.func.id == "guards"
+            for mark in test.decorator_list
+        )
+        for call in ast.walk(test)
+        if isinstance(call, ast.Call)
+        for keyword in call.keywords
+        if keyword.arg == "factor"
+        and isinstance(keyword.value, ast.Constant)
+        and isinstance(keyword.value.value, int)
+        and keyword.value.value < FACTOR
+    ]
+
+
+def test_a_guard_measures_growth_over_a_step_of_factor_or_more() -> None:
+    """Over 4 a quadratic grows at most 16 times, against a bound of 12 with the guard margin,
+    and the span's bound is looser still: such a guard caught its bug only by outlasting the
+    hang alarm, and missed it on the nights its runner finished just before."""
+    offenders = {
+        path.relative_to(_TESTS).as_posix(): found
+        for path in _source.files(_TESTS)
+        if "@guards(" in _source.text(path)
+        if (found := _short_guard_steps(_source.tree(path)))
+    }
+    assert offenders == {}, "measure over GUARD_FACTOR, or count the work"
+
+
+def test_the_check_sees_a_guard_that_measures_over_a_short_step() -> None:
+    tree = _source.parse(
+        '@guards("5c8d2280", "a-bug")\n'
+        "def test_parse_is_linear():\n"
+        "    assert_near_linear(make, 8, factor=4, bound=8)\n"
+        '@guards("5c8d2280", "a-bug")\n'
+        "def test_scan_is_linear():\n"
+        "    assert_near_linear(make, 8, factor=GUARD_FACTOR)\n"
+    )
+    assert _short_guard_steps(tree) == ["test_parse_is_linear"]
 
 
 def test_the_guard_sees_a_wall_clock_growth_check() -> None:

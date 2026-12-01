@@ -14,11 +14,11 @@ permissions:
 jobs:
   mutation:
     # One job per group of scripts/mutation.py (tests/test_mutation_config.py keeps the lists
-    # equal); the runtime group alone takes hours.
+    # equal); the fiber and runtime groups take hours each, and one job with both ran out of time.
     strategy:
       fail-fast: false
       matrix:
-        group: [runtime, cause, scope, stream, schema, schema-composites]
+        group: [fiber, runtime, cause, scope, stream, schema, schema-composites]
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -44,11 +44,11 @@ jobs:
         run: uv sync --locked --python 3.13.18
 
       - name: Mutate and test
-        run: uv run python scripts/mutation.py run ${{ matrix.group }}
+        run: uv run --no-sync python scripts/mutation.py run ${{ matrix.group }}
 
       - name: Scores and survivors
         if: always()
-        run: uv run python scripts/mutation.py report ${{ matrix.group }}
+        run: uv run --no-sync python scripts/mutation.py report ${{ matrix.group }}
 
       - name: Compare with the baseline
-        run: uv run python scripts/mutation.py check ${{ matrix.group }}
+        run: uv run --no-sync python scripts/mutation.py check ${{ matrix.group }}

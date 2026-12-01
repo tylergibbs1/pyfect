@@ -5,11 +5,17 @@ import threading
 from collections.abc import Callable
 from typing import Never
 
-from _timing import wait_until
+import pytest
+from _timing import PAST_ANY_TEST, wait_until
 
 import pyfect as fx
 from pyfect import testing
+from pyfect._fiber import root_fiber
+from pyfect._wake_tracking import WakeTracker
 from pyfect.cause import Interrupt
+from pyfect.context import Context
+from pyfect.duration import millis
+from pyfect.scheduler import StalledError, SyncScheduler
 from pyfect.testing import run_test as run
 
 
@@ -323,3 +329,68 @@ def test_a_join_from_another_thread_sees_an_exit_landing_as_it_registers():
     ex = fx.run_blocking_exit(fiber.await_exit().timeout("2 seconds"))
     thread.join(5)
     assert ex == fx.Success(fx.Success(7))
+
+
+def test_a_fibers_dispatcher_runs_delayed_tasks_unless_cancelled():
+    ran: list[str] = []
+
+    @fx.fn
+    def program():
+        dispatcher = yield from fx.with_fiber_succeed(lambda fiber: fiber.dispatcher())
+        cancel = dispatcher.call_later(millis(1), lambda: ran.append("cancelled"), daemon=True)
+        dispatcher.call_later(millis(1), lambda: ran.append("ran"))
+        cancel()
+        yield from fx.sleep("20 millis")
+
+    fx.run_blocking(program())
+    assert ran == ["ran"]
+
+
+def test_a_fibers_dispatcher_tracks_the_tasks_it_schedules():
+    tracker = WakeTracker()
+    ran: list[str] = []
+
+    @fx.fn
+    def program():
+        dispatcher = yield from fx.with_fiber_succeed(lambda fiber: fiber.dispatcher())
+        dispatcher.track(tracker, lambda: dispatcher.schedule(lambda: ran.append("task")))
+        assert (tracker.pending, ran) == (1, [])
+        yield from fx.sleep("1 millis")
+
+    fx.run_blocking(program())
+    assert (tracker.pending, ran) == (0, ["task"])
+
+
+def test_a_fibers_dispatcher_counts_a_delayed_task_as_work_unless_it_is_a_daemon():
+    ran: list[str] = []
+    scheduler = SyncScheduler()
+    dispatcher = root_fiber(scheduler, Context.empty()).dispatcher()
+    dispatcher.call_later(millis(50), lambda: ran.append("ran"))
+    scheduler.run_until(lambda: bool(ran), stall_timeout=0.001)
+
+    dispatcher.call_later(PAST_ANY_TEST, lambda: ran.append("daemon"), daemon=True)
+    with pytest.raises(StalledError):
+        scheduler.run_until(lambda: len(ran) > 1, stall_timeout=0.001)
+
+
+def test_a_commit_wakes_a_transaction_on_the_committing_fibers_dispatcher():
+    """The committer's batch was queued before the other fiber's, so the wake that joins it
+    runs first, as Effect's ``fiber.currentDispatcher.scheduleTask`` does."""
+    log: list[str] = []
+
+    def says(word: str) -> fx.Effect[None]:
+        return fx.sync(lambda: log.append(word))
+
+    @fx.gen
+    def program():
+        ref = fx.TxRef[int](0)
+        woken = fx.tx(ref.get().flat_map(lambda v: fx.tx_retry if v == 0 else fx.succeed(v)))
+        yield from woken.and_then(says("woken")).fork(start_immediately=True)
+        yield from says("committer's child").fork()
+        other = says("other's child").fork().flat_map(lambda child: child.join())
+        yield from other.fork(start_immediately=True)
+        yield from ref.set(1)
+        yield from fx.for_each(range(5), lambda _: fx.yield_now())
+
+    fx.run_blocking(program)
+    assert log == ["committer's child", "woken", "other's child"]

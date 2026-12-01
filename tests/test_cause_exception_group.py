@@ -130,3 +130,11 @@ def test_a_raised_tagged_error_in_a_group_gets_unwraps_hint() -> None:
     raised = grouped(lambda: unwrap_group(ex))[0]
     assert isinstance(raised, NotFound)
     assert any("catch_tag never sees it" in note for note in raised.__notes__)
+
+
+def test_the_default_message_counts_the_errors():
+    assert Cause((Fail("a"),)).to_exception_group().message == "1 error"
+    assert Cause((Fail("a"), Fail("b"))).to_exception_group().message == "2 errors"
+    group = fx_cause.empty.to_exception_group()
+    assert group.message == "1 error"
+    assert [str(error) for error in group.exceptions] == ["Empty cause"]

@@ -17,6 +17,7 @@ from pyfect._blocking_watchdog import (
     _deliver,  # pyright: ignore[reportPrivateUsage]
     threshold_from_environment,
 )
+from pyfect.cause import Die, Fail
 
 _BLOCKING = """
 import time
@@ -186,3 +187,26 @@ def test_an_error_for_a_fiber_that_ended_first_is_taken_back():
     assert _deliver(fiber, RuntimeError("late"), still_running=False) is False
     assert fiber.poll_unsafe() == fx.Success(1)
     assert fiber._blocking_errors == []  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize(
+    ("ends_with", "own"), [(fx.succeed(1), []), (fx.fail("failed"), ["failed"])]
+)
+def test_a_fiber_given_errors_ends_with_each_as_a_defect_after_its_own_failure(
+    ends_with: fx.Effect[int, str], own: list[str]
+):
+    first, second = RuntimeError("first"), RuntimeError("second")
+
+    @fx.fn
+    def program():
+        release = yield from fx.Deferred[None].make()
+        fiber = yield from release.wait().and_then(ends_with).fork(start_immediately=True)
+        assert _deliver(fiber, first, still_running=True)
+        assert _deliver(fiber, second, still_running=True)
+        yield from release.succeed(None)
+        return (yield from fiber.await_exit())
+
+    ended = fx.run_blocking(program())
+    assert isinstance(ended, fx.Failure)
+    assert [r.error for r in ended.cause.reasons if isinstance(r, Fail)] == own
+    assert [r.defect for r in ended.cause.reasons if isinstance(r, Die)] == [first, second]

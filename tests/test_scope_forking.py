@@ -3,6 +3,7 @@
 it, what a fork into a closed scope records, and the order finalizers run
 in when a fiber is tied to a scope again."""
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -99,6 +100,31 @@ def test_a_fork_into_a_closed_scope_is_interrupted_by_the_forking_fiber_naming_t
         " (used after the scope that owns it closed)\n"
         "    at forker"
     )
+
+
+def _run_in(fiber: fx.Fiber[Any, Any], closed: scope.CloseableScope) -> None:
+    fiber.run_in(closed)
+
+
+def _watch(fiber: fx.Fiber[Any, Any], closed: scope.CloseableScope) -> None:
+    """As ``run_in`` does when another thread closes the scope after ``run_in`` looked."""
+    closed._watch(fiber)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize("tie", [_run_in, _watch])
+@testing.effect
+def test_tying_a_fiber_to_a_closed_scope_interrupts_it_naming_the_scope(
+    tie: Callable[[fx.Fiber[Any, Any], scope.CloseableScope], None],
+):
+    closed = scope.CloseableScope()
+    yield from closed.close(exit.void)
+    fiber = yield from fx.never.fork(start_immediately=True)
+    tie(fiber, closed)
+    ex = yield from fiber.await_exit()
+    assert isinstance(ex, Failure)
+    assert ex.cause.interruptors == {fiber.id}
+    (note,) = ex.cause.raisable().__notes__
+    assert note.startswith(f"interrupted by fiber #{fiber.id} because the Scope is closed")
 
 
 def test_tying_a_fiber_to_a_scope_again_moves_it_to_close_first():

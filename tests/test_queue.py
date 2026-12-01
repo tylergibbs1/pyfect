@@ -682,3 +682,29 @@ def test_failing_a_drained_queue_queues_no_task_for_its_takers():
     taken = run(program)
     assert isinstance(taken, fx.Failure)
     assert order == ["child's fork", "parent's fork"]
+
+
+def test_a_woken_taker_that_interrupts_the_next_one_still_lets_the_one_after_it_wake():
+    got: list[tuple[str, int]] = []
+
+    @fx.gen
+    def program():
+        queue = fx.Queue[int]()
+        first = yield from (
+            queue.take()
+            .flat_map(lambda item: fx.sync(lambda: got.append(("first", item))))
+            .flat_map(lambda _: second.interrupt())
+            .fork(start_immediately=True)
+        )
+        second = yield from queue.take().fork(start_immediately=True)
+        third = yield from (
+            queue.take().map(lambda item: got.append(("third", item))).fork(start_immediately=True)
+        )
+        queue.offer_all_unsafe([1, 2])
+        yield from _settle()
+        done = third.poll_unsafe() is not None
+        yield from fx.Fiber.interrupt_all([first, third])
+        return done
+
+    assert run(program)
+    assert got == [("first", 1), ("third", 2)]

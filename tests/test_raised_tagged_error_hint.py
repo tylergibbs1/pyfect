@@ -32,7 +32,7 @@ def test_the_pretty_cause_of_a_raised_tagged_error_says_how_to_fail_with_it():
     rendered = exit.cause.pretty()
     assert HINT in rendered
     assert "return (yield from NotFound(...))" in rendered
-    assert "fx.fail(error)" in rendered
+    assert "in an effect generator, or use fx.fail(error)\n" in rendered + "\n"
     assert rendered.count(HINT) == 1
 
 

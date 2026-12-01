@@ -8,8 +8,12 @@ import importlib.util
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType
+
+import _effect_ref
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,3 +60,16 @@ def test_the_workflow_is_on_demand_and_weekly_never_on_push():
     matrix = re.search(r"(?m)^\s+group: \[(.*)\]$", workflow)
     assert matrix, "mutation.yml has no group matrix"
     assert [g.strip() for g in matrix.group(1).split(",")] == list(_script().GROUPS)
+
+
+def test_a_group_copies_the_workflow_the_effect_pin_is_read_from(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """mutmut runs a copy of the tests, where ``_effect_ref`` finds ci.yml beside ``tests``."""
+    mutation = _script()
+    monkeypatch.setattr(mutation, "WORK", tmp_path)
+    work = mutation.prepare("cause")
+    settings = tomllib.loads((work / "pyproject.toml").read_text())["tool"]["mutmut"]
+    pin = _effect_ref.CI.relative_to(ROOT)
+    assert any(pin.is_relative_to(copied) for copied in settings["also_copy"])
+    assert (work / pin).read_bytes() == _effect_ref.CI.read_bytes()
