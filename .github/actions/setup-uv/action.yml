@@ -1,0 +1,22 @@
+name: setup uv
+description: >
+  Installs the uv that every Linux job uses, by its exact version and SHA-256. install.sh puts it
+  in the tool cache with a limit on each download, and setup-uv takes it from there (or, if it
+  isn't there, downloads the same version and checks the same hash). Check out the repository
+  first. tests/test_workflow_security.py keeps every job on it.
+inputs:
+  enable-cache:
+    description: setup-uv's input of the same name, with the same default.
+    default: "auto"
+runs:
+  using: composite
+  steps:
+    - name: Install uv
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
+
+    - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      with:
+        version: "0.13.10"
+        checksum: "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
+        enable-cache: ${{ inputs.enable-cache }}

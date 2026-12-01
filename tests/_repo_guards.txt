@@ -316,6 +316,9 @@ tests/test_variance.py::test_no_final_public_slot_in_a_class_with_inferred_varia
 tests/test_weak_tables.py::test_every_weak_table_is_checked
 tests/test_web_socket_backpressure.py::test_every_web_socket_in_pyfect_reports_its_unsent_bytes
 tests/test_wire_preallocation_guard.py::test_no_list_is_sized_by_a_received_number
+tests/test_workflow_security.py::test_every_job_installs_one_pinned_and_checked_uv
+tests/test_workflow_security.py::test_every_uv_hash_is_a_real_one
+tests/test_workflow_security.py::test_the_uv_version_and_the_attest_action_change_together
 tests/test_xfail_guard.py::test_the_guard_flags_each_kind_of_problem
 tests/test_xfail_guard.py::test_xfails_name_a_reason_stay_strict_and_skip_live_tests
 # Slow, CI only: the pre-push hook skips these, CI runs them. Times are serial, on a loaded laptop.

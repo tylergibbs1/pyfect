@@ -37,10 +37,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      # `uv audit` is a preview command; the pinned uv keeps its output and flags stable.
+      - uses: ./.github/actions/setup-uv
         with:
-          # `uv audit` is a preview command; a pinned uv keeps its output and flags stable.
-          version: "0.12.15"
           enable-cache: false
 
       - name: Audit uv.lock (every extra and group)

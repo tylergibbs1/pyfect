@@ -138,7 +138,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: ./.github/actions/setup-uv
 
       - name: Install gdb (a hung test's report carries native stacks, tests/_native_stacks.py)
         # As extras.yml's free-threaded job: py-spy can't read a free-threaded process.

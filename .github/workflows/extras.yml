@@ -42,7 +42,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: ./.github/actions/setup-uv
 
       - name: Benchmark gate
         working-directory: benchmarks
@@ -69,7 +69,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: ./.github/actions/setup-uv
 
       - name: Install with no extras and run a program
         run: |
@@ -96,7 +96,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: ./.github/actions/setup-uv
 
       - name: Install gdb (a hung test's report carries native stacks, tests/_native_stacks.py)
         # py-spy can't read a free-threaded process. The mirrors once took 3 minutes of the job's
@@ -133,7 +133,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: ./.github/actions/setup-uv
 
       - name: Install
         run: |

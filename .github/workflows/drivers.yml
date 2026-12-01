@@ -107,7 +107,7 @@ jobs:
           mode: load
           images: ${{ matrix.driver.images }}
 
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: ./.github/actions/setup-uv
 
       - name: libpq, for psycopg without its C build
         if: matrix.driver.extra == 'pg'
