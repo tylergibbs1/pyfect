@@ -17,7 +17,4 @@ TITLES: dict[str, tuple[str, ...]] = {
         "redacts Redacted path params in client error messages and JSON while keeping plain params visible",  # noqa: E501
     ),
     "effect/test/rpc/Rpc.test.ts": ("RpcGroup supports pipe on fresh and derived groups",),
-    "platform/node/test/HttpApi.test.ts": (
-        "declared error status with a non-JSON body fails with a StatusCodeError",
-    ),
 }

@@ -34,8 +34,8 @@ from pyfect.context import MissingServiceError, Tag
 from pyfect.exit import Failure
 from pyfect.http import body as http_body
 from pyfect.http import client as http_client
-from pyfect.http import multipart, request, router, server
-from pyfect.http.error import DecodeError, HttpClientError
+from pyfect.http import multipart, request, router, server, server_response
+from pyfect.http.error import DecodeError, HttpClientError, StatusCodeError
 from pyfect.http.httpx_client import layer as http_client_layer
 from pyfect.http.response import HttpClientResponse
 from pyfect.http.web import WebRequest
@@ -771,6 +771,24 @@ def test_streaming_sends_the_buffered_or_streaming_member_of_a_mixed_payload() -
         assert (yield from mixed(payload=stream.make({"n": 1}, {"n": 2}))) == "stream:2"
 
     run_served(app, effect.gen(program))
+
+
+def test_a_declared_error_status_with_a_non_json_body_is_a_status_code_error() -> None:
+    """HttpApi / declared error status with a non-JSON body fails with a StatusCodeError"""
+    group = HttpApiGroup.make("group").add(ep.get("get", "/get", error=api_error.NotFound))
+    api = HttpApi.make("api").add(group)
+    page = server_response.text("<html>404</html>", status=404, content_type="text/html")
+    live = builder.group(
+        api, group, lambda h: h.handle_raw(group.endpoints["get"])(lambda _: effect.succeed(page))
+    )
+
+    def program() -> Any:
+        methods = get_group((yield from client.make(api)), group)
+        error = yield from _flip(methods.method("get")())
+        assert isinstance(error, HttpClientError)
+        assert isinstance(error.reason, StatusCodeError)
+
+    run_served(api_layer(api, live), effect.gen(program))
 
 
 def test_params_option_should_accept_a_record_of_schemas() -> None:
