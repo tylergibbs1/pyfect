@@ -12,12 +12,12 @@ checks is a response whose body stream records that it was read.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Never
 
 import pytest
 
 import pyfect as fx
-from pyfect import config_provider, duration, layer, metric, stream, testing
+from pyfect import config_provider, duration, layer, logger, metric, stream, testing
 from pyfect._version import VERSION
 from pyfect.clock import Clock, ClockService, current_time_millis
 from pyfect.duration import Duration
@@ -28,6 +28,7 @@ from pyfect.http.body import HttpBody
 from pyfect.http.client import HttpClient, HttpClientError, HttpClientService
 from pyfect.http.request import HttpClientRequest
 from pyfect.http.response import HttpClientResponse
+from pyfect.logger import Logger, LogLevel, Options
 from pyfect.observability import (
     otlp,
     otlp_exporter,
@@ -36,6 +37,7 @@ from pyfect.observability import (
     otlp_serialization,
     otlp_tracer,
 )
+from pyfect.scope import CloseableScope, Scope, Strategy
 
 from ._otlp import client_layer, collector, with_status
 
@@ -371,6 +373,39 @@ def test_exports_remaining_telemetry_concurrently_and_waits_for_all_requests():
     yield from fx.yield_now()
     assert close_fiber.poll_unsafe() is None
     yield from releases[1].succeed(None)
+    yield from close_fiber.join()
+
+
+@testing.effect
+def test_exports_remaining_telemetry_and_waits_for_all_requests_on_parallel_scope_shutdown():
+    """exports remaining telemetry concurrently and waits for all requests on parallel scope shutdown"""  # noqa: E501
+    scope = fx.CloseableScope("parallel")
+    http, interrupted, releases, started = yield from _controlled_client(2)
+    batches: list[list[int]] = []
+
+    def body(items: list[Any]) -> HttpBody:
+        batches.append([item["value"] for item in items])
+        return http_body.EMPTY
+
+    exporter = yield from _make_exporter(http, max_batch_size=2, body=body).pipe(
+        fx.scope.provide(scope)
+    )
+    exporter.push({"value": 1})
+    exporter.push({"value": 2})
+    yield from started[0].wait()
+    exporter.push({"value": 3})
+
+    close_fiber = yield from scope.close(fx.Success(None)).fork()
+    yield from started[1].wait()
+    assert (yield from interrupted.get()) == 0
+    assert batches == [[1, 2], [3]]
+
+    # Complete out of order: finishing batch 1 must not let shutdown return before batch 0.
+    yield from releases[1].succeed(None)
+    yield from _yield_now_n(3)
+    assert close_fiber.poll_unsafe() is None
+
+    yield from releases[0].succeed(None)
     yield from close_fiber.join()
 
 
@@ -884,3 +919,189 @@ def test_a_push_after_the_disabled_window_ends_it():
         assert len(seen.requests) == 2
 
     yield from _with_flusher(program, http)
+
+
+_STRATEGIES: tuple[Strategy, ...] = ("sequential", "parallel")
+
+
+def _recording_flusher(events: list[str]) -> otlp_exporter.FlusherService:
+    """Records when the exporter registers and when its registration is removed."""
+
+    def register(run: fx.Effect[None]) -> fx.Effect[None, Never, Scope]:
+        return fx.sync(lambda: events.append("registered")).and_then(
+            fx.scope.add_finalizer(lambda _: fx.sync(lambda: events.append("unregistered")))
+        )
+
+    return otlp_exporter.FlusherService(flush=fx.void, register=register)
+
+
+@pytest.mark.parametrize("strategy", _STRATEGIES)
+@pytest.mark.parametrize("interval", ["1 hour", duration.infinity], ids=["finite", "infinite"])
+@testing.effect
+def test_the_exporter_is_one_finalizer_of_its_scope(strategy: Strategy, interval: DurationInput):
+    """Not an Effect title: the exports, shutdown, timer and flusher registration close as one
+    sequential group, whatever the scope's strategy."""
+    scope = CloseableScope(strategy)
+    http, _, _, _ = yield from _controlled_client(0)
+    events: list[str] = []
+    exporter = _make_exporter_raw(10, None, interval).pipe(fx.provide_service(HttpClient, http))
+    yield from exporter.pipe(
+        fx.provide_service(otlp_exporter.Flusher, _recording_flusher(events))
+    ).pipe(fx.scope.provide(scope))
+    assert scope.finalizer_count == 1
+    assert events == ["registered"]
+
+    yield from scope.close(fx.Success(None))
+    assert scope.finalizer_count == 0
+    assert events == ["registered", "unregistered"]
+
+
+@pytest.mark.parametrize("strategy", _STRATEGIES)
+@testing.effect
+def test_an_exporter_made_in_a_closed_scope_leaves_nothing_behind(strategy: Strategy):
+    """Not an Effect title: its finalizers run as they are added."""
+    scope = CloseableScope(strategy)
+    yield from scope.close(fx.Success(None))
+    http, _, _, _ = yield from _controlled_client(0)
+    events: list[str] = []
+    exporter = _make_exporter_raw(10).pipe(fx.provide_service(HttpClient, http))
+    yield from exporter.pipe(
+        fx.provide_service(otlp_exporter.Flusher, _recording_flusher(events))
+    ).pipe(fx.scope.provide(scope))
+    assert scope.finalizer_count == 0
+    assert events == ["registered", "unregistered"]
+
+
+@pytest.mark.parametrize("strategy", _STRATEGIES)
+@testing.effect
+def test_shutdown_stops_the_timer_before_the_final_export(strategy: Strategy):
+    """Not an Effect title: in a sequential scope the exporter also closes between the
+    finalizers added after it and those added before it."""
+    scope = CloseableScope(strategy)
+    http, interrupted, releases, started = yield from _controlled_client(2)
+    events: list[str] = []
+
+    def note(event: str) -> fx.Effect[None]:
+        return scope.add_finalizer(lambda _: fx.sync(lambda: events.append(event)))
+
+    def body(items: list[Any]) -> tuple[HttpBody, fx.Effect[None]]:
+        events.append("export")
+        return http_body.EMPTY, fx.sync(lambda: events.append("exported"))
+
+    yield from note("before")
+    yield from (
+        otlp_exporter.make(
+            label="OtlpExporterTest",
+            url="http://localhost:4318/v1/metrics",
+            headers=None,
+            export_interval="1 second",
+            max_batch_size="disabled",
+            body=body,
+            shutdown_timeout="10 seconds",
+            export_empty=True,
+        )
+        .pipe(fx.provide_service(HttpClient, http))
+        .pipe(fx.provide_service(otlp_exporter.Flusher, _recording_flusher(events)))
+        .pipe(fx.scope.provide(scope))
+    )
+    yield from note("after")
+
+    close_fiber = yield from scope.close(fx.Success(None)).fork()
+    yield from started[0].wait()
+    # A timer still running would export each second, even with nothing buffered.
+    yield from testing.adjust("5 seconds")
+    assert not (yield from started[1].is_done())
+    assert close_fiber.poll_unsafe() is None
+    yield from releases[0].succeed(None)
+    yield from close_fiber.join()
+
+    assert (yield from interrupted.get()) == 0
+    exporter_events = [event for event in events if event not in ("before", "after")]
+    assert exporter_events == ["registered", "unregistered", "export", "exported"]
+    if strategy == "sequential":
+        assert events == ["registered", "after", "unregistered", "export", "exported", "before"]
+
+
+@testing.effect
+def test_parallel_shutdown_waits_for_its_exports_beside_other_finalizers():
+    """Not an Effect title: the scope's other finalizers don't wait for the exporter, and the
+    timeout still interrupts an export that does not finish."""
+    scope = CloseableScope("parallel")
+    http, interrupted, _, started = yield from _controlled_client(1)
+    others: list[str] = []
+    yield from scope.add_finalizer(lambda _: fx.sync(lambda: others.append("before")))
+    exporter = yield from _make_exporter(http).pipe(fx.scope.provide(scope))
+    yield from scope.add_finalizer(lambda _: fx.sync(lambda: others.append("after")))
+    exporter.push({"value": 1})
+    yield from started[0].wait()
+
+    close_fiber = yield from scope.close(fx.Success(None)).fork()
+    yield from testing.adjust("999 millis")
+    assert sorted(others) == ["after", "before"]
+    assert close_fiber.poll_unsafe() is None
+    assert (yield from interrupted.get()) == 0
+
+    yield from testing.adjust("1 millis")
+    yield from close_fiber.join()
+    assert (yield from interrupted.get()) == 1
+
+
+@pytest.mark.parametrize("strategy", _STRATEGIES)
+@testing.effect
+def test_the_client_body_and_logger_run_in_the_callers_scope(strategy: Strategy):
+    """Not an Effect title: on a full batch, on the interval and at shutdown, so what the client
+    adds to its scope is released with the caller's."""
+    scope = CloseableScope(strategy)
+    ran_in: list[tuple[str, CloseableScope | None]] = []
+    released: list[int] = []
+    statuses = [200, 200, 400]
+
+    def saw(part: str) -> fx.Effect[Any, Any, Any]:
+        return Scope().map(lambda current: ran_in.append((part, current)))
+
+    def post(requests: fx.Effect[HttpClientRequest, Any, Any]) -> fx.Effect[Any, Any, Any]:
+        @fx.gen
+        def send():
+            request = yield from requests
+            yield from saw("client")
+            status = statuses.pop(0)
+            number = 3 - len(statuses)
+            yield from fx.scope.add_finalizer(lambda _: fx.sync(lambda: released.append(number)))
+            return response.make(request, status=status)
+
+        return send
+
+    def log(options: Options) -> None:
+        if options.log_level == LogLevel.WARN:
+            context = options.fiber._context  # pyright: ignore[reportPrivateUsage]
+            ran_in.append(("logger", context.get_or_none(Scope)))
+
+    exporter = yield from (
+        otlp_exporter.make(
+            label="OtlpExporterTest",
+            url="http://localhost:4318/v1/logs",
+            headers=None,
+            export_interval="1 second",
+            max_batch_size=2,
+            body=lambda _: (http_body.EMPTY, saw("body")),
+            shutdown_timeout="1 second",
+        )
+        .pipe(fx.provide_service(HttpClient, client.make_with(post, fx.succeed)))
+        .pipe(layer.provide(otlp_exporter.layer_flusher))
+        .pipe(fx.provide(logger.layer([Logger.make(log)])))
+        .pipe(fx.scope.provide(scope))
+    )
+    exporter.push({"value": 1})
+    exporter.push({"value": 2})
+    yield from _yield_now_n(3)
+    exporter.push({"value": 3})
+    yield from testing.adjust("1 second")
+    assert statuses == [400]
+    assert scope.finalizer_count == 3
+    assert released == []
+
+    exporter.push({"value": 4})
+    yield from scope.close(fx.Success(None))
+    assert sorted(released) == [1, 2, 3]
+    assert [part for part, _ in ran_in] == ["client", "body", "client", "body", "client", "logger"]
+    assert all(current is scope for _, current in ran_in)

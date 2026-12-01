@@ -53,7 +53,7 @@ from pyfect.layer import Layer
 from pyfect.logger import log_warning
 from pyfect.result import Ok
 from pyfect.schedule import Metadata, forever
-from pyfect.scope import Scope, add_finalizer
+from pyfect.scope import CloseableScope, Scope, add_finalizer, provide
 
 __all__ = [
     "Compression",
@@ -232,6 +232,20 @@ class _Timer:
         return run
 
 
+def _export_scope(outer: CloseableScope) -> Effect[tuple[CloseableScope, FiberSet[None, Never]]]:
+    """A sequential child of ``outer`` for the exporter's finalizers, and its exports: a
+    parallel ``outer`` would interrupt the exports while shutdown waits for them (Effect
+    #10887). Uninterruptible, so an interrupted build never leaves an empty child."""
+
+    @gen
+    def build():
+        inner = yield from outer.fork("sequential")
+        export_fibers = yield from FiberSet[None, Never].make().pipe(provide(inner))
+        return inner, export_fibers
+
+    return build.uninterruptible()
+
+
 def make(
     *,
     url: str,
@@ -308,7 +322,9 @@ def make(
             .annotate_logs({"package": "pyfect", "module": label})
         )
 
-        export_fibers = yield from FiberSet[None, Never].make()
+        # Only the exporter's own finalizers go in ``inner``: its exports still run with the
+        # caller's services, so what the client or body adds to its ``Scope`` goes to the outer.
+        inner, export_fibers = yield from _export_scope((yield from Scope()))
         fork_export = yield from export_fibers.runtime()
 
         def shut_down() -> Effect[None]:
@@ -317,7 +333,7 @@ def make(
             fork_export(run_export)
             return export_fibers.await_empty()
 
-        yield from add_finalizer(
+        yield from inner.add_finalizer(
             lambda _exit: suspend(shut_down).ignore().interruptible().timeout_option(timeout)
         )
 
@@ -326,14 +342,13 @@ def make(
         # shutdown flush.
         # An infinite interval never fires: no loop waits for it (Effect #10556).
         if interval.is_finite():
-            scope = yield from Scope()
             yield from timer.loop(
                 interval, export_fibers.run(run_export), lambda: bool(buffer)
-            ).fork_in(scope)
+            ).fork_in(inner)
         export_now = run_export.and_then(sync(lambda: timer.disarm_if_empty(bool(buffer))))
 
         flusher = yield from Flusher()
-        yield from flusher.register(export_now)
+        yield from flusher.register(export_now).pipe(provide(inner))
 
         def push(item: Any) -> None:
             # With no idle timer, the next push ends the disabled window.

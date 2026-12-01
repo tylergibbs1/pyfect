@@ -27,7 +27,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "bounds pending queue separately from in-flight batches and caps concurrency including retries",  # noqa: E501
         "drains in-flight and pre-flush items across out-of-order completion without cancelling",
         "drains pushed items and still exports empty snapshots when exportEmpty is enabled",
-        "exports remaining telemetry concurrently and waits for all requests on parallel scope shutdown",  # noqa: E501
         "returns from scope close at shutdownTimeout even with an uninterruptible client",
         "serializes overlapping timer and threshold exports when concurrency is 1",
         "waits for a healthy in-flight sibling on flush and shutdown \x00 cooldown",
