@@ -310,7 +310,7 @@ def make(
 
         def disable(cause: Cause[object]) -> Effect[None]:
             nonlocal disabled_until, buffer
-            if disabled_until is not None:
+            if is_disabled():
                 return succeed(None)
             disabled_until = now_millis_unsafe(clock) + _DISABLED_MILLIS
             buffer = []
@@ -328,7 +328,7 @@ def make(
         fork_export = yield from export_fibers.runtime()
 
         def shut_down() -> Effect[None]:
-            if disabled_until is not None:
+            if is_disabled():
                 return succeed(None)
             fork_export(run_export)
             return export_fibers.await_empty()

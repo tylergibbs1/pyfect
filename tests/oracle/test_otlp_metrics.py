@@ -471,3 +471,34 @@ def test_exports_negative_updates_as_deltas():
         for body in exported.json()
     ]
     assert values == [5, -2, 4]
+
+
+@pytest.mark.parametrize(("waited", "values"), [("59999 millis", [5]), ("60 seconds", [5, 7])])
+@testing.effect
+def test_shutdown_exports_the_final_snapshot_once_a_cooldown_has_expired(
+    waited: str, values: list[int]
+):
+    """Not an Effect title: shutdown skips the final export only during the 60 seconds, though
+    nothing else has ended them."""
+    seen = Collector()
+
+    def answer(request: HttpClientRequest) -> HttpClientResponse:
+        seen.requests.append(request)
+        return response.make(request, status=400 if len(seen.requests) == 1 else 200)
+
+    _, http = collector(answer)
+
+    @fx.gen
+    def program():
+        counter = metric.counter("final_counter")
+        yield from counter.update(5)
+        flusher = yield from otlp_exporter.Flusher()
+        yield from flusher.flush
+        yield from counter.update(2)
+        yield from testing.adjust(waited)
+
+    yield from program.pipe(layer.provide(_layer(http, "cumulative", "1 hour"))).pipe(
+        fx.provide_service(metric.MetricRegistry, {})
+    )
+    points = [_find_metric(body, "final_counter")["sum"]["dataPoints"][0] for body in seen.json()]
+    assert [point["asDouble"] for point in points] == values

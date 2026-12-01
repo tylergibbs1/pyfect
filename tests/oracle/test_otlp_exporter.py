@@ -1105,3 +1105,68 @@ def test_the_client_body_and_logger_run_in_the_callers_scope(strategy: Strategy)
     assert sorted(released) == [1, 2, 3]
     assert [part for part, _ in ran_in] == ["client", "body", "client", "body", "client", "logger"]
     assert all(current is scope for _, current in ran_in)
+
+
+@pytest.mark.parametrize(
+    ("waited", "warned", "left"),
+    [("59999 millis", 1, "1 millis"), ("60 seconds", 2, "60 seconds")],
+    ids=["live", "expired"],
+)
+@testing.effect
+def test_a_late_failure_starts_a_new_cooldown_only_once_the_last_has_expired(
+    waited: str, warned: int, left: str
+):
+    """Not an Effect title: an export in flight since before the cooldown fails ``waited`` after
+    it started. During it, the cooldown neither restarts nor warns again; once it has expired, a
+    new one starts with a warning, even with no push or export in between."""
+    scope = CloseableScope()
+    release = yield from fx.Deferred[None].make()
+    attempts = 0
+    warnings: list[Options] = []
+
+    def post(
+        requests: fx.Effect[HttpClientRequest, Any, Any],
+    ) -> fx.Effect[HttpClientResponse, HttpClientError]:
+        @fx.gen
+        def send():
+            nonlocal attempts
+            request = yield from requests
+            attempts += 1
+            if attempts == 1:
+                yield from release.wait()
+            return response.make(request, status=400 if attempts <= 2 else 200)
+
+        return send
+
+    def log(options: Options) -> None:
+        if options.log_level == LogLevel.WARN:
+            warnings.append(options)
+
+    exporter = yield from (
+        _make_exporter(client.make_with(post, fx.succeed))
+        .pipe(fx.provide(logger.layer([Logger.make(log)])))
+        .pipe(fx.scope.provide(scope))
+    )
+    exporter.push({"value": 1})
+    exporter.push({"value": 2})
+    yield from _yield_now_n(3)
+    assert (attempts, len(warnings)) == (2, 1)
+
+    yield from testing.adjust(waited)
+    yield from release.succeed(None)
+    yield from _yield_now_n(3)
+    assert (attempts, len(warnings)) == (2, warned)
+
+    # Dropped until the cooldown ends, to the millisecond.
+    before_end = duration.from_input_unsafe(left).subtract(duration.millis(1))
+    yield from testing.adjust(before_end)
+    exporter.push({"value": 3})
+    yield from _yield_now_n(3)
+    assert attempts == 2
+
+    yield from testing.adjust("1 millis")
+    exporter.push({"value": 4})
+    yield from _yield_now_n(3)
+    assert (attempts, len(warnings)) == (3, warned)
+    yield from scope.close(fx.Success(None))
+    assert attempts == 3
