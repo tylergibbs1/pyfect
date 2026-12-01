@@ -87,12 +87,17 @@ def test_a_nested_program_strategy_has_a_short_repr():
     assert len(repr(nested)) < 20_000
 
 
+def _exit(*reasons: str) -> program.Json:
+    """A failed exit whose cause has ``reasons``: "interrupt", "die:d1" or "fail:e1"."""
+    cause: list[program.Json] = [reason.split(":") for reason in reasons]  # pyright: ignore[reportAssignmentType]
+    return {"cause": cause}
+
+
 def _answer(
     *reasons: str, log: list[program.Json] | None = None, stuck: bool = True
 ) -> program.Json:
-    """An answer whose cause has ``reasons``: "interrupt", "die:d1" or "fail:e1"."""
-    cause: list[program.Json] = [reason.split(":") for reason in reasons]  # pyright: ignore[reportAssignmentType]
-    return {"exit": {"cause": cause}, "log": log or [], "stuck": stuck}
+    """An answer whose exit is ``_exit(*reasons)``."""
+    return {"exit": _exit(*reasons), "log": log or [], "stuck": stuck}
 
 
 # A starved fiber interrupted after a race decided on a defect: Effect auto-yields holding
@@ -243,3 +248,155 @@ def test_a_missing_interrupt_is_a_difference():
     assert oracle.difference(case, _answer("interrupt", "interrupt", stuck=False)) is not None
     assert oracle.difference(_DECIDED_INTERRUPT, _answer("interrupt", "interrupt")) is None
     assert oracle.difference(_DECIDED_INTERRUPT, _answer(*["interrupt"] * 3)) is not None
+
+
+def _logged(decided: str) -> oracle.Case:
+    """``use``'s race is decided in the step that pauses, and only the release's log shows it:
+    the release's exit has what pyfect keeps, and the program's own exit is Effect's."""
+    race: program.Json = {"op": "RaceAll", "id": 3, "items": [{"op": decided, "id": 4}]}
+    return oracle.case_from_json(
+        {
+            "program": {
+                "op": "AcquireUseRelease",
+                "id": 1,
+                "acquire": {"op": "Log", "id": 2},
+                "use": race,
+                "release": {"op": "Log", "id": 5},
+            },
+            "budget": 9,
+        }
+    )
+
+
+_LOGGED_INTERRUPT = _logged("Interrupt")
+
+
+@pytest.mark.parametrize("decided", ["Interrupt", "Fail", "Die"])
+def test_a_decided_failure_kept_in_a_logged_exit_is_accepted(decided: str):
+    case = _logged(decided)
+    effect = dict(_CORPUS)[case]
+    mine = interpret.answer(*case)
+    assert isinstance(mine, dict) and isinstance(effect, dict)
+    assert mine["exit"] == effect["exit"]
+    assert mine["log"] != effect["log"]
+    oracle.PARITY_149.clear()
+    assert oracle.difference(case, effect) is None
+    assert {json.dumps(oracle.case_json(case))} == oracle.PARITY_149
+
+
+def _release(*reasons: str, name: str = "release") -> program.Json:
+    return [1, "", 1, name, _exit(*reasons)]
+
+
+def test_only_the_causes_of_logged_exits_may_differ():
+    """Each must have the accepted shape, and all else must be the same."""
+    accepted = oracle.parity_149
+    log: program.Json = [0, "", 2, "log", None]
+    kept, dropped = _release("die:d1", "interrupt"), _release("interrupt")
+
+    def answers(mine: list[program.Json], effect: list[program.Json]) -> bool:
+        return accepted(_answer("interrupt", log=mine), _answer("interrupt", log=effect))
+
+    assert answers([log, kept], [log, dropped])
+    assert answers(
+        [[1, "", 1, "woke", [0, _exit("fail:e1", "interrupt")]]],
+        [[1, "", 1, "woke", [0, _exit("interrupt")]]],
+    )
+    assert not answers([kept], [log, dropped])  # a missing entry
+    assert not answers([kept, log], [log, dropped])  # another order
+    assert not answers([log, kept, log], [log, dropped])
+    assert not answers([kept, _release("interrupt", "die:d1")], [dropped, dropped])  # one bad cause
+    assert not answers([dropped], [_release("die:d1", "interrupt")])  # fewer reasons
+    # Beside a cause that may differ, an exit that succeeds in one of them, or another detail.
+    done: program.Json = [2, "", 3, "exit", {"ok": 1}]
+    failed: program.Json = [2, "", 3, "exit", _exit("die:d1", "interrupt")]
+    assert not answers([kept, failed], [dropped, done])
+    assert not answers([kept, done], [dropped, failed])
+    assert not answers([kept, [2, "", 3, "took", 1]], [dropped, [2, "", 3, "took", 2]])
+    final: program.Json = {"exit": {"ok": 1}, "log": [kept], "stuck": True}
+    assert not accepted(final, _answer("interrupt", log=[dropped]))
+    assert not answers([kept], [_release("interrupt", name="exit")])
+    for at, other in ((0, 2), (1, "0/"), (2, 9)):
+        moved: list[program.Json] = [1, "", 1, "release", _exit("interrupt")]
+        moved[at] = other
+        assert not answers([kept], [moved])
+    assert not answers(
+        [[1, "", 1, "woke", [0, _exit("die:d1", "interrupt")]]],
+        [[1, "", 1, "woke", [1, _exit("interrupt")]]],
+    )
+
+
+def test_a_logged_exit_that_differs_in_another_way_is_a_difference():
+    effect = dict(_CORPUS)[_LOGGED_INTERRUPT]
+    assert isinstance(effect, dict)
+    log = effect["log"]
+    assert isinstance(log, list)
+    assert oracle.difference(_LOGGED_INTERRUPT, effect) is None
+    assert oracle.difference(_LOGGED_INTERRUPT, {**effect, "log": log[:-1]}) is not None
+    assert oracle.difference(_LOGGED_INTERRUPT, {**effect, "log": log[::-1]}) is not None
+    # The release's exit in Effect's answer ended some other way, the final exit the same.
+    other: list[program.Json] = [
+        [*entry[:4], _exit("fail:e1")]
+        if isinstance(entry, list) and entry[3] == "release"
+        else entry
+        for entry in log
+    ]
+    assert oracle.difference(_LOGGED_INTERRUPT, {**effect, "log": other}) is not None
+
+
+def test_an_unrelated_interrupt_in_a_logged_exit_is_a_difference(monkeypatch: pytest.MonkeyPatch):
+    """It has the accepted shape, so only the run without the hold, which has it too, tells."""
+    effect = dict(_CORPUS)[_LOGGED_INTERRUPT]
+    assert isinstance(effect, dict)
+    cause_json = interpret.cause_json
+    released: list[bool] = []
+
+    def with_unrelated(cause: Cause[object]) -> program.Json:
+        # The release's exit is the first one the run reports.
+        first = not released
+        released.append(True)
+        return cause_json(Cause((Interrupt(-1), *cause.reasons)) if first else cause)
+
+    def observe(expr: program.Expr, budget: int) -> interpret.Observed:
+        released.clear()
+        return interpret.observe(expr, budget)
+
+    monkeypatch.setattr(interpret, "cause_json", with_unrelated)
+    monkeypatch.setattr(oracle, "observe", observe)
+    found = observe(*_LOGGED_INTERRUPT)
+    assert oracle.parity_149(found.answer, effect)
+    assert not found.repeats_an_interrupt()
+    assert oracle.difference(_LOGGED_INTERRUPT, effect) is not None
+
+
+def test_an_interrupt_repeated_in_a_logged_exit_is_a_difference(monkeypatch: pytest.MonkeyPatch):
+    """The same fault as in the final exit: without the hold the answers agree."""
+    merge = Cause[object].add_interrupts
+
+    def twice(cause: Cause[object], interrupts: Cause[Never]) -> Cause[object]:
+        merged = merge(cause, interrupts)
+        return merged if merged is cause else Cause((*merged.reasons, *interrupts.reasons))
+
+    monkeypatch.setattr(Cause, "add_interrupts", twice)
+    effect = dict(_CORPUS)[_LOGGED_INTERRUPT]
+    with interpret.dropping_decided():
+        assert interpret.answer(*_LOGGED_INTERRUPT) == effect
+    found = interpret.observe(*_LOGGED_INTERRUPT)
+    assert oracle.parity_149(found.answer, effect)
+    assert found.repeats_an_interrupt()
+    assert oracle.difference(_LOGGED_INTERRUPT, effect) is not None
+
+
+def test_one_fibers_interrupt_in_two_exits_is_no_repeat():
+    """A release and the program can each end with it: each cause is checked alone."""
+    ended = interpret.exit_json(fx.Failure(Cause((Interrupt(7),))))
+    twice = interpret.exit_json(fx.Failure(Cause((Interrupt(7), Interrupt(7)))))
+
+    def observed(final: program.Json, logged: program.Json) -> interpret.Observed:
+        return interpret.Observed(
+            {"exit": final, "log": [[0, "", 1, "release", [0, logged]]], "stuck": False}, None
+        )
+
+    assert not observed(ended, ended).repeats_an_interrupt()
+    assert observed(ended, twice).repeats_an_interrupt()
+    assert observed(twice, ended).repeats_an_interrupt()
