@@ -4,12 +4,9 @@ export. Its state is in closures, so the shared-state scan does not see it."""
 from __future__ import annotations
 
 import json
-import threading
 from collections import Counter
 from collections.abc import Callable
 from typing import Any
-
-from _timing import HANG_SECONDS
 
 import pyfect as fx
 from pyfect import layer
@@ -25,7 +22,6 @@ from ._hammer import THREADS, Case, expect, on_threads
 
 ITEMS = 500
 FLUSH_EVERY = 25
-ROUNDS = 300
 
 
 def _make(
@@ -87,21 +83,4 @@ def _shared_exporter() -> list[str]:
     )
 
 
-def _timer_with_items_waiting() -> list[str]:
-    def work(i: int) -> None:
-        arrived = threading.Semaphore(0)
-        scope = fx.CloseableScope()
-        exporter, _ = _make(scope, 100, lambda items: arrived.release(len(items)))
-        for n in range(ROUNDS):
-            # Pushed as the timer finishes the export before: nothing else can send it.
-            exporter.push(n)
-            assert arrived.acquire(timeout=HANG_SECONDS), f"item {n} has no timer"
-        fx.run_blocking(scope.close(fx.Success(None)))
-
-    return on_threads(work)
-
-
-CASES = [
-    Case("OtlpExporter", (Exporter,), _shared_exporter),
-    Case("OtlpExporter timer", (Exporter,), _timer_with_items_waiting),
-]
+CASES = [Case("OtlpExporter", (Exporter,), _shared_exporter)]

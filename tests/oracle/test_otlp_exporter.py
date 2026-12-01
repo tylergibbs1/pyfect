@@ -33,6 +33,7 @@ from pyfect.http.body import HttpBody
 from pyfect.http.client import HttpClient, HttpClientError, HttpClientService
 from pyfect.http.request import HttpClientRequest
 from pyfect.http.response import HttpClientResponse
+from pyfect.latch import Latch
 from pyfect.logger import Logger, LogLevel, Options
 from pyfect.observability import (
     otlp,
@@ -1396,3 +1397,138 @@ def test_an_item_whose_destructor_pushes_is_sent_and_so_is_what_it_pushed():
         exporter.push("after")
         flush()
     assert sent == ["exported", "from exported", "after"]
+
+
+def _batches_to(sent: list[list[Any]]) -> Callable[[list[Any]], HttpBody]:
+    def body(items: list[Any]) -> HttpBody:
+        sent.append(items)
+        return http_body.EMPTY
+
+    return body
+
+
+def _latch_opened_by_pushing(exporter: otlp_exporter.Exporter, item: Any) -> Latch:
+    """Push ``item``; the latch that starts the interval. ``push`` is plain code, so nothing
+    else has run when the first latch opens: that opening is the push's own."""
+    opened: list[Latch] = []
+    real = Latch.open_unsafe
+
+    def open_unsafe(self: Latch) -> bool:
+        opened.append(self)
+        return real(self)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Latch, "open_unsafe", open_unsafe)
+        exporter.push(item)
+    return opened[0]
+
+
+@contextmanager
+def _just_before_closing(latch: Latch, act: Callable[[], None]) -> Generator[None]:
+    """Run ``act`` once, as the block first closes ``latch``, just before it closes: where
+    another thread's push can land. Fails if the block never closes it."""
+    acted = 0
+    real = Latch.close_unsafe
+
+    def close_unsafe(self: Latch) -> bool:
+        nonlocal acted
+        if self is latch and not acted:
+            acted += 1
+            act()
+        return real(self)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Latch, "close_unsafe", close_unsafe)
+        yield
+    assert acted == 1
+
+
+@testing.effect
+def test_an_item_pushed_as_the_timer_stops_is_sent_an_interval_later():
+    """Not an Effect title: the timer's export has emptied the buffer, and another thread's push
+    lands just before the timer stops. Nothing else is pushed, flushed or closed."""
+    sent: list[list[Any]] = []
+    _, http = collector()
+
+    @fx.gen
+    def program():
+        exporter = yield from _make_exporter_raw(10, _batches_to(sent), "5 seconds")
+        latch = _latch_opened_by_pushing(exporter, "A")
+
+        def push() -> None:
+            assert sent == [["A"]]
+            exporter.push("X")
+
+        with _just_before_closing(latch, push):
+            yield from testing.adjust("5 seconds")
+        yield from testing.adjust("4999 millis")
+        assert sent == [["A"]]
+        yield from testing.adjust("1 millis")
+        assert sent == [["A"], ["X"]]
+
+    yield from _with_flusher(program, http)
+
+
+@testing.effect
+def test_an_item_pushed_as_a_flush_stops_the_timer_is_sent_when_its_interval_ends():
+    """Not an Effect title: a flush 2 seconds into the interval has emptied the buffer, and
+    another thread's push lands just before the flush stops the timer. The item goes out when
+    the interval ends, not before."""
+    sent: list[list[Any]] = []
+    _, http = collector()
+
+    @fx.gen
+    def program():
+        exporter = yield from _make_exporter_raw(10, _batches_to(sent), "5 seconds")
+        flusher = yield from otlp_exporter.Flusher()
+        latch = _latch_opened_by_pushing(exporter, "A")
+        yield from testing.adjust("2 seconds")
+
+        def push() -> None:
+            assert sent == [["A"]]
+            exporter.push("X")
+
+        with _just_before_closing(latch, push):
+            yield from flusher.flush
+        yield from testing.adjust("2999 millis")
+        assert sent == [["A"]]
+        yield from testing.adjust("1 millis")
+        assert sent == [["A"], ["X"]]
+
+    yield from _with_flusher(program, http)
+
+
+@testing.effect
+def test_a_push_buffers_its_item_before_it_starts_the_timer():
+    """Not an Effect title: another thread's flush lands just after a push has started the
+    timer. Nothing else is pushed, flushed or closed, and the item is sent."""
+    sent: list[list[Any]] = []
+    _, http = collector()
+
+    @fx.gen
+    def program():
+        exporter = yield from _make_exporter_raw(10, _batches_to(sent), "5 seconds")
+        flusher = yield from otlp_exporter.Flusher()
+        latch = _latch_opened_by_pushing(exporter, "A")
+        yield from testing.adjust("5 seconds")
+        assert sent == [["A"]]
+
+        flushes = 0
+        real = Latch.open_unsafe
+
+        def open_unsafe(self: Latch) -> bool:
+            nonlocal flushes
+            opened = real(self)
+            if self is latch and not flushes:
+                flushes += 1
+                fx.run_sync(flusher.flush)
+            return opened
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Latch, "open_unsafe", open_unsafe)
+            exporter.push("X")
+        assert flushes == 1
+        yield from testing.adjust("5 seconds")
+        assert sent == [["A"], ["X"]]
+
+    yield from _with_flusher(program, http)
