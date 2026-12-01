@@ -40,7 +40,7 @@ from pyfect.cluster._sql_keys import MSSQL_EXACT_TEXT, key_in
 from pyfect.cluster.cluster_error import PersistenceError
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.envelope import Encoded as EnvelopeEncoded
-from pyfect.cluster.envelope import ShardIdEncoded
+from pyfect.cluster.envelope import PartialRequestEncoded, ShardIdEncoded
 from pyfect.cluster.machine_id import MachineId
 from pyfect.cluster.message_storage import (
     SAVE_SUCCESS,
@@ -124,21 +124,26 @@ def _reply_from_row(row: Row) -> Encoded:
     return chunk
 
 
+def _request_from_row(row: Row) -> PartialRequestEncoded:
+    envelope: Any = {
+        "_tag": "Request",
+        "requestId": _str(row["id"]),
+        "address": _address(row),
+        "tag": row["tag"],
+        "payload": _parse(str(row["payload"])),
+        "headers": _parse(str(row["headers"])),
+    }
+    if row["trace_id"]:
+        envelope["traceId"] = row["trace_id"]
+        envelope["spanId"] = row["span_id"]
+        envelope["sampled"] = bool(row["sampled"])
+    return envelope
+
+
 def _message_from_row(row: Row) -> EncodedMessage:
     kind = int(str(row["kind"]))
     if kind == _REQUEST:
-        envelope: Any = {
-            "_tag": "Request",
-            "requestId": _str(row["id"]),
-            "address": _address(row),
-            "tag": row["tag"],
-            "payload": _parse(str(row["payload"])),
-            "headers": _parse(str(row["headers"])),
-        }
-        if row["trace_id"]:
-            envelope["traceId"] = row["trace_id"]
-            envelope["spanId"] = row["span_id"]
-            envelope["sampled"] = bool(row["sampled"])
+        envelope = _request_from_row(row)
         last: Encoded | None = None
         if row["reply_reply_id"]:
             last = {
@@ -220,6 +225,11 @@ class _Storage:
         self.update_lock: Fragment = sql.on_dialect_or_else(
             mssql=lambda: sql.literal("WITH (UPDLOCK)"), or_else=lambda: sql.literal("")
         )
+        # At MySQL's default REPEATABLE READ a plain SELECT reads the transaction's
+        # snapshot, and misses a conflicting row committed after it began.
+        self.missed_duplicate_lock: Fragment | None = sql.on_dialect_or_else(
+            mysql=lambda: sql.literal("LOCK IN SHARE MODE"), or_else=lambda: None
+        )
         # Like update_lock and for_update, but skips locked rows. REPEATABLEREAD keeps
         # SQL Server's READPAST valid at any session isolation level.
         self.skip_locked_hint: Fragment = sql.on_dialect_or_else(
@@ -246,6 +256,7 @@ class _Storage:
             )
         else:
             message_columns = "m.*"
+        self.message_columns = sql.unsafe(message_columns)
         self.id_column = sql.unsafe(self._id_as("id", "id"))
         self.reply_columns = sql.unsafe(
             f"{self._id_as('id', 'id')}, kind, {self._id_as('request_id', 'request_id')}, "
@@ -333,13 +344,16 @@ class _Storage:
                     "reply_id": None,
                 }
 
-    def select_by_message_id(self, message_id: str) -> Effect[Sequence[Row], SqlError]:
+    def select_by_message_id(
+        self, message_id: str, lock: Fragment | None = None
+    ) -> Effect[Sequence[Row], SqlError]:
         return self.sql(
-            "SELECT {} FROM {} m LEFT JOIN {} r ON r.id = m.last_reply_id WHERE {}",
+            "SELECT {} FROM {} m LEFT JOIN {} r ON r.id = m.last_reply_id WHERE {} {}",
             self.duplicate_columns,
             self.messages,
             self.replies,
             key_equals(self.sql, "m.message_id", message_id),
+            self.sql.literal("") if lock is None else lock,
         )
 
     def insert_envelope(
@@ -382,6 +396,20 @@ class _Storage:
             self.select_by_message_id(message_id).tap(lambda _: insert)
         ).retry(times=3)
 
+    def select_duplicate(self, message_id: str) -> Effect[Sequence[Row], SqlError]:
+        """The stored row an insert conflicted with. Effect locks every such
+        row on MySQL; this locks only one the plain read missed. Until its
+        transaction ends, the lock blocks saves of the request's replies:
+        one a caller waits for would hang, and two transactions that each
+        find the duplicate and then reply to it would deadlock."""
+        lock = self.missed_duplicate_lock
+        found = self.select_by_message_id(message_id)
+        if lock is None:
+            return found
+        return found.flat_map(
+            lambda rows: succeed(rows) if rows else self.select_by_message_id(message_id, lock)
+        )
+
     def insert_unless_exists(
         self, message_id: str, insert: Effect[bool, SqlError], attempt: int = 1
     ) -> Effect[Sequence[Row], SqlError]:
@@ -408,7 +436,7 @@ class _Storage:
 
         return insert.flat_map(
             lambda stored: (
-                succeed([]) if stored else self.select_by_message_id(message_id).flat_map(existing)
+                succeed([]) if stored else self.select_duplicate(message_id).flat_map(existing)
             )
         )
 
@@ -849,6 +877,32 @@ class _Storage:
             .map(lambda rows: Snowflake(int(str(rows[0]["id"]))) if rows else None)
         )
 
+    def requests_for_address(
+        self, *, address: EntityAddress, tag: str
+    ) -> Effect[list[PartialRequestEncoded], PersistenceError]:
+        def exact(rows: Sequence[Row]) -> list[PartialRequestEncoded]:
+            # The columns' collations may ignore case, accents or trailing spaces.
+            return [
+                _request_from_row(row)
+                for row in rows
+                if row["entity_type"] == address.entity_type
+                and row["entity_id"] == address.entity_id
+                and row["tag"] == tag
+            ]
+
+        return _refail(
+            self.sql(
+                "SELECT {} FROM {} m WHERE m.entity_type = {} AND m.entity_id = {} "
+                "AND m.tag = {} AND m.kind = {}",
+                self.message_columns,
+                self.messages,
+                address.entity_type,
+                address.entity_id,
+                tag,
+                self.kind_request,
+            ).map(exact)
+        )
+
     def replies_for(self, request_ids: Sequence[str], /) -> Effect[list[Encoded], PersistenceError]:
         # exits, and chunks not acknowledged yet
         sql = self.sql
@@ -1189,11 +1243,14 @@ def _exact_keys_mssql(sql: SqlClientService, table: str) -> Effect[object, SqlEr
     return gen(body)
 
 
-def _retention_index(sql: SqlClientService, table: str) -> Effect[object, SqlError]:
-    """The index of ``delete_processed``'s lookup by entity type and final
-    reply id. Unlike ``_index``, a failure on MySQL fails the migration."""
-    name = f"{table}_retention_idx"
-    columns = "entity_type, processed, last_reply_id"
+def _checked_index(
+    sql: SqlClientService,
+    name: str,
+    table: str,
+    columns: str,
+    mysql_columns: str | None = None,
+) -> Effect[object, SqlError]:
+    """``_index``, but a failure on MySQL fails the migration."""
     if sql.dialect != "mysql":
         return _index(sql, name, table, columns)
 
@@ -1204,7 +1261,7 @@ def _retention_index(sql: SqlClientService, table: str) -> Effect[object, SqlErr
             "CREATE INDEX {} ON {} ({})",
             sql.identifier(name),
             sql.identifier(table),
-            sql.unsafe(columns),
+            sql.unsafe(mysql_columns or columns),
         ).unprepared
 
     return sql(
@@ -1217,9 +1274,9 @@ def _retention_index(sql: SqlClientService, table: str) -> Effect[object, SqlErr
 
 def migrations(*, prefix: str = "cluster") -> migrator.Loader:
     """The message tables' migrations: ``0001`` to ``0003`` are Effect's,
-    ``0004`` is pyfect's, and ``0005`` and ``0006`` are Effect 4.1.4's
-    ``0004_mssql_lookup_indexes`` and ``0005_retention_index``, numbered
-    after pyfect's. PostgreSQL DDL is serialized by the migrator;
+    ``0004`` is pyfect's, and ``0005`` to ``0007`` are Effect's
+    ``0004_mssql_lookup_indexes``, ``0005_retention_index`` and
+    ``0006_address_index``, numbered after pyfect's. PostgreSQL DDL is serialized by the migrator;
     errors propagate (a retry in an aborted transaction cannot succeed).
     Deployed databases have run the earlier migrations: a change to the
     schema is a new one, never an edit of an old one."""
@@ -1289,7 +1346,25 @@ def migrations(*, prefix: str = "cluster") -> migrator.Loader:
 
     def retention_index() -> Generator[Effect[Any, Any, Any], Any]:
         sql = (yield from SqlClient()).without_transforms()
-        yield from _retention_index(sql, messages_table)
+        # Serves delete_processed's lookup by entity type and final reply id.
+        yield from _checked_index(
+            sql,
+            f"{messages_table}_retention_idx",
+            messages_table,
+            "entity_type, processed, last_reply_id",
+        )
+
+    def address_index() -> Generator[Effect[Any, Any, Any], Any]:
+        # Serves requests_for_address and clear_address. On MySQL a prefix of
+        # entity_id keeps the key short; lookups still compare the whole column.
+        sql = (yield from SqlClient()).without_transforms()
+        yield from _checked_index(
+            sql,
+            f"{messages_table}_address_idx",
+            messages_table,
+            "entity_type, entity_id, tag",
+            "entity_type, entity_id(128), tag",
+        )
 
     return migrator.from_record(
         {
@@ -1299,6 +1374,7 @@ def migrations(*, prefix: str = "cluster") -> migrator.Loader:
             "0004_exact_keys": gen(exact_keys),
             "0005_mssql_lookup_indexes": gen(mssql_lookup_indexes),
             "0006_retention_index": gen(retention_index),
+            "0007_address_index": gen(address_index),
         }
     )
 

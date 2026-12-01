@@ -16,7 +16,7 @@ from pyfect.cluster import reply as reply_
 from pyfect.cluster import snowflake
 from pyfect.cluster.cluster_error import PersistenceError
 from pyfect.cluster.entity_address import EntityAddress
-from pyfect.cluster.envelope import AddressEncoded
+from pyfect.cluster.envelope import AddressEncoded, PartialRequestEncoded
 from pyfect.cluster.envelope import Encoded as EnvelopeEncoded
 from pyfect.cluster.message_storage._encoded import (
     DuplicateEncoded,
@@ -184,6 +184,24 @@ class MemoryEncoded:
         def run() -> Snowflake | None:
             entry = self.requests_by_primary_key.get(primary_key)
             return None if entry is None else Snowflake(int(entry.envelope["requestId"]))
+
+        return sync(run)
+
+    def requests_for_address(
+        self, *, address: EntityAddress, tag: str
+    ) -> Effect[list[PartialRequestEncoded], PersistenceError]:
+        def run() -> list[PartialRequestEncoded]:
+            found: list[PartialRequestEncoded] = []
+            for entry in self.requests.values():
+                saved = entry.envelope
+                if (
+                    saved["_tag"] == "Request"
+                    and saved["tag"] == tag
+                    and saved["address"]["entityType"] == address.entity_type
+                    and saved["address"]["entityId"] == address.entity_id
+                ):
+                    found.append(saved)
+            return found
 
         return sync(run)
 

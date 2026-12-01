@@ -202,9 +202,9 @@ class Workflow[P, A, E]:
 
         ``discard=True`` gives the execution id without waiting; the child
         stays linked to its parent workflow for completion wakes and
-        interruption, unless ``detached=True`` too. Do not wait for a
-        detached execution later: executing the same payload joins it,
-        but its completion does not wake the waiting workflow."""
+        interruption, unless ``detached=True`` too, when that call links
+        nothing. A later call for the same execution that is not detached
+        still registers its workflow for a completion wake."""
 
         def body() -> Effect[Any, Any, WorkflowEngine]:
             made = self.payload_schema.__codec__().make(payload)

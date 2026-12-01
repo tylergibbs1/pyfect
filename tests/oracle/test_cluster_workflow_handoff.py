@@ -14,12 +14,13 @@ from pyfect import exit as Exit
 from pyfect import schema as S
 from pyfect import testing
 from pyfect.cluster import runner, runner_address, runner_storage, shard_id
+from pyfect.cluster.cluster_workflow_engine._entities import ParentPayload, ParentRpc
 from pyfect.cluster.entity import Entity
 from pyfect.cluster.runner_storage import RunnerStorage
 from pyfect.cluster.sharding import Sharding
 from pyfect.cluster.sharding import layer as sharding_layer_of
 from pyfect.duration import millis
-from pyfect.workflow import Complete, activity, workflow
+from pyfect.workflow import Complete, Suspended, activity, durable_deferred, workflow
 
 from . import _cluster_workflows as W
 from ._cluster_workflows import advance_until, poll_until
@@ -222,3 +223,160 @@ def test_releases_a_rebalanced_shard_promptly_after_an_in_flight_activity_comple
             assert (yield from shared.join()) == Complete(Exit.succeed("queued"))
 
     yield from body.pipe(fx.provide(layer))
+
+
+class _Wakes:
+    """A message storage that records the executions whose ``resume`` was saved, and holds
+    the listing of a child's parents, once read, until ``release`` opens."""
+
+    def __init__(self, storage: Any, listed: fx.Latch, release: fx.Latch) -> None:
+        self.storage = storage
+        self.listed = listed
+        self.release = release
+        self.resumed: list[str] = []
+
+    def layer(self) -> fx.Layer[Any, Any, Any]:
+        def save_request(message: Any) -> fx.Effect[Any, Any]:
+            if message.envelope.tag == "resume":
+                self.resumed.append(str(message.envelope.address.entity_id))
+            return self.storage.save_request(message)
+
+        def requests_for_address(**options: Any) -> fx.Effect[Any, Any]:
+            found: fx.Effect[Any, Any] = self.storage.requests_for_address(**options)
+            held = self.listed.open().and_then(self.release.wait())
+            return found.flat_map(held.as_)
+
+        return W.storage_layer_of(
+            W.override_storage(
+                self.storage, save_request=save_request, requests_for_address=requests_for_address
+            )
+        )
+
+
+def _register_parent(child: Any, child_id: str, parent: Any, parent_id: str) -> Any:
+    @fx.gen
+    def body():
+        entity = type("ParentEntity", (Entity,), {"parent": ParentRpc}, type=f"Workflow/{child}")
+        client: Any = (yield from entity.client())(child_id)
+        register: fx.Effect[Any, Any, Any] = client.parent.discard(
+            ParentPayload(workflowName=parent, executionId=parent_id)
+        )
+        yield from register
+
+    return body
+
+
+@pytest.mark.parametrize("mode", ["completing", "abandoned"])
+@testing.effect
+def test_a_handoff_neither_loses_a_parents_wake_nor_sends_it_early(mode: str):  # noqa: PLR0915
+    """Not an Effect title: Effect #10885's wakes during #10908's handoff. A child moved to
+    another runner while it completes still wakes every parent, also one that registered
+    after it listed them. A run the handoff abandoned wakes none: the next owner does."""
+    state = _Rebalance(hide_queued=False)
+    listed = yield from fx.Latch.make()
+    unlist = yield from fx.Latch.make(open=mode == "abandoned")
+    started = yield from fx.Latch.make()
+    finish = yield from fx.Latch.make(open=mode == "completing")
+    wakes = _Wakes((yield from W.make_shared_storage()), listed, unlist)
+    gate = durable_deferred.make("HandoffWake/Gate")
+    other = durable_deferred.make("HandoffWake/Other")
+    runs = {"late": 0, "after": 0}
+
+    def make(name: str):
+        return workflow.make(
+            f"HandoffWake/{name}", payload=W.ID, idempotency_key=lambda payload: payload["id"]
+        )
+
+    child, parent, late = make("Child"), make("Parent"), make("Late")
+    slow = activity.make(name="slow", execute=started.open().and_then(finish.wait()))
+
+    def count(name: str) -> fx.Effect[None]:
+        return fx.sync(lambda: runs.__setitem__(name, runs[name] + 1))
+
+    after = activity.make(name="after", execute=count("after"))
+
+    def run_child(_: Any, __: str) -> Any:
+        return gate.wait().and_then(slow).and_then(after)
+
+    def run_parent(_: Any, __: str) -> Any:
+        return child.execute({"id": "shared"})
+
+    def run_late(_: Any, __: str) -> Any:
+        return count("late").and_then(other.wait())
+
+    engine = W.make_test_workflow_engine(
+        sharding_layer=sharding_layer_of.pipe(fx.layer.provide(state.runners())),
+        storage_layer=wakes.layer(),
+        config_overrides={
+            "shards_per_group": 1,
+            "available_shard_groups": ("default",),
+            "assigned_shard_groups": ("default",),
+            "entity_termination_timeout": millis(90_000),
+            "entity_message_poll_interval": millis(10),
+            "refresh_assignments_interval": millis(10),
+        },
+    )
+    workflows = fx.layer.merge(
+        fx.layer.merge(child.to_layer(run_child), parent.to_layer(run_parent)),
+        late.to_layer(run_late),
+    )
+    layer = workflows.pipe(fx.layer.provide_merge(engine))
+
+    @fx.gen
+    def body():
+        sharding = yield from Sharding()
+        shard = shard_id.make("default", 1)
+
+        def owned() -> bool:
+            return sharding.has_shard_id(shard)
+
+        yield from advance_until(owned, "runner must acquire the shard", 0.01, 500)
+        child_id = yield from child.execute({"id": "shared"}, discard=True)
+        yield from poll_until(child, child_id, Suspended)
+        parents: list[str] = []
+        for id in ("a", "b"):
+            parents.append((yield from parent.execute({"id": id}, discard=True)))
+            yield from poll_until(parent, parents[-1], Suspended)
+        late_id = yield from late.execute({"id": "late"}, discard=True)
+        yield from poll_until(late, late_id, Suspended)
+
+        token = gate.token_from_execution_id(workflow=child, execution_id=child_id)
+        yield from gate.succeed(token=token, value=None)
+        reached = listed if mode == "completing" else started
+        yield from advance_until(reached.is_open, f"the child must be {mode}", 0.01, 500)
+        if mode == "completing":
+            register = _register_parent(child.tag, child_id, late.tag, late_id)
+            yield from register.fork_scoped(start_immediately=True)
+            yield from testing.adjust("100 millis")
+        assert wakes.resumed == []
+
+        state.assign_self = False
+        yield from advance_until(lambda: not owned(), "runner must drop the shard", 0.01, 500)
+        yield from testing.adjust("1 second")
+        assert state.releases == [], "the handoff must wait for the child"
+        yield from unlist.open()
+        yield from finish.open()
+        yield from testing.adjust("1 second")
+        assert state.releases != [], "the shard must be released promptly"
+        if mode == "abandoned":
+            assert runs["after"] == 0
+            assert wakes.resumed == [], "an abandoned run must wake no parent"
+
+        state.assign_self = True
+        yield from advance_until(owned, "runner must reacquire the shard", 0.01, 500)
+        for wf, execution_id in [(child, child_id), *((parent, id) for id in parents)]:
+            result = yield from poll_until(wf, execution_id, Complete)
+            assert result == Complete(Exit.succeed(None))
+        assert runs["after"] == 1
+        assert set(parents) <= set(wakes.resumed)
+        if mode == "completing":
+            yield from advance_until(lambda: runs["late"] == 2, "the late parent must wake", 0.01)
+            assert late_id in wakes.resumed
+
+    def let_teardown_finish(exit: Any) -> fx.Effect[None]:
+        # A failure can leave the child holding the shard, and a stalled teardown would hide it.
+        if isinstance(exit, fx.Success):
+            return fx.void
+        return unlist.open().and_then(finish.open()).and_then(testing.adjust("90 seconds"))
+
+    yield from body.on_exit(let_teardown_finish).pipe(fx.provide(layer))

@@ -7,7 +7,7 @@ survives the runner that started it."""
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -32,7 +32,9 @@ from pyfect.cluster.cluster_workflow_engine._entities import (
     DeferredPayload,
     DeferredRpc,
     Parent,
+    ParentPayload,
     ResumePayload,
+    ResumeRpc,
     RunPayload,
     activity_primary_key,
     make_partial_workflow_entity,
@@ -46,8 +48,8 @@ from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.entity_id import EntityId
 from pyfect.cluster.entity_type import EntityType
 from pyfect.cluster.envelope import Interrupt as InterruptEnvelope
+from pyfect.cluster.envelope import PartialRequestEncoded, make_request
 from pyfect.cluster.envelope import Request as EnvelopeRequest
-from pyfect.cluster.envelope import make_request
 from pyfect.cluster.message import OutgoingEnvelope, OutgoingRequest
 from pyfect.cluster.message_storage import MessageStorage, MessageStorageService
 from pyfect.cluster.reply import with_exit_schema
@@ -167,6 +169,14 @@ def _retry_persistence[A](make: Callable[[], Effect[A, Any, Any]]) -> Effect[A, 
     )
 
 
+def _is_run_settled(reply: ReplyEncoded | None) -> bool:
+    return reply is not None and not _is_suspended_reply(reply)
+
+
+def _same_parent(a: Parent, b: Parent) -> bool:
+    return a["workflowName"] == b["workflowName"] and a["executionId"] == b["executionId"]
+
+
 def _is_suspended_reply(reply: ReplyEncoded) -> bool:
     exit = reply["exit"]
     return exit.get("_tag") == "Success" and exit["value"].get("_tag") == "Suspended"
@@ -243,6 +253,9 @@ class _CurrentRun:
     instance: WorkflowInstanceService
     # Activity awaits must wake the run after suspension without preempting it.
     activity_awaits: dict[str, int]
+    # Set once the exiting run starts listing its parents, so a later
+    # ``parent`` registration waits for the reply and wakes its own parent.
+    completing: bool = False
 
 
 @dataclass(eq=False, slots=True)
@@ -324,8 +337,17 @@ class ClusterEngine:
     def entity_address_for(
         self, workflow: AnyWorkflow, entity_type: str, execution_id: str
     ) -> EntityAddress:
+        return self.entity_address(
+            entity_type, execution_id, self.shard_group_for(workflow, execution_id)
+        )
+
+    def shard_group_for(self, workflow: AnyWorkflow, execution_id: str) -> str:
+        return workflow.annotations.get(ShardGroup)(EntityId(execution_id))
+
+    def entity_address(
+        self, entity_type: str, execution_id: str, shard_group: str
+    ) -> EntityAddress:
         entity_id = EntityId(execution_id)
-        shard_group = workflow.annotations.get(ShardGroup)(entity_id)
         return EntityAddress(
             entity_type=EntityType(entity_type),
             entity_id=entity_id,
@@ -472,27 +494,47 @@ class ClusterEngine:
 
     def send_resume_parent(self, parent: Parent, child_execution_id: str) -> Effect[None, Any]:
         def body() -> Generator[Effect[Any, Any, Any], Any]:
-            workflow_name = parent["workflowName"]
-            request_id = yield from self.request_id_for(
-                self.workflows[workflow_name],
-                f"Workflow/{workflow_name}",
-                parent["executionId"],
-                "resume",
-                child_execution_id,
+            name = parent["workflowName"]
+            execution_id = parent["executionId"]
+            # Parents saved before ``shardGroup`` existed, or in the default
+            # group, omit it.
+            group = parent.get("shardGroup")
+            if group is None:
+                workflow = self.workflows.get(name)
+                group = (
+                    "default" if workflow is None else self.shard_group_for(workflow, execution_id)
+                )
+            address = self.entity_address(f"Workflow/{name}", execution_id, group)
+            request_id = yield from self.storage.request_id_for_primary_key(
+                address=address, tag="resume", id=child_execution_id
             )
             if request_id is None:
-                make_client = yield from self.clients_partial.get(workflow_name)
-                client: Any = make_client(parent["executionId"])
-                discard: Effect[None, Any] = client.resume.discard(
-                    ResumePayload(childExecutionId=child_execution_id)
-                )
-                return (yield from discard)
+                payload = ResumePayload(childExecutionId=child_execution_id)
+                return (yield from self.send_discard(ResumeRpc, address, payload))
             reply = yield from self.reply_for_request_id(request_id)
             if reply is None:
                 return
             yield from self.reset_reply(reply)
 
-        return scoped(gen(body))
+        return gen(body)
+
+    def parents_of(
+        self, workflow: AnyWorkflow, execution_id: str, started_by: Parent | None
+    ) -> Effect[list[Parent], PersistenceError]:
+        """Every parent to wake when ``execution_id`` completes: the
+        registered ones, and the one in the run's payload, which an older
+        caller did not register."""
+        own = [] if started_by is None or started_by.get("detached", False) else [started_by]
+        if not self.storage.lists_requests:
+            return succeed(own)
+
+        def merge(saved: Sequence[PartialRequestEncoded]) -> list[Parent]:
+            parents = [cast("Parent", request["payload"]) for request in saved]
+            return parents + [p for p in own if not any(_same_parent(p, r) for r in parents)]
+
+        return self.storage.requests_for_address(
+            address=self.run_address(workflow, execution_id), tag="parent"
+        ).map(merge)
 
     def await_run_reply(
         self,
@@ -617,8 +659,8 @@ class ClusterEngine:
             registration = self.sharding.register_entity(
                 self.ensure_entity(workflow),
                 gen(lambda: self._build_handlers(workflow, execute)),
-                # Alongside the run, let deferred handlers briefly acquire a
-                # permit to fork their wake and return an asynchronous reply.
+                # Alongside the run, let deferred and ``parent`` handlers briefly
+                # acquire a permit to fork their wake and return an asynchronous reply.
                 EntityOptions(concurrency=2, max_idle_time=ENTITY_MAX_IDLE_TIME),
             )
             if existing is None or existing is workflow:
@@ -718,16 +760,39 @@ class ClusterEngine:
     ) -> Effect[Result[Any, Any] | None]:
         self.ensure_entity(workflow)
         parent_key: Parent | None = None
+        # What registers the parent for a wake when the child completes.
+        registration: ParentPayload | None = None
         if parent is not None:
-            # A detached child keeps its parent for observability only.
             parent_key = Parent(workflowName=parent.workflow.tag, executionId=parent.execution_id)
             if detached:
+                # A detached child keeps its parent for observability only.
                 parent_key["detached"] = True
+            else:
+                # Lets a runner without the parent's workflow address its wake.
+                group = self.shard_group_for(parent.workflow, parent.execution_id)
+                if group != "default":
+                    parent_key["shardGroup"] = group
+                itself = Parent(workflowName=workflow.tag, executionId=execution_id)
+                if self.storage.lists_requests and not _same_parent(parent_key, itself):
+                    registration = ParentPayload(
+                        workflowName=parent.workflow.tag,
+                        executionId=parent.execution_id,
+                        shardGroup=parent_key.get("shardGroup"),
+                    )
         run = run_payload(workflow, payload, parent_key)
 
         def call(make_client: Callable[[str], Any]) -> Effect[Any, Any]:
             client = make_client(execution_id)
-            return client.run.discard(run) if discard else client.run(run)
+            start: Effect[Any, Any] = client.run.discard(run) if discard else client.run(run)
+            if registration is None:
+                return start
+            # Discarded, so an open transaction or an older runner cannot block it.
+            register: Effect[None, Any] = client.parent.discard(registration)
+            return (
+                self.run_reply(workflow, execution_id)
+                .flat_map(lambda reply: void if _is_run_settled(reply) else register)
+                .and_then(start)
+            )
 
         def start() -> Effect[Any, Any, Scope]:
             return self.clients.get(workflow.tag).flat_map(call)
@@ -958,6 +1023,7 @@ class _Handlers:
         handlers = handlers.handle(rpcs["activity"])(self.activity)
         handlers = handlers.handle(rpcs["deferred"])(self.deferred)
         handlers = handlers.handle(rpcs["resume"])(self.resume)
+        handlers = handlers.handle(rpcs["parent"])(self.parent)
         return cast("EntityHandlers[Any, Any]", handlers)
 
     def wait_for_current_run_reply(self) -> Effect[None]:
@@ -1003,9 +1069,15 @@ class _Handlers:
         instance = WorkflowInstanceService.initial(
             workflow, execution_id, scope=pending.scope.fork_unsafe()
         )
-        self.current_run = _CurrentRun(request, instance, {})
+        current = _CurrentRun(request, instance, {})
+        self.current_run = current
         parent = request.payload.parent
         suspend_on_failure = workflow.annotations.get_unsafe(SuspendOnFailure)
+
+        def wake_parents() -> Generator[Effect[Any, Any, Any], Any]:
+            current.completing = True
+            for ref in (yield from engine.parents_of(workflow, execution_id, parent)):
+                yield from engine.send_resume_parent(ref, execution_id)
 
         def on_run_exit(exit: Exit[Any, Any]) -> Effect[None, Never, Any]:
             # An annotated cluster abandonment means this owner can no longer
@@ -1016,13 +1088,9 @@ class _Handlers:
             )
             if instance.abandoned:
                 instance.suspended = False
-            # Abandoned runs never wake the parent; another owner replays them.
+            # Abandoned runs never wake parents; another owner replays them.
             resume_parent: Effect[None] = (
-                ensure_success(engine.send_resume_parent(parent, execution_id))
-                if parent is not None
-                and not parent.get("detached", False)
-                and not instance.abandoned
-                else void
+                void if instance.abandoned else ensure_success(gen(wake_parents))
             )
             if (
                 not instance.suspended
@@ -1154,19 +1222,37 @@ class _Handlers:
                 self.resume_current_run(mode)
             )
 
-        # An asynchronous reply releases the RPC concurrency permit while the
-        # wake waits; the pending request still occupies mailbox capacity.
-        # The activation owns the wake so it survives handler rebuilds, but
-        # activation shutdown still interrupts it for durable redelivery.
+        return self.fork_reply(suspend(wake).as_(payload.exit))
+
+    def fork_reply(self, effect: Effect[Any]) -> Effect[Deferred[Any, Any]]:
+        """Reply with ``effect``'s result later, which releases the RPC
+        concurrency permit; the pending request still occupies mailbox
+        capacity. The activation owns the fiber so it survives handler
+        rebuilds, but activation shutdown still interrupts it for durable
+        redelivery."""
         reply = Deferred[Any, Any]()
-        return (
-            reply.into(suspend(wake).as_(payload.exit))
-            .fork_in(self.activation, start_immediately=True)
-            .as_(reply)
-        )
+        return reply.into(effect).fork_in(self.activation, start_immediately=True).as_(reply)
 
     def resume(self, _: Request[ResumePayload]) -> Effect[Any, Any, Any]:
         return rpc_wrap(fork=True, uninterruptible=True)(self.resume_current_run("automatic"))
+
+    def parent(self, request: Request[ParentPayload]) -> Effect[Any, Any, Any]:
+        engine = self.engine
+        payload = request.payload
+        ref = Parent(workflowName=payload.workflowName, executionId=payload.executionId)
+        if payload.shardGroup is not None:
+            ref["shardGroup"] = payload.shardGroup
+        wake = ensure_success(engine.send_resume_parent(ref, self.execution_id))
+        current = self.current_run
+        if current is not None and current.completing:
+            # The exiting run may have listed parents before this registration.
+            return self.fork_reply(
+                engine.wait_for_run_reply(self.workflow, current.request).and_then(wake)
+            )
+        settled = _retry_persistence(lambda: engine.run_reply(self.workflow, self.execution_id))
+        return rpc_wrap(fork=True)(
+            settled.flat_map(lambda reply: wake if _is_run_settled(reply) else void)
+        )
 
 
 # --- the durable clock entity -----------------------------------------------------------

@@ -9,6 +9,7 @@ from collections.abc import Generator
 from dataclasses import dataclass
 from typing import Any, Literal, Never, cast
 
+from pyfect._concurrency import for_each
 from pyfect._core import Effect, _WithFiber
 from pyfect._fiber import Fiber
 from pyfect.deferred import Deferred
@@ -88,7 +89,9 @@ class _Registered:
 class _Execution:
     payload: object
     execute: Handler
-    parent: str | None
+    # Every execution that awaits this one. All wake when it completes, in
+    # the order they first awaited it, as in Effect's ``Set``.
+    parents: dict[str, None]
     instance: WorkflowInstanceService
     # Completed once a run is ``Complete``; then the execution cannot resume.
     done: Deferred[None]
@@ -210,10 +213,17 @@ class _MemoryEngine:
             instance.suspended = False
             return _WithFiber(lambda fiber: fiber.interrupt().interruptible())
 
-        def wake_parent(result: Result[Any, Any]) -> Effect[None]:
-            if state.parent is None or not isinstance(result, Complete):
-                return succeed(None)
-            return self.resume(state.parent, "automatic").fork_in(self.engine_scope).as_void()
+        def wake_parents() -> Effect[None]:
+            def wake(parent: str) -> Effect[object]:
+                return self.resume(parent, "automatic").fork_in(self.engine_scope)
+
+            return for_each(list(state.parents), wake).as_void()
+
+        def wake_after(fiber: Fiber[Any, Any]) -> Effect[None]:
+            # Only once the fiber exits, so ``poll`` already gives ``Complete``
+            # and callers that joined during finalization are included.
+            woken = fiber.await_exit().and_then(suspend_effect(wake_parents))
+            return woken.fork_in(self.engine_scope).as_void()
 
         def finish(ex: Exit[Result[Any, Any], Any]) -> Effect[None]:
             if isinstance(ex, Success) and isinstance(ex.value, Suspended):
@@ -223,7 +233,12 @@ class _MemoryEngine:
             # their superseded compensations are skipped.
             closed = execution_scope.close(Success(None))
             if isinstance(ex, Success) and isinstance(ex.value, Complete):
-                return closed.and_then(state.done.succeed(None)).as_void()
+                # A dying finalizer must not strand the parents: they see its defect.
+                return (
+                    closed.and_then(state.done.succeed(None))
+                    .ensuring(_WithFiber(wake_after))
+                    .as_void()
+                )
             return closed
 
         tracked: Effect[Result[Any, Any], Never, Any] = self.deferred_state.track_run(
@@ -233,8 +248,7 @@ class _MemoryEngine:
             ).pipe(provide_service(WorkflowEngine, self.service)),
         )
         return (
-            tracked.tap(wake_parent)
-            .on_exit(lambda ex: finish(_read_run_exit(ex, instance)))
+            tracked.on_exit(lambda ex: finish(_read_run_exit(ex, instance)))
             .fork_in(entry.scope)
             .map(lambda fiber: _Run(instance, fiber))
         )
@@ -263,18 +277,21 @@ class _MemoryEngine:
             entry = self.workflows.get(workflow.tag)
             if entry is None:
                 return (yield from die(RuntimeError(f"Workflow {workflow.tag} is not registered")))
+            parent_id = None if detached or parent is None else parent.execution_id
             state = self.executions.get(execution_id)
             if state is None:
                 state = _Execution(
                     payload=payload,
                     execute=entry.execute,
-                    parent=None if detached or parent is None else parent.execution_id,
+                    parents={} if parent_id is None else {parent_id: None},
                     instance=WorkflowInstanceService.initial(workflow, execution_id),
                     done=Deferred[None](),
                     scope=RunScope(),
                 )
                 self.executions[execution_id] = state
                 yield from self.resume(execution_id, "explicit")
+            elif parent_id is not None:
+                state.parents[parent_id] = None
             if discard:
                 return None
             # Read the run now, so a wake swapping in a replay cannot desync it.

@@ -11,6 +11,7 @@ from pyfect._core import Effect
 from pyfect._effect_args import require_effect
 from pyfect.cluster.cluster_error import MalformedMessage, PersistenceError
 from pyfect.cluster.entity_address import EntityAddress
+from pyfect.cluster.envelope import PartialRequestEncoded
 from pyfect.cluster.message import Incoming, OutgoingEnvelope, OutgoingRequest
 from pyfect.cluster.message_storage._service import (
     SAVE_SUCCESS,
@@ -61,6 +62,11 @@ class _NoopBase:
         self, *, address: EntityAddress, tag: str, id: str
     ) -> Effect[Snowflake | None, PersistenceError]:
         return succeed(None)
+
+    def requests_for_address(
+        self, *, address: EntityAddress, tag: str
+    ) -> Effect[list[PartialRequestEncoded], PersistenceError]:
+        return succeed([])
 
     def unprocessed_messages(
         self,

@@ -158,6 +158,9 @@ NOT_KEYS: dict[tuple[str, str], str] = {
     ("queue", "state"): _VOCABULARY,
     ("effect_ai_tool_ledger", "tool_name"): "the called tool's name, stored and read back, "
     "never compared",
+    ("cluster_messages", "tag"): "in Effect's address index, which is not unique and only "
+    "narrows requests_for_address; that compares the tag again in Python (pinned on each "
+    "server by test_requests_for_address.py)",
     ("cluster_messages", "trace_id"): "a span's trace id, stored and read back, never compared",
     ("cluster_messages", "span_id"): "a span's id, stored and read back, never compared",
     (r"enc_events_compaction_\w+", "scope"): _GENERATED + ": the store's scope hash",
