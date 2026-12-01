@@ -55,12 +55,16 @@ class _Module:
     # the union of the cases' successes (and of their reason classes).
     returns: Callable[[str], list[str]]
     returns_all: Callable[[str, str], list[str]]
+    # Whether ``or_else`` can be given with no cases (Effect's ``{}``). That overload comes last,
+    # so a call that unpacks its cases (``*cases``) still takes its types from them.
+    or_else_alone: bool = False
 
 
 def _render(module: _Module) -> str:
     out: list[str] = []
     for with_or_else in (False, True):
-        for n in range(1, MAX_CASES + 1):
+        counts = [*range(1, MAX_CASES + 1), *([0] if with_or_else and module.or_else_alone else [])]
+        for n in counts:
             ks = _names("K", n)
             succ = [module.success(i) for i in range(1, n + 1)] if module.success else []
             type_params = ["T: HasReason[Any]", *ks, *(["EO"] if with_or_else else []), *succ]
@@ -72,7 +76,10 @@ def _render(module: _Module) -> str:
             succ_union = " | ".join(succ)
             if with_or_else:
                 params += ["*", f"or_else: {module.or_else}"]
-                returns = ("_CatchReasonAll", module.returns_all(" | ".join(ks), succ_union))
+                returns = (
+                    "_CatchReasonAll",
+                    module.returns_all(" | ".join(ks) or "Never", succ_union or "Never"),
+                )
             else:
                 returns = ("_CatchReason", module.returns(succ_union))
             out.append(_overload(type_params, params, *returns))
@@ -88,6 +95,7 @@ _EFFECT = _Module(
     or_else="Callable[[EO, T], _Eff[C, EE, RR]]",
     returns=lambda bs: [bs, "EE", "RR"],
     returns_all=lambda ks, bs: ["T", "T", ks, "EO", bs, "C", "EE", "RR"],
+    or_else_alone=True,
 )
 _STREAM = _Module(
     path="stream/_catch_reason.py",

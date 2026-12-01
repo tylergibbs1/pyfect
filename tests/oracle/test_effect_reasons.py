@@ -8,6 +8,7 @@ of handlers is ``(reason_class, handler)`` pairs; handlers take
 """
 
 from dataclasses import dataclass
+from typing import Never
 
 import pyfect as fx
 from pyfect import cause, testing
@@ -198,6 +199,27 @@ def test_catch_reasons_preserves_the_cause_for_an_unhandled_reason():
         .exit()
     )
     testing.assert_exit_failure(ex, cause.die(error) + cause.die(defect))
+
+
+@testing.effect
+def test_catch_reasons_empty_handlers_with_a_failing_or_else_behave_like_unwrap_reason():
+    """empty handlers with a failing orElse behave like unwrapReason"""
+
+    def promote(
+        reason: RateLimitError | QuotaExceededError, _error: AiError
+    ) -> fx.Effect[Never, RateLimitError | QuotaExceededError]:
+        return fx.fail(reason)
+
+    reason = RateLimitError(60)
+    program = _ai_or_other(AiError(reason))
+    ex = yield from program.pipe(fx.catch_reasons(AiError, or_else=promote)).exit()
+    testing.assert_exit_failure(ex, cause.fail(reason))
+    assert ex == (yield from program.pipe(fx.unwrap_reason(AiError)).exit())
+    other = OtherError("test")
+    other_ex = yield from (
+        _ai_or_other(other).pipe(fx.catch_reasons(AiError, or_else=promote)).exit()
+    )
+    testing.assert_exit_failure(other_ex, cause.fail(other))
 
 
 # --- unwrapReason ---------------------------------------------------------------

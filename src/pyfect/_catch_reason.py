@@ -529,6 +529,19 @@ def catch_reasons[
     EE,
     RR,
 ]: ...
+@overload
+def catch_reasons[
+    T: HasReason[Any],
+    EO,
+    C,
+    EE = Never,
+    RR = Never,
+](
+    tag: type[T],
+    /,
+    *,
+    or_else: Callable[[EO, T], _Eff[C, EE, RR]],
+) -> _CatchReasonAll[T, T, Never, EO, Never, C, EE, RR]: ...
 # --- end generated catch_reasons overloads ---
 def catch_reasons(
     tag: type[Any],
@@ -537,7 +550,8 @@ def catch_reasons(
 ) -> Any:
     """``catch_reason`` with one handler per reason class: each case is a
     ``(reason_class, handler)`` pair, tried in order (Effect's
-    ``catchReasons`` object of handlers)."""
+    ``catchReasons`` object of handlers). With ``or_else``, the cases can be
+    left out: it then handles every reason."""
     run = _reason_catch(tag, cases, or_else)
     return (
         _CatchReason[Any, Any, Any](run)

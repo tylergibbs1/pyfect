@@ -10820,6 +10820,38 @@ def check_catch_reasons_any_number(
     )
 
 
+def promote_reason(
+    reason: RateLimited | QuotaExceeded, error: AiFailure
+) -> fx.Effect[Never, RateLimited | QuotaExceeded]:
+    return fx.fail(reason)
+
+
+def check_catch_reasons_or_else_alone(
+    eff: fx.Effect[int, AiFailure | NotFound, Port],
+    only: fx.Effect[int, AiFailure],
+    cases: list[tuple[type[RateLimited], Callable[[RateLimited, AiFailure], fx.Effect[int]]]],
+) -> None:
+    # With no cases, an or_else that fails with the reason types like unwrap_reason.
+    assert_type(
+        eff.pipe(fx.unwrap_reason(AiFailure)),
+        fx.Effect[int, NotFound | RateLimited | QuotaExceeded, Port],
+    )
+    assert_type(
+        eff.pipe(fx.catch_reasons(AiFailure, or_else=promote_reason)),
+        fx.Effect[int, NotFound | RateLimited | QuotaExceeded, Port],
+    )
+    assert_type(
+        only.pipe(fx.catch_reasons(AiFailure, or_else=promote_reason)),
+        fx.Effect[int, RateLimited | QuotaExceeded],
+    )
+    # Unpacked cases keep their handlers' types.
+    assert_type(
+        only.pipe(fx.catch_reasons(AiFailure, *cases, or_else=on_quota)), fx.Effect[int | str]
+    )
+    # or_else must cover every reason when there are no cases.
+    only.pipe(fx.catch_reasons(AiFailure, or_else=on_quota))  # pyright: ignore[reportArgumentType]
+
+
 def collections_and_crypto(
     service: crypto.secure_random.SecureRandomService,
     hm: HashMap[str, int],
