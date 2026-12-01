@@ -53,9 +53,13 @@ releasing the layer sends what is left, waiting up to three seconds.
 
 <include meta='title="otlp_exporters.py"'>../../snippets/observability/otlp_exporters.py</include>
 
-Transient failures are retried three times, honouring a 429's `Retry-After`; any other failure
-drops the batch and pauses that exporter for a minute; the first item pushed after the minute
-ends the pause. `otlp.layer_from_config()` reads the standard `OTEL_*` variables
+Transient failures are retried three times, honouring a 429's `Retry-After`. If an export still
+fails, or fails in any other way, the logs or spans in its batch are dropped. Unless that exporter
+is already paused, it also drops the rest of its buffer and pauses for 60 seconds. Logs and spans
+pushed during the pause are dropped. The pause ends after the 60 seconds, with no push or export
+needed, and later pushes are accepted as usual.
+
+`otlp.layer_from_config()` reads the standard `OTEL_*` variables
 (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_EXPORTER=otlp`, ...)
 and installs nothing unless a signal is switched on. In `OTEL_RESOURCE_ATTRIBUTES` keys and
 values are trimmed and percent-decoded once, and `key=` keeps an empty value; malformed

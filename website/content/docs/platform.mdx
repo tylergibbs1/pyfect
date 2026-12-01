@@ -24,7 +24,8 @@ walking them. `pyfect.glob` matches the same patterns against a path string.
 
 Interrupting or timing out a read on a FIFO (named pipe) does not stop that read: it keeps its
 worker thread and the file's descriptor until it ends, and it can take bytes that arrive later,
-so the next read won't get them. An interrupted write may still go through.
+so the next read won't get them. An interrupted write may still go through. A FIFO has no
+positions, so `offset` in `fs.stream` doesn't skip any of its bytes.
 
 <CodeOutput>
 

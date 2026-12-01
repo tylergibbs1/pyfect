@@ -293,8 +293,8 @@ def make(
     the interval until the next push, so an idle exporter keeps no timer;
     with ``export_empty`` and batching disabled it exports every interval.
     Transient failures are retried three times. Any other failure drops the
-    buffer and disables exporting for 60 seconds; the first push or export
-    after that ends the window. When the scope closes it exports
+    buffer and disables exporting for 60 seconds; the window ends after
+    that, with no push or export needed. When the scope closes it exports
     what is left and waits up to ``shutdown_timeout`` for its exports,
     then interrupts them. ``"gzip"`` compression happens once, before the
     retries; ``body``'s effect runs after a successful post."""
