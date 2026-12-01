@@ -75,7 +75,7 @@ def cors(
         {"access-control-allow-methods": ", ".join(allowed_methods)} if allowed_methods else {}
     )
     expose = {"access-control-expose-headers": ",".join(exposed_headers)} if exposed_headers else {}
-    max_age_header = {"access-control-max-age": str(max_age)} if max_age else {}
+    max_age_header = {} if max_age is None else {"access-control-max-age": str(max_age)}
 
     def allow_headers(requested: str | None) -> dict[str, str]:
         if not allowed_headers and requested:

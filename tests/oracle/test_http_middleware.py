@@ -157,6 +157,18 @@ def test_preserves_vary_when_allowing_all_origins() -> None:
     assert web.get("vary") == "Accept-Language"
 
 
+def test_sends_access_control_max_age_when_max_age_is_0() -> None:
+    """sends access-control-max-age when maxAge is 0"""
+    handler = to_web_handler(cors(max_age=0)(effect.succeed(server_response.empty())))
+    web = _serve(
+        handler,
+        WebRequest(
+            "http://localhost/", method="OPTIONS", headers={"Origin": "https://client.example"}
+        ),
+    )
+    assert web.get("access-control-max-age") == "0"
+
+
 # --- logger -----------------------------------------------------------------------
 
 
