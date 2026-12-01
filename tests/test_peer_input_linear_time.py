@@ -7,7 +7,7 @@ parser of peer input belongs in this table."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TypedDict
+from typing import Self, SupportsIndex, TypedDict, override
 
 import pytest
 from _growth import GUARD_FACTOR, assert_near_linear
@@ -52,13 +52,7 @@ def _repeated_header(n: int) -> Callable[[], object]:
     return lambda: request.headers
 
 
-def _cookie_without_equals(n: int) -> Callable[[], object]:
-    header = ";" * n + "=x"
-    return lambda: cookies.parse_header(header)
-
-
 CASES: dict[str, tuple[Case, int]] = {
-    "Cookie header of segments without =": (_cookie_without_equals, 20_000),
     "ASGI request with many lines of one header": (_repeated_header, 20_000),
     "find-my-way path with %25 runs": (_percent_25_path, 20_000),
     "HttpApi parameters joined by a comma": (_comma_params, 100),
@@ -68,7 +62,6 @@ stay at seconds, so it fails quickly)."""
 
 
 _GUARDS = {
-    "Cookie header of segments without =": guards("0be98c4b", "cookie-segments-rescanned"),
     "ASGI request with many lines of one header": guards(
         "ce40a38a", "header-lines-joined-per-line"
     ),
@@ -88,6 +81,85 @@ def test_peer_input_is_parsed_in_linear_time(name: str) -> None:
     assert_near_linear(
         make, size // 2, 8 * size, factor=GUARD_FACTOR, bound=GUARD_FACTOR ** (4 / 3)
     )
+
+
+class _Counted(str):
+    """Text that adds to ``read`` each character its searches look at and its slices (counted
+    too) copy."""
+
+    __slots__ = ("read",)
+    read: list[int]
+
+    def __new__(cls, text: str, read: list[int]) -> Self:
+        self = super().__new__(cls, text)
+        self.read = read
+        return self
+
+    @override
+    def find(
+        self, sub: str, start: SupportsIndex | None = None, end: SupportsIndex | None = None, /
+    ) -> int:
+        first, last, _ = slice(start, end).indices(len(self))
+        found = super().find(sub, start, end)
+        self.read.append(max(last - first, 0) if found == -1 else found + len(sub) - first)
+        return found
+
+    @override
+    def rfind(
+        self, sub: str, start: SupportsIndex | None = None, end: SupportsIndex | None = None, /
+    ) -> int:
+        first, last, _ = slice(start, end).indices(len(self))
+        found = super().rfind(sub, start, end)
+        self.read.append(max(last - first, 0) if found == -1 else last - found)
+        return found
+
+    @override
+    def index(
+        self, sub: str, start: SupportsIndex | None = None, end: SupportsIndex | None = None, /
+    ) -> int:
+        if (found := self.find(sub, start, end)) == -1:
+            raise ValueError("substring not found")
+        return found
+
+    @override
+    def rindex(
+        self, sub: str, start: SupportsIndex | None = None, end: SupportsIndex | None = None, /
+    ) -> int:
+        if (found := self.rfind(sub, start, end)) == -1:
+            raise ValueError("substring not found")
+        return found
+
+    @override
+    def __getitem__(self, key: SupportsIndex | slice) -> _Counted:
+        part = _Counted(super().__getitem__(key), self.read)
+        self.read.append(len(part))
+        return part
+
+
+def _assert_skips_segments_at_once(parse: Callable[[str], object]) -> None:
+    """``parse`` reads a Cookie header of 1,000 segments without ``=`` about once. Counted, not
+    timed: a time also holds each segment's fixed cost, which rescans may not stand out from."""
+    n = 1_000
+    read: list[int] = []
+    header = _Counted(";" * n + "=x", read)
+    assert parse(header) == {"": "x"}
+    # The ``=`` comes after all n semicolons, so the search for it reads each of them.
+    assert sum(read) >= n, f"the counter saw {sum(read)} characters read, under {n}"
+    # A pass for each search: the next ``;``, the next ``=`` and back to the ``;`` before it.
+    # One pass finds this ``=``; the others stop at once, leaving room for the one-letter pair.
+    # A rescan of the rest for each segment reads n / 2 passes.
+    limit = 3 * len(header)
+    assert sum(read) <= limit, f"{sum(read)} characters read, over {limit}"
+
+
+@guards("0be98c4b", "cookie-segments-rescanned")
+def test_cookie_segments_without_equals_are_read_about_once() -> None:
+    _assert_skips_segments_at_once(cookies.parse_header)
+
+
+def test_a_cookie_parser_the_counter_cannot_see_fails() -> None:
+    with pytest.raises(AssertionError, match="the counter saw 0 characters read"):
+        _assert_skips_segments_at_once(lambda header: cookies.parse_header(str(header)))
 
 
 def test_comma_joined_parameters_still_match() -> None:
