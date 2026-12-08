@@ -7844,6 +7844,20 @@ def check_http_client_resilience(
         service.with_rate_limiter(limiter=limiter, key="k", limit=5, window=60),
         client.HttpClientService[HttpClientError | rl.RateLimiterError],
     )
+    # fails_with="HttpClientError" reports limiter failures as HttpClientError instead.
+    assert_type(
+        service.with_rate_limiter(
+            limiter=limiter, key="k", limit=5, window=60, fails_with="HttpClientError"
+        ),
+        client.HttpClientService[HttpClientError],
+    )
+    assert_type(
+        service.with_rate_limiter(
+            limiter=limiter, key="k", limit=5, window=60, fails_with="RateLimiterError"
+        ),
+        client.HttpClientService[HttpClientError | rl.RateLimiterError],
+    )
+    service.with_rate_limiter(limiter=limiter, key="k", limit=5, window=60, fails_with="Die")  # pyright: ignore[reportArgumentType, reportCallIssue]
     service.with_rate_limiter(limiter=limiter, key="k", limit=5, window=60, algorithm="sliding")  # pyright: ignore[reportArgumentType]
     service.with_rate_limiter(
         limiter=limiter,

@@ -41,6 +41,7 @@ from pyfect.http.client._retry import (
     with_retry_after,
 )
 from pyfect.http.client._service import (
+    FailsWith,
     HttpClient,
     HttpClientService,
     Postprocess,
@@ -78,6 +79,7 @@ def layer_test(
 __all__ = [
     "AbortController",
     "AbortSignal",
+    "FailsWith",
     "HttpClient",
     "HttpClientError",
     "HttpClientService",

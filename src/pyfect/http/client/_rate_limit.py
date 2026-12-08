@@ -10,14 +10,14 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from pyfect.clock import ClockService, clock_with, sleep
 from pyfect.duration import Duration, from_input_unsafe, millis, seconds, to_millis
 from pyfect.duration import Input as DurationInput
 from pyfect.effect import Effect, fail, succeed
 from pyfect.http.client._retry import retry_after_from_header
-from pyfect.http.error import HttpClientError, StatusCodeError
+from pyfect.http.error import HttpClientError, StatusCodeError, TransportError
 from pyfect.http.headers import Headers
 from pyfect.http.request import HttpClientRequest
 from pyfect.http.response import HttpClientResponse
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from pyfect.persistence.rate_limiter import (
         AdaptiveConsumeResult,
         Algorithm,
+        RateLimiterError,
         RateLimiterService,
     )
 
@@ -219,6 +220,7 @@ class RateLimitOptions:
     response_headers: RateLimitHeaders
     disable_response_inspection: bool
     disable_adaptive_learning: bool
+    fails_with: Literal["RateLimiterError", "HttpClientError"] = "RateLimiterError"
 
 
 class _Limited:
@@ -327,6 +329,13 @@ class _Attempt:
         self._retries = retries
         self._current = limited.limits_of(key)
 
+    def _limiter[A](self, eff: Effect[A, RateLimiterError]) -> Effect[A, Any]:
+        """``eff``, a call to the limiter, failing as ``fails_with`` says."""
+        if self._limited.options.fails_with == "RateLimiterError":
+            return eff
+        request = self._request
+        return eff.map_error(lambda cause: HttpClientError(TransportError(request, cause)))
+
     @property
     def _can_retry(self) -> bool:
         times = self._limited.options.times
@@ -340,13 +349,15 @@ class _Attempt:
                 return self._paced()
             return sleep(delay).flat_map(lambda _: self._paced())
 
-        return options.limiter.consume(
-            key=self._key,
-            limit=self._current.limit,
-            window=self._current.window,
-            algorithm=options.algorithm,
-            on_exceeded="delay",
-            tokens=self._tokens,
+        return self._limiter(
+            options.limiter.consume(
+                key=self._key,
+                limit=self._current.limit,
+                window=self._current.window,
+                algorithm=options.algorithm,
+                on_exceeded="delay",
+                tokens=self._tokens,
+            )
         ).flat_map(lambda result: admitted(result.delay))
 
     def _paced(self) -> Send:
@@ -359,11 +370,13 @@ class _Attempt:
                 return sleep(adaptive.delay).flat_map(lambda _: self._paced())
             return self._request_once(adaptive)
 
-        return options.limiter.adaptive_consume(
-            key=self._key,
-            tokens=self._tokens,
-            fallback_limit=self._current.limit,
-            fallback_window=self._current.window,
+        return self._limiter(
+            options.limiter.adaptive_consume(
+                key=self._key,
+                tokens=self._tokens,
+                fallback_limit=self._current.limit,
+                fallback_window=self._current.window,
+            )
         ).flat_map(paced)
 
     def _retry(self, retry_after: Duration | None) -> Send:
@@ -413,8 +426,14 @@ class _Attempt:
         delay = retry_after if window is None else window
         if adaptive is None:
             return succeed(delay)
-        return self._limited.options.limiter.adaptive_feedback(
-            key=self._key, epoch=adaptive.epoch, tokens=self._tokens, status=429, retry_after=delay
+        return self._limiter(
+            self._limited.options.limiter.adaptive_feedback(
+                key=self._key,
+                epoch=adaptive.epoch,
+                tokens=self._tokens,
+                status=429,
+                retry_after=delay,
+            )
         ).as_(delay)
 
 

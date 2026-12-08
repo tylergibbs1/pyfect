@@ -34,6 +34,9 @@ type Postprocess[E, R] = Callable[
     [Effect[HttpClientRequest, E, R]], Effect[HttpClientResponse, E, R]
 ]
 
+type FailsWith = Literal["RateLimiterError", "HttpClientError"]
+"""How ``with_rate_limiter`` reports a failure of its limiter."""
+
 type RetryOn = Literal["errors-only", "response-only", "errors-and-responses"]
 
 
@@ -333,6 +336,7 @@ class HttpClientService[E, R = Never]:
 
         return self.transform(timeout(duration))
 
+    @overload
     def with_rate_limiter(
         self,
         *,
@@ -346,7 +350,39 @@ class HttpClientService[E, R = Never]:
         response_headers: RateLimitHeaders | None = None,
         disable_response_inspection: bool = False,
         disable_adaptive_learning: bool = False,
-    ) -> HttpClientService[E | RateLimiterError, R]:
+        fails_with: Literal["RateLimiterError"] = "RateLimiterError",
+    ) -> HttpClientService[E | RateLimiterError, R]: ...
+    @overload
+    def with_rate_limiter(
+        self,
+        *,
+        limiter: RateLimiterService,
+        window: DurationInput,
+        limit: float,
+        key: str | Callable[[HttpClientRequest], str],
+        algorithm: Algorithm = "fixed-window",
+        tokens: float | Callable[[HttpClientRequest], float] = 1,
+        times: int | None = None,
+        response_headers: RateLimitHeaders | None = None,
+        disable_response_inspection: bool = False,
+        disable_adaptive_learning: bool = False,
+        fails_with: Literal["HttpClientError"],
+    ) -> HttpClientService[E | HttpClientError, R]: ...
+    def with_rate_limiter(
+        self,
+        *,
+        limiter: RateLimiterService,
+        window: DurationInput,
+        limit: float,
+        key: str | Callable[[HttpClientRequest], str],
+        algorithm: Algorithm = "fixed-window",
+        tokens: float | Callable[[HttpClientRequest], float] = 1,
+        times: int | None = None,
+        response_headers: RateLimitHeaders | None = None,
+        disable_response_inspection: bool = False,
+        disable_adaptive_learning: bool = False,
+        fails_with: FailsWith = "RateLimiterError",
+    ) -> HttpClientService[Any, R]:
         """Send each request through ``limiter``: ``limit`` requests (each
         costing ``tokens``, at least 1) per ``window`` for each ``key``,
         waiting when over it. The rate limit headers of responses update the
@@ -354,8 +390,12 @@ class HttpClientService[E, R = Never]:
         requests until its reset. A ``429`` response (or ``HttpClientError``
         wrapping one) is retried through the limiter after its
         ``Retry-After``, ``times`` times at most (unbounded by default), and
-        teaches the limiter's adaptive pacing for the key.
-        ``disable_response_inspection`` ignores the headers (429s are still
+        teaches the limiter's adaptive pacing for the key. A limiter
+        failure fails with its ``RateLimiterError``, or with
+        ``fails_with="HttpClientError"`` as an ``HttpClientError`` whose
+        ``TransportError`` carries the request and that error as its cause
+        (so ``retry_transient`` and circuit breakers see it as a transport
+        failure). ``disable_response_inspection`` ignores the headers (429s are still
         retried; ``times=0`` stops that); ``disable_adaptive_learning`` only
         stops the pacing."""
         from pyfect.http.client._rate_limit import RateLimitOptions, with_rate_limiter
@@ -371,6 +411,7 @@ class HttpClientService[E, R = Never]:
             response_headers={} if response_headers is None else response_headers,
             disable_response_inspection=disable_response_inspection,
             disable_adaptive_learning=disable_adaptive_learning,
+            fails_with=fails_with,
         )
         return self.transform(with_rate_limiter(options))
 

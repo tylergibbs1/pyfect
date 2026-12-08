@@ -82,6 +82,50 @@ def _ok() -> Respond:
 # --- withRateLimiter ------------------------------------------------------------------
 
 
+class _FailingStore(rl.MemoryRateLimiterStore):
+    """A memory store whose token buckets fail with ``error``."""
+
+    def __init__(self, error: rl.RateLimiterError) -> None:
+        super().__init__()
+        self.error = error
+
+    def token_bucket(
+        self,
+        *,
+        key: str,
+        tokens: float,
+        limit: float,
+        refill_rate_millis: float,
+        allow_overflow: bool,
+    ) -> fx.Effect[tuple[float, float], rl.RateLimiterError]:
+        return fx.fail(self.error)
+
+
+def test_carries_the_request_and_the_original_store_failure_in_a_transport_error() -> None:
+    """carries the request and the original store failure in a TransportError"""
+    cause = rl.RateLimiterError(reason=rl.RateLimitStoreError(message="store unavailable"))
+
+    def body():
+        limiter = rl.RateLimiterService(_FailingStore(cause))
+        _attempts, base = _client(_ok())
+        limited = base.with_rate_limiter(
+            fails_with="HttpClientError",
+            limiter=limiter,
+            key="test",
+            algorithm="token-bucket",
+            limit=1,
+            window="1 minute",
+        )
+        request = req.get(_URL)
+        error = yield from limited.execute(request).flip()
+        assert isinstance(error, HttpClientError)
+        assert isinstance(error.reason, TransportError)
+        assert error.reason.request is request
+        assert error.reason.cause is cause
+
+    _run(body)
+
+
 def test_delays_requests_above_the_configured_limit() -> None:
     """delays requests above the configured limit"""
 
