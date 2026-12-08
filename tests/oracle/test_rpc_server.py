@@ -629,14 +629,24 @@ def test_with_disable_fatal_defects_a_handler_defect_fails_only_its_own_request(
     _ticker_survives(Booming, server.pipe(layer.provide(rs.layer_ndjson)), boom)
 
 
+class Throws(RpcMiddleware, key="Throws"):
+    pass
+
+
 class Throwing(RpcGroup):
     pending = make("pending", success=S.String)
     throws = make("throws", success=S.String)
     throws_stream = make("throwsStream", success=S.String, stream=True)
+    throws_middleware = make("throwsMiddleware", success=S.String).middleware(Throws)
 
 
-def test_isolates_synchronous_handler_throws_when_fatal_defects_are_disabled() -> None:
-    """RpcServer / isolates synchronous handler throws when fatal defects are disabled"""
+def test_isolates_synchronous_handler_and_middleware_throws_when_fatal_defects_are_disabled() -> (
+    None
+):
+    """RpcServer / isolates synchronous handler and middleware throws when fatal defects are disabled"""  # noqa: E501
+
+    def throws_middleware(_effect: object, _options: object) -> fx.Effect[Any]:
+        raise RuntimeError("boom middleware")
 
     def throws(_: object) -> fx.Effect[str]:
         raise RuntimeError("boom")
@@ -668,12 +678,16 @@ def test_isolates_synchronous_handler_throws_when_fatal_defects_are_disabled() -
             )
             .handle(Throwing.throws)(throws)
             .handle(Throwing.throws_stream)(throws_stream)
+            .handle(Throwing.throws_middleware)(lambda _: effect.succeed("unreachable"))
         )
-        server = yield from rpc_server.make_no_serialization(
+        server_effect = rpc_server.make_no_serialization(
             Throwing,
             lambda response: messages.offer(response).as_void(),
             rpc_server.ServerOptions(disable_fatal_defects=True),
-        ).pipe(fx.provide(handlers))
+        )
+        server = yield from server_effect.pipe(fx.provide(handlers)).pipe(
+            fx.provide(layer.succeed(Throws, throws_middleware))
+        )
 
         def request(id: str, tag: str) -> Request:
             return Request(id, tag, None)
@@ -682,8 +696,10 @@ def test_isolates_synchronous_handler_throws_when_fatal_defects_are_disabled() -
         yield from started.wait()
         yield from server.write(1, request("2", "throws"))
         yield from server.write(1, request("3", "throwsStream"))
+        yield from server.write(1, request("4", "throwsMiddleware"))
         assert summarize((yield from messages.take())) == ["2", [["Die", "boom"]]]
         assert summarize((yield from messages.take())) == ["3", [["Die", "boom stream"]]]
+        assert summarize((yield from messages.take())) == ["4", [["Die", "boom middleware"]]]
         yield from release.succeed(None)
         assert summarize((yield from messages.take())) == ["1", ["Success", "served"]]
 

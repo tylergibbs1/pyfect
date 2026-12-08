@@ -13,6 +13,7 @@ from typing import Any, Literal, Never, cast
 from pyfect import cause as Cause
 from pyfect import exit as Exit
 from pyfect._core import Effect, _AfterStarted, _WithFiber
+from pyfect._effect_resources import _call_user_now
 from pyfect._fiber import Fiber
 from pyfect._interrupt_reason import interrupt_closed
 from pyfect._peer_keys import PeerKeyDict
@@ -625,7 +626,8 @@ def _apply_middleware(
         found = entry.context.get_option(middleware) or services.get_option(middleware)
         if found is None:
             return die(LookupError(f"no service for the middleware {middleware.key}"))
-        handler = found.value(handler, options)
+        # A middleware that raises fails this request alone, as a defect.
+        handler = _call_user_now(found.value, handler, options)
     return handler
 
 

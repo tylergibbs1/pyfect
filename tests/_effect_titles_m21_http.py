@@ -11,7 +11,4 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/httpapi/HttpApiClient.test.ts": (
         "keeps an outer endpoint's path redaction for an endpoint called from its middleware",
     ),
-    "effect/test/rpc/RpcServer.test.ts": (
-        "isolates synchronous handler and middleware throws when fatal defects are disabled",
-    ),
 }
