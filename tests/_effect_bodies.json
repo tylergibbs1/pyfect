@@ -12857,7 +12857,6 @@
  },
  "sql/pg/test/PgConnection.test.ts": {
   "accepts sslmode=%s in a URL": "c018e966fef3",
-  "interrupts a stalled password provider when connectTimeout expires": "ab59be78d043",
   "rejects a non-postgres URL protocol": "b7040a130a5b",
   "rejects an unrecognized sslmode before connecting": "ba8dda4c9a0c",
   "rejects invalid startup config %j before connecting": "773b713c5ce7",
@@ -12887,7 +12886,6 @@
   "reports a caller-owned connect failure instead of retrying indefinitely": "cfcfa26fb9fb",
   "reports a cold transaction's connect and control statements under its transaction span": "cda6ff5a9180",
   "reports no connect for a session that was ready before the statement": "817f841d89fc",
-  "reports the connect a statement waited for under its span, only with propagation and timing": "be7edb3fb9a6",
   "retires a session left in a pin-owned transaction without retiring closed or caller-owned ones": "561f3ea2446d"
  },
  "sql/pg/test/PgPool.integration.test.ts": {

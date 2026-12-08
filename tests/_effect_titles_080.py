@@ -193,8 +193,12 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     # root for a pool's background connect, under a password provider's span when it opens
     # one), which changes the spans a traced application exports.
     11266: {
+        "sql/pg/test/PgConnection.test.ts": (
+            "interrupts a stalled password provider when connectTimeout expires",
+        ),
         "sql/pg/test/PgPool.in-process.test.ts": (
             "parents a connection opened by a pooled password provider under the provider's span (pool traced: %s)",  # noqa: E501
+            "reports the connect a statement waited for under its span, only with propagation and timing",  # noqa: E501
         ),
     },
     # HttpApiClient spans are named by the method alone today; Effect names them

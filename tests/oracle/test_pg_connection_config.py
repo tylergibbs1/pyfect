@@ -80,10 +80,14 @@ def test_rejects_invalid_startup_config_before_connecting(
 
 
 @testing.effect
-def test_interrupts_a_stalled_password_provider_when_connect_timeout_expires(
+def test_connect_timeout_interrupts_a_stalled_password_provider_without_a_connect_span(
     closing_listener: ClosingListener,
 ):
-    """interrupts a stalled password provider when connectTimeout expires"""
+    """(pyfect) connect_timeout interrupts a password provider that never answers
+
+    Effect 4.2.1's port of this also checks the ``sql.connect`` span of the attempt (Effect
+    #11266), which waits for 0.8.0 (``tests/_effect_titles_080.py``), so this pins what 0.7.x
+    does."""
     interrupted: list[bool] = []
     password: fx.Effect[redacted.Redacted[str]] = fx.never.on_interrupt(
         fx.sync(lambda: interrupted.append(True))

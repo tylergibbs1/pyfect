@@ -837,9 +837,15 @@ def _first_checkout(
 
 
 @testing.live
-def test_reports_the_connect_a_statement_waited_for_under_its_span(cancel_gate: CancelGate):
-    """PgPool connection spans / reports the connect a statement waited for under its span,
-    only with propagation and timing"""
+def test_traces_a_waited_for_connect_as_db_connect_without_a_connect_span(
+    cancel_gate: CancelGate,
+):
+    """(pyfect) PgPool connection spans / the connect a statement waits for is a ``db.connect``
+    child of its span, with propagation and timing on
+
+    Effect 4.2.1's port of this also checks the root ``sql.connect`` span of the attempt and
+    the ``db.connect`` span's link to it (Effect #11266), which wait for 0.8.0
+    (``tests/_effect_titles_080.py``), so this pins what 0.7.x does."""
 
     def use(pool: pg.PgPoolService) -> fx.Effect[None, SqlError]:
         return pool.use(lambda _: fx.void)
