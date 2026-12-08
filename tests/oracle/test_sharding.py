@@ -802,14 +802,8 @@ def _send_request_with_key(key: str):
 @testing.effect
 def test_holds_durable_messages_while_entity_layers_are_still_building():
     """holds durable messages while entity layers are still building"""
-    # Effect's test refreshes assignments every 0 ms: the sync loop never sleeps, so on
-    # every scheduler turn it runs a whole step budget of storage reads (about 400 per
-    # TestClock wake, 62k in all, 1.3 s of CPU here). A 100 ms refresh, the poll
-    # interval, still refreshes within each adjust.
     config = make_config(
-        entity_registration_timeout=millis(600),
-        entity_message_poll_interval=millis(100),
-        refresh_assignments_interval=millis(100),
+        entity_registration_timeout=millis(600), entity_message_poll_interval=millis(100)
     )
 
     @fx.gen
@@ -869,13 +863,12 @@ def test_reads_durable_messages_from_storage_when_a_late_entity_registers():
         assert len(driver.encoded.unprocessed) == 1
         delayed = _late_env(config, delay=1, transform=transform)
         fiber = yield from scoped(fx.never.pipe(fx.provide(delayed))).fork(start_immediately=True)
-        # The startup read sees the message before the entity registers, and
-        # the entity registers while the claim reset is pending.
+        # Register the entity while the startup claim reset is pending.
         yield from testing.adjust("999 millis")
         assert reset_started.is_done_unsafe()
         yield from testing.adjust("1 millis")
-        # The reset completes before the read woken by registration, without
-        # waiting for the poll interval or new client traffic.
+        # Registration must trigger a read after the reset, without waiting for a poll or
+        # client traffic.
         yield from release_reset.succeed(None)
         yield from state.messages.offer(None)
         yield from testing.adjust("100 millis")

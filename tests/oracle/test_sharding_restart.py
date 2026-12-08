@@ -150,7 +150,6 @@ def _restart_sharding(
                         **{
                             "entity_mailbox_capacity": 10,
                             "entity_message_poll_interval": millis(5000),
-                            "refresh_assignments_interval": millis(0),
                             "entity_termination_timeout": millis(60_000),
                             "entity_reply_poll_interval": millis(1),
                             "send_retry_interval": millis(10),
@@ -199,8 +198,7 @@ def test_replays_a_durable_caller_parked_on_a_queued_request_when_its_target_clo
     @fx.gen
     def first():
         yield from _closing_target_layer(state).build_with_scope(target_scope)
-        # The target entity is resident while the caller waits on its queued
-        # request.
+        # Keep the target resident while the caller waits.
         yield from _advance_until((yield from ClosingTarget.client())("1").warm())
         yield from (yield from ClosingTargetCaller.client())("1").call.discard(IdPayload(id="call"))
         yield from queued.wait()
@@ -209,10 +207,7 @@ def test_replays_a_durable_caller_parked_on_a_queued_request_when_its_target_clo
     yield from _advance_until(target_scope.close(_VOID))
     # A caller left parked waits out ``entity_termination_timeout``.
     closing = yield from runner_scope.close(_VOID).fork(start_immediately=True)
-    for _ in range(100):
-        if closing.poll_unsafe() is not None:
-            break
-        yield from testing.adjust("1 second")
+    yield from testing.adjust("100 seconds")
     yield from closing.join()
     assert (state.children, state.continued) == (0, [])
 

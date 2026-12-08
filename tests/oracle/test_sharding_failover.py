@@ -665,7 +665,14 @@ def test_releases_a_shard_reassigned_while_a_defected_entity_waits_to_restart():
 
     yield from fx.scoped(body).pipe(
         fx.provide(
-            _termination_sharding(entity_layer, state, entity_termination_timeout=millis(10_000))
+            _termination_sharding(
+                entity_layer,
+                state,
+                entity_termination_timeout=millis(10_000),
+                entity_message_poll_interval=millis(100),
+                entity_reply_poll_interval=millis(100),
+                refresh_assignments_interval=millis(100),
+            )
         )
     )
 
