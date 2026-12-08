@@ -33,6 +33,7 @@ Coverage counts ported, renamed and §4 exports.
 | MutableRef | 16 | 0 | 0 | 16 | 0 | 100% |
 | Trie | 28 | 27 | 0 | 1 | 0 | 100% |
 | Glob | 3 | 3 | 0 | 0 | 0 | 100% |
+| PathFilter | 11 | 11 | 0 | 0 | 0 | 100% |
 | Graph | 93 | 93 | 0 | 0 | 0 | 100% |
 | HashRing | 8 | 6 | 1 | 1 | 0 | 100% |
 | SemVer | 41 | 28 | 0 | 13 | 0 | 100% |
@@ -42,7 +43,7 @@ Coverage counts ported, renamed and §4 exports.
 | Base64Url | 4 | 4 | 0 | 0 | 0 | 100% |
 | Hex | 4 | 4 | 0 | 0 | 0 | 100% |
 | EncodingError | 3 | 2 | 0 | 1 | 0 | 100% |
-| **All** | 997 | | | | 1 | 99% |
+| **All** | 1008 | | | | 1 | 99% |
 
 ## Array
 
@@ -993,6 +994,22 @@ Coverage counts ported, renamed and §4 exports.
 | `make` | ported | `pyfect.glob.make` |
 | `match` | ported | `pyfect.glob.match` |
 | `escape` | ported | `pyfect.glob.escape` |
+
+## PathFilter
+
+| Effect | Status | pyfect |
+|---|---|---|
+| `isPathFilter` | ported | `pyfect.path_filter.is_path_filter` |
+| `make` | ported | `pyfect.path_filter.make` |
+| `empty` | ported | `pyfect.path_filter.empty` |
+| `fromInput` | ported | `pyfect.path_filter.from_input` |
+| `select` | ported | `pyfect.path_filter.select` |
+| `exclude` | ported | `pyfect.path_filter.exclude` |
+| `include` | ported | `pyfect.path_filter.include` |
+| `concat` | ported | `pyfect.path_filter.concat` |
+| `restrict` | ported | `pyfect.path_filter.restrict` |
+| `match` | ported | `pyfect.path_filter.match` |
+| `excludes` | ported | `pyfect.path_filter.excludes` |
 
 ## Graph
 

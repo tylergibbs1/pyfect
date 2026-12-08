@@ -29,15 +29,8 @@ TITLES: dict[str, tuple[str, ...]] = {
         "rejects a scope with empty, . or .. segments",
     ),
     "effect/test/PathFilter.test.ts": (
-        "later rules win and concat appends",
-        "accepts rules wherever an input filter is expected",
         "keeps the subtree semantics of each format",
-        "applies a scoped inclusion below an inherited exclusion",
-        "matches string patterns as Glob, with dot files and directoryOnly",
-        "dies on .. paths, bad scopes and non-relative patterns",
         "decides unmatched paths with the filter's default",
-        "reads strings as include patterns, or exclude patterns after `!`",
-        "concat appends rules of filters with the same default",
         "restrict keeps paths both operands keep",
     ),
 }

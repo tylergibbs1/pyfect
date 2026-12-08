@@ -25,7 +25,7 @@ from pyfect.glob._compile import (
 type States = frozenset[int] | set[int]
 
 
-def _match_token(token: Token, code: int) -> bool:
+def match_token(token: Token, code: int) -> bool:
     match token:
         case Char(code=expected):
             return expected == code
@@ -60,7 +60,7 @@ def _match_wildcard(node: Wildcard, name: str, dot: bool) -> bool:
             t += 1
             resume = c
             continue
-        if t < len(tokens) and _match_token(tokens[t], ord(name[c])):
+        if t < len(tokens) and match_token(tokens[t], ord(name[c])):
             t += 1
             c += 1
         elif star != -1:

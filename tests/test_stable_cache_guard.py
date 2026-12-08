@@ -36,8 +36,11 @@ UNLOCKED_WRITES_ALLOWED = {
     "cluster/reply.py::_schemas": "schemas of an RPC's replies",
     "rpc/_rpc.py::_exit_schemas": "schemas of an RPC's exit",
     "workflow/durable_queue.py::_queue_schemas": "schemas of a queue's items",
+    "path_filter/_engine.py::_EVALUATORS": "a filter's evaluators are interchangeable: "
+    "compiled from the same rules, they decide every path alike and keep no state",
     # Keyed by an object made just before the write, which no other thread can know yet.
     "graphql/resolver.py::_url_resolvers": "the resolver being made",
+    "path_filter/_engine.py::_INCREMENTALS": "the matcher being made",
     "sql/client/_transaction.py::_buffers": "the transaction level being opened",
     "sql/client/_transaction.py::_outermost_scopes": "the transaction level being opened",
     "workflow/durable_deferred.py::_await_owners": "the instance copy being made",

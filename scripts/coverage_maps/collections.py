@@ -945,6 +945,12 @@ TRIE = Module(
 
 GLOB = Module("Glob", "effect/src/Glob.ts", ("pyfect.glob", "pyfect.glob:Glob"))
 
+PATH_FILTER = Module(
+    "PathFilter",
+    "effect/src/PathFilter.ts",
+    ("pyfect.path_filter", "pyfect.path_filter:PathFilter"),
+)
+
 GRAPH = Module(
     "Graph",
     "effect/src/Graph.ts",
@@ -1064,6 +1070,7 @@ CLUSTER = Cluster(
         MUTABLE_REF,
         TRIE,
         GLOB,
+        PATH_FILTER,
         GRAPH,
         HASH_RING,
         SEM_VER,

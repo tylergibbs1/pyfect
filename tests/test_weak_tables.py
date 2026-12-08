@@ -23,6 +23,8 @@ CHECKED = {
     "graphql/resolver.py": "the URL effect is made from the URL alone",
     "http/client/_make.py": "test_httpx_client_response_release.py",
     "http_api/openapi.py": "test_openapi_cache_release.py",
+    "path_filter/_engine.py": "a matcher's automaton and a filter's compiled rules, never the "
+    "matcher or filter (test_path_filter_cache_release.py)",
     "pool/_ttl.py": "an int deadline",
     "schema/_derive.py": "test_schema_struct_cache_release.py",
     "sql/client/_transaction.py": "callbacks run with the transaction tag removed from context",

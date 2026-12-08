@@ -99,12 +99,17 @@ def compile(patterns: tuple[str, ...] | list[str], dot: bool) -> Compiled:
     nodes: list[Node] = []
     starts: set[int] = set()
     for pattern in patterns:
-        for expanded in _expand_braces(pattern):
+        for expanded in expand_braces(pattern):
             start = len(nodes)
             if _compile_pattern(expanded, nodes):
                 starts.add(start)
+    return from_nodes(nodes, starts, dot)
+
+
+def from_nodes(nodes: tuple[Node, ...] | list[Node], starts: set[int], dot: bool) -> Compiled:
+    """An automaton over nodes laid out as ``compile`` lays them out, starting at ``starts``."""
     frozen = tuple(nodes)
-    return Compiled(frozen, frozenset(closure(frozen, starts)), dot)
+    return Compiled(frozen, frozenset(closure(frozen, set(starts))), dot)
 
 
 def is_unc(path: str) -> bool:
@@ -134,7 +139,7 @@ def _compile_pattern(pattern: str, nodes: list[Node]) -> bool:
     """Append the pattern's nodes, or nothing when it can match no path."""
     if pattern == "" or is_unc(pattern):
         return False
-    raw = _split_segments(pattern)
+    raw = split_segments(pattern)
     if "**" in raw:
         globstar = raw.index("**")
         if any(segment in (".", "..") for segment in raw[globstar + 1 :]):
@@ -151,7 +156,8 @@ def _compile_pattern(pattern: str, nodes: list[Node]) -> bool:
     return True
 
 
-def _split_segments(pattern: str) -> list[str]:
+def split_segments(pattern: str) -> list[str]:
+    """``pattern`` split at each ``/`` that is not escaped."""
     segments: list[str] = []
     start = 0
     i = 0
@@ -222,9 +228,12 @@ def _compile_segment(chars: list[str]) -> Node:
             literal.append(char)
             tokens.append(Char(ord(char)))
         i += 1
-    if not magic:
-        return Literal("".join(literal))
-    first = tokens[0]
+    return make_wildcard(tokens) if magic else Literal("".join(literal))
+
+
+def make_wildcard(tokens: list[Token]) -> Wildcard:
+    """A segment matched token by token; it skips dot names unless it starts with ``.``."""
+    first = tokens[0] if tokens else None
     return Wildcard(
         tuple(tokens),
         isinstance(first, Char) and first.code == 0x2E,
@@ -247,24 +256,25 @@ def _compile_affixes(tokens: list[Token]) -> Affixes | None:
     return None if suffix is None else Affixes("".join(prefix), "".join(suffix))
 
 
-def _range(start: str, end: str) -> tuple[int, int]:
+def char_range(start: str, end: str) -> tuple[int, int]:
+    """The inclusive code point pair from ``start`` to ``end``."""
     return (ord(start), ord(end))
 
 
 _POSIX_CLASSES: dict[str, tuple[int, ...]] = {
-    "alnum": (*_range("0", "9"), *_range("A", "Z"), *_range("a", "z")),
-    "alpha": (*_range("A", "Z"), *_range("a", "z")),
+    "alnum": (*char_range("0", "9"), *char_range("A", "Z"), *char_range("a", "z")),
+    "alpha": (*char_range("A", "Z"), *char_range("a", "z")),
     "blank": (0x09, 0x09, 0x20, 0x20),
     "cntrl": (0x00, 0x1F, 0x7F, 0x7F),
-    "digit": _range("0", "9"),
+    "digit": char_range("0", "9"),
     "graph": (0x21, 0x7E),
-    "lower": _range("a", "z"),
+    "lower": char_range("a", "z"),
     "print": (0x20, 0x7E),
     "punct": (0x21, 0x2F, 0x3A, 0x40, 0x5B, 0x60, 0x7B, 0x7E),
     "space": (0x09, 0x0D, 0x20, 0x20),
-    "upper": _range("A", "Z"),
-    "word": (*_range("0", "9"), *_range("A", "Z"), 0x5F, 0x5F, *_range("a", "z")),
-    "xdigit": (*_range("0", "9"), *_range("A", "F"), *_range("a", "f")),
+    "upper": char_range("A", "Z"),
+    "word": (*char_range("0", "9"), *char_range("A", "Z"), 0x5F, 0x5F, *char_range("a", "z")),
+    "xdigit": (*char_range("0", "9"), *char_range("A", "F"), *char_range("a", "f")),
 }
 
 
@@ -312,11 +322,11 @@ def parse_class(chars: list[str], open: int) -> tuple[Class, int] | None:
                 return None
             if chars[following] == "\\" and following + 1 < n:
                 following += 1
-            ranges.extend(_range(char, chars[following]))
+            ranges.extend(char_range(char, chars[following]))
             i = following + 1
             first = False
             continue
-        ranges.extend(_range(char, char))
+        ranges.extend(char_range(char, char))
         i += 1
         first = False
     return None
@@ -332,7 +342,9 @@ def _js_length(text: str) -> int:
     return len(text) + sum(1 for c in text if ord(c) > 0xFFFF)
 
 
-def _expand_braces(pattern: str) -> list[str]:
+def expand_braces(pattern: str) -> list[str]:
+    """Every expansion of the pattern's brace groups, or the pattern itself when there are
+    none or too many."""
     chars = list(pattern)
     groups = _match_brace_groups(chars)
     if not groups:
