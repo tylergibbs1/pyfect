@@ -51,7 +51,7 @@ def test_interrupting_a_running_statement_kills_it(mysql_server: MysqlServer):
             .and_then(
                 sql(
                     "SELECT COUNT(*) AS running FROM information_schema.processlist "
-                    "WHERE info = 'SELECT SLEEP(10)'"
+                    "WHERE db = DATABASE() AND info = 'SELECT SLEEP(10)'"
                 )
             )
             .timeout("2 seconds")
