@@ -13,6 +13,7 @@ captured ``contextvars.Context`` is a plain object).
 
 import asyncio
 import contextvars
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -123,3 +124,38 @@ def test_a_value_the_fiber_sets_survives_its_suspensions() -> None:
         return await run_with_store(None, program)
 
     assert asyncio.run(main()) == "mine"
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+def test_resumes_a_fiber_whose_captured_async_context_can_no_longer_be_entered() -> None:
+    """resumes a fiber whose captured async context can no longer be entered
+
+    Effect's case is a Cloudflare Workers context from an ended request; Python's
+    is a ``contextvars.Context`` already entered, which ``Context.run`` refuses.
+    The fiber resumes in a copy of the context it parked in, keeping its values."""
+    resumes: list[Callable[[fx.Effect[str]], None]] = []
+
+    def body() -> Any:
+        def register(resume: Callable[[fx.Effect[str]], None]) -> None:
+            resumes.append(resume)
+
+        store.set("parked")
+        fiber = (
+            yield from fx.callback(register)
+            .map(lambda v: (v, store.get()))
+            .fork(start_immediately=True)
+        )
+        parked_in = fiber._async_context  # pyright: ignore[reportPrivateUsage]
+        assert parked_in is not None
+        # The resume is synchronous: it runs the fiber at once, inside the entered context.
+        parked_in.run(lambda: resumes[0](fx.succeed("resumed")))
+        polled = fiber.poll_unsafe()
+        if polled is None:
+            yield from fiber.interrupt()
+        return polled
+
+    # In a copy of this thread's context: ``store.set`` must not reach the other tests.
+    ran = contextvars.copy_context().run(fx.run_blocking, fx.gen(body))
+    assert ran == fx.Success(("resumed", "parked"))

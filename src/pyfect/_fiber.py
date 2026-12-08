@@ -281,6 +281,7 @@ class Fiber(Generic[A_co, E_co]):
         "_children",
         "_ctx",
         "_decided_on_resume",
+        "_entered",
         "_exit",
         "_interrupt",
         "_interrupt_fresh",
@@ -350,6 +351,8 @@ class Fiber(Generic[A_co, E_co]):
         # it resumes in (Effect's captured async context), or that started
         # it, when its first run is scheduled (see _start).
         self._async_context: contextvars.Context | None = None
+        # Whether ``_run`` got into the parked context (``Context.run`` may refuse it).
+        self._entered = False
         self._batch_first: Task | _Yielded | None = None
         self._batch: list[Task] | None = None
         self._batch_others: PriorityBuckets | None = None
@@ -689,12 +692,27 @@ class Fiber(Generic[A_co, E_co]):
             if parked_in is None:
                 self._loop(start)
             else:
-                parked_in.run(self._loop, start)
+                # ``Context.run`` refuses a context entered already (the waker runs
+                # inside it): then resume in a copy with the same values instead of
+                # staying suspended (as Effect #11013 resumes a context that can no
+                # longer be entered).
+                self._entered = False
+                try:
+                    parked_in.run(self._entered_loop, start)
+                except RuntimeError:
+                    if self._entered:
+                        raise
+                    parked_in = parked_in.copy()
+                    parked_in.run(self._loop, start)
         finally:
             self._phase = "idle"
             if self._exit is None:
                 # Parked or paused: resume in this context, not the waker's.
                 self._async_context = contextvars.copy_context() if parked_in is None else parked_in
+
+    def _entered_loop(self, start: Step) -> None:
+        self._entered = True
+        self._loop(start)
 
     def _loop(self, start: Step) -> None:  # noqa: PLR0912
         cur: Step = start

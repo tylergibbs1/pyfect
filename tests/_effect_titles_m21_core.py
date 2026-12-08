@@ -18,7 +18,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "deeply nested generators complete, with and without an asynchronous innermost step",
         "onExit keeps the original exit unless its finalizer fails, whether the finalizer suspends or returns an exit",  # noqa: E501
         "passes handlers only the cause or error, however many parameters they declare",
-        "resumes a fiber whose captured async context can no longer be entered",
     ),
     "effect/test/Fiber.test.ts": (
         "follows nested spans and stack frames, then restores the outer cache",
