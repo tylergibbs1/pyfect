@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.7.8 (2026-12-08)
+
+### Added
+
+- `MssqlClientConfig.request_timeout`: a request (a statement, procedure call or transaction
+  control) with no response packet in that time is cancelled on the server and fails with an
+  `SqlError`. A statement or procedure call keeps its connection. A begin, commit, rollback or
+  savepoint request may or may not have run, so its connection is closed and the pool replaces
+  it; the whole transaction ends with it, and later requests in it fail. A commit that timed
+  out may have committed. Effect's client reuses the connection, which may still be in the
+  transaction. Unset, 0 or infinite means no timeout, as before. Effect's client times out
+  after 15 seconds by default
+  ([Effect-TS/effect#10866](https://github.com/Effect-TS/effect/pull/10866)).
+- `sql.statement.SpanNameGenerator`, a reference that names statement spans: provide a function
+  from the client's span attributes to a name (`SpanNames`). It is read each time a statement
+  runs, streams included, and by a D1 `batch` of one statement. Default names, span attributes
+  and the spans of transactions and larger batches don't change
+  ([Effect-TS/effect#10961](https://github.com/Effect-TS/effect/pull/10961)).
+
+### Fixed
+
+- `key_value_store.layer_file_system` and `layer_sql` keep a leading U+FEFF in a string value;
+  `get` dropped it, while `get_bytes` returned it. Values stored before read back whole, and any
+  other value reads as it did ([Effect-TS/effect#10898](https://github.com/Effect-TS/effect/pull/10898)).
+- `sql.migrator`: a migration with id 0 (`0000_init`) runs on a database with no migration
+  recorded, on every dialect; it was skipped without an error. A database with a migration
+  recorded still runs only the newer ones, so one already past id 0 never runs it, as in Effect
+  ([Effect-TS/effect#10834](https://github.com/Effect-TS/effect/pull/10834)).
+- `sql.client.make_with_transaction`: a service that a custom `begin` adds to its own fiber's
+  context reaches the transaction's body, as in Effect; the body ran with only the services from
+  before `begin`. The caller's services and the transaction's still win over what `begin` set
+  ([Effect-TS/effect#10872](https://github.com/Effect-TS/effect/pull/10872)).
+
+### Docs
+
+- The observability guide says what an OTLP exporter drops when an export fails and during the
+  60-second pause that can follow. The guide and the `otlp_exporter.make` docstring say that the
+  pause ends after the 60 seconds, with no push or export needed. The platform guide says that
+  `offset` in `fs.stream` doesn't skip any bytes on a FIFO.
+
 ## 0.7.7 (2026-12-01)
 
 ### Fixed
