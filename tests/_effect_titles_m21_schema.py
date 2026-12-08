@@ -8,7 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/JsonSchema.test.ts": ("reports references in schema positions via onReference",),
     "effect/test/crypto/KeyFormat.test.ts": (
         "decodes and encodes ML-DSA, reducing a PKCS#8 key holding the expanded key to its seed",
     ),

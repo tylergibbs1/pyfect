@@ -45,10 +45,22 @@ def rewrite_components_reference(reference: str) -> str:
     return reference
 
 
-def from_open_api_3_1(js: JsonSchema) -> JsonSchema:
+type ReferenceKeyword = Literal["$ref", "$dynamicRef"]
+type OnReference = Callable[[str, ReferenceKeyword], object]
+"""Called with each reference a conversion visits, as written, and its keyword."""
+
+
+def from_open_api_3_1(js: JsonSchema, on_reference: OnReference | None = None) -> JsonSchema:
     is_root_resource = creates_resource(js.get("$id"))
 
     def transform(schema: JsonSchema, in_embedded_resource: bool) -> None:
+        if on_reference is not None:
+            reference = schema.get("$ref")
+            if isinstance(reference, str):
+                on_reference(reference, "$ref")
+            dynamic = schema.get("$dynamicRef")
+            if isinstance(dynamic, str):
+                on_reference(dynamic, "$dynamicRef")
         if not is_root_resource and not in_embedded_resource:
             rewrite_schema_ref(schema, lambda reference, _: rewrite_components_reference(reference))
         if is_meta_schema_uri(schema.get("$schema"), META_SCHEMA_URI_OPEN_API_3_1):
@@ -63,14 +75,21 @@ def from_open_api_3_1(js: JsonSchema) -> JsonSchema:
     return cast("JsonSchema", transform_schema(js, transform))
 
 
-def from_open_api_3_0(root: JsonSchema) -> JsonSchema:
-    return convert_schema(root, _from_open_api_3_0)
+def from_open_api_3_0(root: JsonSchema, on_reference: OnReference | None = None) -> JsonSchema:
+    def convert(source: JsonSchema, context: Context) -> JsonSchema:
+        return _from_open_api_3_0(source, context, on_reference)
+
+    return convert_schema(root, convert)
 
 
-def _from_open_api_3_0(source: JsonSchema, context: Context) -> JsonSchema:
+def _from_open_api_3_0(
+    source: JsonSchema, context: Context, on_reference: OnReference | None
+) -> JsonSchema:
     out: JsonSchema = {}
     reference = source.get("$ref")
     if isinstance(reference, str):
+        if on_reference is not None:
+            on_reference(reference, "$ref")
         context.reference(out, rewrite_components_reference(reference))
         return out
     reject_keyword_collisions(

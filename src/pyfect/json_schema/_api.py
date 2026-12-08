@@ -17,7 +17,12 @@ from pyfect.json_schema._model import (
     as_object,
     is_object,
 )
-from pyfect.json_schema._openapi import from_open_api_3_0, from_open_api_3_1, to_open_api_3_1
+from pyfect.json_schema._openapi import (
+    OnReference,
+    from_open_api_3_0,
+    from_open_api_3_1,
+    to_open_api_3_1,
+)
 
 type Draft2020 = Literal["draft-2020-12"]
 
@@ -39,17 +44,32 @@ def from_schema_draft_07(js: JsonSchema) -> Document[Draft2020]:
     return from_schema_draft_2020_12(from_draft_07(js))
 
 
-def from_schema_open_api_3_1(js: JsonSchema) -> Document[Draft2020]:
+def from_schema_open_api_3_1(
+    js: JsonSchema, *, on_reference: OnReference | None = None
+) -> Document[Draft2020]:
     """An OpenAPI 3.1 schema in Draft 2020-12: ``#/components/schemas/X``
-    references as ``#/$defs/X``, ``example`` folded into ``examples``."""
-    return from_schema_draft_2020_12(from_open_api_3_1(js))
+    references as ``#/$defs/X``, ``example`` folded into ``examples``.
+
+    ``on_reference`` (unstable) is called with each ``$ref`` and ``$dynamicRef``
+    the conversion visits in a schema position, as written (such as
+    ``#/components/schemas/User``), and its keyword, before it is rewritten: to
+    collect the schemas to look up in the source document. Relative references
+    under different ``$id`` values can repeat; resolving and deduplicating them is
+    the caller's. What it raises propagates."""
+    return from_schema_draft_2020_12(from_open_api_3_1(js, on_reference))
 
 
-def from_schema_open_api_3_0(js: JsonSchema) -> Document[Draft2020]:
+def from_schema_open_api_3_0(
+    js: JsonSchema, *, on_reference: OnReference | None = None
+) -> Document[Draft2020]:
     """An OpenAPI 3.0 schema in Draft 2020-12: ``nullable`` as a ``null``
     type or branch, boolean exclusive bounds as numeric ones, ``example`` as
-    ``examples``."""
-    return from_schema_draft_2020_12(from_open_api_3_0(js))
+    ``examples``.
+
+    ``on_reference`` (unstable) is called with each ``$ref`` the conversion visits
+    in a schema position, as written, and the keyword ``"$ref"``, as for
+    ``from_schema_open_api_3_1``."""
+    return from_schema_draft_2020_12(from_open_api_3_0(js, on_reference))
 
 
 def _convert_document(

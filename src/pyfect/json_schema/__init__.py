@@ -42,7 +42,7 @@ from pyfect.json_schema._model import (
     rewrite_refs,
     sanitize_open_api_components_schemas_key,
 )
-from pyfect.json_schema._openapi import to_multi_document_components
+from pyfect.json_schema._openapi import OnReference, ReferenceKeyword, to_multi_document_components
 
 __all__ = [
     "META_SCHEMA_URI_DRAFT_04",
@@ -54,6 +54,8 @@ __all__ = [
     "Document",
     "JsonSchema",
     "MultiDocument",
+    "OnReference",
+    "ReferenceKeyword",
     "Type",
     "from_schema_draft_07",
     "from_schema_draft_2020_12",

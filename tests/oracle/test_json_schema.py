@@ -1157,6 +1157,73 @@ def test_fromschemaopenapi3_1_keeps_non_standard_properties_for_opena():
     )
 
 
+def test_fromschemaopenapi3_1_reports_references_in_schema_positions():
+    """fromSchemaOpenApi3_1 / reports references in schema positions via onReference"""
+    input: JsonSchema = {
+        "type": "object",
+        "properties": {
+            "a": {"$ref": "#/components/schemas/A"},
+            "b": {"type": "array", "items": {"$ref": "https://example.com/B.json"}},
+            "c": {"$dynamicRef": "#/components/schemas/C"},
+            "d": {"$id": "shop/", "$ref": "customer.json"},
+            "e": {"$id": "admin/", "$ref": "customer.json"},
+        },
+        "default": {"$ref": "#/components/schemas/Default"},
+        "examples": [{"$ref": "#/components/schemas/Example"}],
+    }
+    references: list[tuple[str, str]] = []
+    result = json_schema.from_schema_open_api_3_1(
+        input, on_reference=lambda reference, keyword: references.append((reference, keyword))
+    )
+    assert sorted(references) == sorted(
+        [
+            ("#/components/schemas/A", "$ref"),
+            ("https://example.com/B.json", "$ref"),
+            ("#/components/schemas/C", "$dynamicRef"),
+            ("customer.json", "$ref"),
+            ("customer.json", "$ref"),
+        ]
+    )
+    assert _to_json(result) == _to_json(json_schema.from_schema_open_api_3_1(input))
+    with pytest.raises(ValueError, match="refused"):
+        json_schema.from_schema_open_api_3_1(input, on_reference=_refuse)
+
+
+def test_fromschemaopenapi3_0_reports_references_in_schema_positions():
+    """fromSchemaOpenApi3_0 / reports references in schema positions via onReference"""
+    input: JsonSchema = {
+        "type": "object",
+        "properties": {
+            "a": {"$ref": "#/components/schemas/A"},
+            "b": {"type": "array", "items": {"$ref": "https://example.com/B.json"}},
+            "c": {
+                "$ref": "#/components/schemas/C",
+                "properties": {"ignored": {"$ref": "#/components/schemas/Ignored"}},
+            },
+        },
+        "default": {"$ref": "#/components/schemas/Default"},
+        "example": {"$ref": "#/components/schemas/Example"},
+    }
+    references: list[tuple[str, str]] = []
+    result = json_schema.from_schema_open_api_3_0(
+        input, on_reference=lambda reference, keyword: references.append((reference, keyword))
+    )
+    assert sorted(references) == sorted(
+        [
+            ("#/components/schemas/A", "$ref"),
+            ("https://example.com/B.json", "$ref"),
+            ("#/components/schemas/C", "$ref"),
+        ]
+    )
+    assert _to_json(result) == _to_json(json_schema.from_schema_open_api_3_0(input))
+    with pytest.raises(ValueError, match="refused"):
+        json_schema.from_schema_open_api_3_0(input, on_reference=_refuse)
+
+
+def _refuse(_reference: str, _keyword: str) -> None:
+    raise ValueError("refused")
+
+
 def test_fromschemaopenapi3_0_rewrites_openapi_3_0_component_schema_r():
     """fromSchemaOpenApi3_0 / rewrites OpenAPI 3.0 component schema refs to $defs refs"""
     _check(
