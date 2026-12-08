@@ -818,8 +818,10 @@ def test_uses_the_current_http_request_when_another_request_registered_the_resou
 
 
 @testing.effect
-def test_isolates_interleaved_stateful_and_stateless_request_contexts():
-    """McpServer protocol adapters / should isolate interleaved stateful and stateless request contexts"""  # noqa: E501
+def test_keeps_stateful_and_stateless_request_contexts_apart():
+    """A guard on 0.7.x: Effect 4.2.1's title for this reads the modern call's string result as
+    plain text (Effect #11179), which waits for 0.8.0; until then 2026-07-28 keeps it as
+    ``structuredContent``."""
     fixture = yield from _fixture()
     legacy = yield from _initialize(
         fixture, "2025-11-25", {"roots": {}}, {"name": "legacy-client", "version": "1.0.0"}

@@ -5097,7 +5097,6 @@
   "should round-trip tool schemas when properties contain object or boolean schemas": "bed34c8e291a"
  },
  "effect/test/ai/McpServer/LayerHttpRequestScoped.test.ts": {
-  "answers an asynchronous tools/call before a scheduler round runs": "1778b897a374",
   "lists and calls caller-specific tools from a tool source across overlapping requests": "9a5e9ceaaa12",
   "should deliver overlapping requests only their own notifications": "bcdaba8d67c5",
   "should expose tools registered after the first POST in later lists and discovery": "2b5115001bc3",
@@ -5427,7 +5426,6 @@
   "records the internal error sent after an error response fails to write": "47d5bb760b31",
   "records tool arguments when Toolkit.RecordToolArguments is enabled": "a0a1b4a0e889",
   "refuses DELETE for a stateless-only server even when termination is enabled": "56e073fc5087",
-  "registers non-strict tools with identified input schemas": "4eb6eb8da7a9",
   "registers tools with identified output schemas": "188e9800c7a9",
   "rejects DELETE with a missing or unknown session id when termination is enabled": "139b1f7f89bb",
   "rejects disallowed DELETE Origins without terminating the session": "6b1292ac273d",
@@ -5488,10 +5486,8 @@
   "should use the current request when a resource completion was registered by another client": "21b6edae9b37",
   "should use the current request when a resource template was registered by another client": "6497481175e3",
   "should use the current request when a resource was registered by another client": "8075904ae381",
-  "should use the current request when a toolkit was registered by another client": "95e8367f42f5",
   "terminates an HTTP session on DELETE without a protocol header when allowSessionTermination is set": "888e5059b1b4",
   "union of structs": "bc2a0c0b0581",
-  "uses toModelOutput parts as tool result content while preserving structuredContent": "907839b1f03f",
   "validates strict return-mode arguments before invoking the handler and decodes them once": "2e49d53fb500",
   "validates supplied protocol versions on POST": "68fad4821b0a",
   "wrapped services share server state and intercept tool sources": "0d6bbb733431"
@@ -5513,7 +5509,6 @@
   "should hide and reject a tool when its declaration is incompatible with the revision": "21d0c1ecebe9",
   "should ignore a recognized legacy session when dispatching a modern request": "1e3cea96209b",
   "should inline identified output schemas on the 2025 wire": "027f6d76919e",
-  "should isolate interleaved stateful and stateless request contexts": "cc8bf0662fca",
   "should keep an undeclared InputRequired-tagged failure as an error result": "83190a8c4dcb",
   "should keep log levels isolated when one session updates its level": "5e81a21ebed2",
   "should keep requests out of legacy routing when modern metadata is malformed": "7c4d9481a3a7",
@@ -5530,7 +5525,6 @@
   "should preserve tool titles and hints when listing tools for each revision": "17c836cfdf68",
   "should project canonical notifications when encoding each protocol revision": "b2520ab15763",
   "should project old tool input schemas": "0f8a7140efca",
-  "should project ordinary toolkit outputs per revision and preserve mapped content blocks": "17bbd0688277",
   "should project outputSchema only when the protocol revision supports it": "137e071addf0",
   "should project structured content according to the negotiated revision": "a723dcee6e74",
   "should reject a tool schema when inputSchema is not an object": "f2a455173919",

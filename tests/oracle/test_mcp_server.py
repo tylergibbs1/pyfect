@@ -1773,8 +1773,9 @@ _MODEL_OUTPUT_LAYER = M.toolkit(_MODEL_OUTPUT_KIT).pipe(
 
 
 @testing.effect
-def test_uses_to_model_output_parts_as_tool_result_content_while_preserving_structured_content():
-    """McpServer / registerToolkit / uses toModelOutput parts as tool result content while preserving structuredContent"""  # noqa: E501
+def test_to_model_output_parts_are_the_content_and_structured_content_is_kept():
+    """A guard on 0.7.x: Effect 4.2.1's title for this runs on 2026-07-28, where a string
+    result has no ``structuredContent`` (Effect #11179), which waits for 0.8.0."""
     client = yield from mcp_test.make_client(_MODEL_OUTPUT_LAYER, protocols=[P.v2025_06_18])
 
     result = yield from client.call_tool({"name": "ModelOutputTool", "arguments": {}})

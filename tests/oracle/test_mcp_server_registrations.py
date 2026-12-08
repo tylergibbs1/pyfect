@@ -270,7 +270,8 @@ def test_uses_the_current_request_for_a_prompt_completion_registered_by_another_
 
 @testing.effect
 def test_uses_the_current_request_for_a_toolkit_registered_by_another_client():
-    """McpServer / direct service / registration context / should use the current request when a toolkit was registered by another client"""  # noqa: E501
+    """A guard on 0.7.x: Effect 4.2.1's title for this reads the string result as plain text
+    (Effect #11179), which waits for 0.8.0; until then it is ``structuredContent``."""
     server = yield from _registered_server()
     result = yield from _as_bob(server.call_tool({"name": "owner"}))
     assert result.get("isError") is False
@@ -346,8 +347,9 @@ class Value(TypedDict):
 
 
 @testing.effect
-def test_registers_non_strict_tools_with_identified_input_schemas():
-    """McpServer / registerToolkit / registers non-strict tools with identified input schemas"""
+def test_a_non_strict_tool_with_an_identified_input_schema_ignores_excess_arguments():
+    """A guard on 0.7.x: Effect 4.2.1's title for this reads the string result as plain text
+    (Effect #11179), which waits for 0.8.0; until then it is ``structuredContent``."""
     tool = T.make(
         "IdentifiedTool",
         parameters=S.Struct(Value).annotate(identifier="Input / ~ %"),

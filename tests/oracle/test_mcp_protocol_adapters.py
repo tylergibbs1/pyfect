@@ -146,9 +146,9 @@ def _text(reply: dict[str, Any]) -> str:
 
 @testing.effect
 def test_isolates_interleaved_stateful_and_stateless_contexts_over_stdio():
-    """Not an Effect title: ProtocolAdapters' ``should isolate interleaved
-    stateful and stateless request contexts`` over one stdio connection,
-    where a stateless request must not change the session's client."""
+    """Not an Effect title: interleaved stateful and stateless requests, as ProtocolAdapters
+    checks over HTTP, on one stdio connection, where a stateless request must not change the
+    session's client."""
     harness = yield from stdio_harness(
         P.v2025_11_25, [P.v2026_07_28, P.v2025_11_25], _capabilities_tool()
     )
@@ -441,7 +441,8 @@ def test_preserves_declared_failures_and_scrubs_content_mapper_defects():
 
 @testing.effect
 def test_preserves_mapped_content_blocks_on_every_revision():
-    """McpServer protocol adapters / should project ordinary toolkit outputs per revision and preserve mapped content blocks: the mapped half"""  # noqa: E501
+    """A guard on 0.7.x, the mapped half of an Effect 4.2.1 title whose ordinary half sends a
+    string result as plain text (Effect #11179), which waits for 0.8.0."""
     for protocol in (P.v2024_11_05, P.v2025_03_26, P.v2025_06_18, P.v2025_11_25, P.v2026_07_28):
         harness = yield from stdio_harness(protocol, None, _preview_registration)
         if protocol is not P.v2026_07_28:
@@ -456,7 +457,7 @@ def test_preserves_mapped_content_blocks_on_every_revision():
 
 @testing.effect
 def test_projects_non_object_toolkit_outputs_only_for_the_july_protocol():
-    """McpServer protocol adapters / should project non-object JSON Toolkit outputs only for the July protocol / should project ordinary toolkit outputs per revision and preserve mapped content blocks: the ordinary half"""  # noqa: E501
+    """McpServer protocol adapters / should project non-object JSON Toolkit outputs only for the July protocol"""  # noqa: E501
     registration = M.register_toolkit(_outputs).pipe(fx.provide(_output_handlers))
     expected_calls: dict[str, Any] = {
         "Str": ({"content": [{"type": "text", "text": "hi"}], "isError": False}),

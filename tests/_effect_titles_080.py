@@ -174,11 +174,25 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
         ),
     },
     # A toolkit tool whose success JSON Schema is a string lists no outputSchema and answers
-    # plain text, without the structuredContent a 2026-07-28 client may read today.
+    # plain text, without the structuredContent a 2026-07-28 client may read today. Effect 4.2.1
+    # also rewrote the titles below to read string results that way; pyfect keeps their 0.7.x
+    # bodies as guards until then.
     11179: {
+        "effect/test/ai/McpServer/LayerHttpRequestScoped.test.ts": (
+            "answers an asynchronous tools/call before a scheduler round runs",
+        ),
         "effect/test/ai/McpServer/McpConformance/ToolsTest.ts": (
             "should list a non-object output schema except for string results",
             "should return primitive structured content except for string results",
+        ),
+        "effect/test/ai/McpServer/McpServer.test.ts": (
+            "registers non-strict tools with identified input schemas",
+            "should use the current request when a toolkit was registered by another client",
+            "uses toModelOutput parts as tool result content while preserving structuredContent",
+        ),
+        "effect/test/ai/McpServer/ProtocolAdapters.test.ts": (
+            "should isolate interleaved stateful and stateless request contexts",
+            "should project ordinary toolkit outputs per revision and preserve mapped content blocks",  # noqa: E501
         ),
     },
     # A failure a "return" mode tool does not declare (an AiError) is answered with the
