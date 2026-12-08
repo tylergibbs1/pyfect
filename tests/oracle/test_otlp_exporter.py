@@ -718,6 +718,7 @@ def test_otlp_layer_from_config_flushes_enabled_signals_when_one_is_disabled():
     def program():
         yield from fx.log("flush test")
         yield from metric.counter("otlp_flush_test").update(1)
+        yield from fx.void.with_span("flush test")
         flusher = yield from otlp_exporter.Flusher()
         yield from flusher.flush
         assert sorted(seen.urls) == [
