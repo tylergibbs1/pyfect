@@ -389,6 +389,13 @@ def test_keeps_a_sound_runtime_type_guard_on_the_derived_codec() -> None:
     assert not S.is_(codec)({"nope": 1})
 
 
+def test_validates_encoding_through_the_codec_s_type_projection() -> None:
+    """validates encoding through the codec's type projection"""
+    projected = S.to_type(B.to_codec(struct(age=S.Number)))
+    error = schema_error(lambda: S.encode_unknown_sync(projected)({"age": "wrong"}))
+    assert '["age"]' in str(error)
+
+
 def test_keeps_a_sound_runtime_type_guard_on_recursive_derived_codecs() -> None:
     """keeps a sound runtime type guard on recursive derived codecs"""
     codec = B.to_codec(_tree())

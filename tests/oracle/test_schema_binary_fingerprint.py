@@ -531,6 +531,20 @@ def test_owns_buffered_and_decoded_bytes_independently_of_caller_buffers() -> No
     parser.end_sync()
 
 
+def test_owns_decoded_bytes_when_a_whole_frame_arrives_in_a_node_buffer() -> None:
+    """owns decoded bytes when a whole frame arrives in a Node Buffer"""
+    # A Node ``Buffer``'s ``slice`` is a view; Python's mutable buffer is a ``bytearray``.
+    schema = struct(bytes=S.Bytes)
+    value = {"bytes": bytes((1, 2, 3))}
+    input = bytearray(encode(schema, value))
+    parser = B.parser(schema)
+    [decoded] = parser.feed_sync(input)  # pyright: ignore[reportArgumentType]
+    input[:] = bytes(len(input))
+    assert type(decoded["bytes"]) is bytes
+    assert decoded == value
+    parser.end_sync()
+
+
 # --- direct codec ---------------------------------------------------------------------
 
 

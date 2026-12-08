@@ -134,7 +134,17 @@ class _Bypass(ast.Declaration):
         return replace(self, run=self.other, other=self.run)
 
     def _to_type(self) -> ast.Declaration:
-        return self
+        # The bypass trusts the binary layer around it, which ``to_type`` removes.
+        return replace(self, run=_checked, other=_checked)
+
+
+def _checked(parameters: tuple[ast.AST, ...]) -> ast.DeclarationParser:
+    (typed,) = parameters
+
+    def parse(input: object, _: ast.Declaration, options: ParseOptions) -> ast.ParseResult:
+        return typed.parse(input, options)
+
+    return parse
 
 
 def _no_parser(_: object, __: ast.Declaration, ___: ParseOptions) -> ast.ParseResult:
