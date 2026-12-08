@@ -224,7 +224,8 @@ def call_tool_result(protocol: AnyProtocolAdapter, result: CallToolResult) -> Wi
     structured = result.get("structuredContent")
     if protocol.supports_any_structured_content:
         out: Wire = {"content": [content(protocol, b) for b in result["content"]]}
-        if structured is not None:
+        if "structuredContent" in result:
+            # A present null is a null result (an absent one has no key).
             out["structuredContent"] = structured
     else:
         out = {"content": [content(protocol, b) for b in _unwrap_string(result)]}

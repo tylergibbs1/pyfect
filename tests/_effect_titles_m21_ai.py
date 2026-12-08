@@ -40,7 +40,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "should return primitive structured content except for string results",
     ),
     "effect/test/ai/McpServer/McpServer.test.ts": (
-        "omits outputSchema on 2026-07-28 for absent results while preserving null and structured schemas",  # noqa: E501
         "returns a generic message for undeclared AiError failures from \u0000",
         "evicts the least recently used idle HTTP session when maxSessions is reached",
         "keeps an HTTP session with an in-flight stream alive past maxSessions until the stream completes",  # noqa: E501

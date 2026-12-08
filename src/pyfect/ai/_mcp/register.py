@@ -26,7 +26,7 @@ from pyfect.ai._mcp.core import (
 )
 from pyfect.ai._mcp.invoke import omit_request_services
 from pyfect.ai._mcp.model_output import model_output_content
-from pyfect.ai._mcp.tool_schema import tool_json_schema
+from pyfect.ai._mcp.tool_schema import is_absent_result, tool_json_schema
 from pyfect.ai.ai_error import AiError
 from pyfect.ai.mcp_schema import (
     ELICIT_REQUEST_FORM_PARAMS,
@@ -114,10 +114,9 @@ def _tool_error_result(message: str) -> CallToolResult:
     return {"isError": True, "content": [{"type": "text", "text": message}]}
 
 
-def _content_of(encoded: object, *, void: bool) -> list[ContentBlock]:
-    """The JSON text of an encoded result; none for a void tool's (Effect's
-    ``undefined``, which Python's ``None`` cannot tell from ``null``)."""
-    return [] if void and encoded is None else [{"type": "text", "text": _stringify(encoded)}]
+def _content_of(encoded: object) -> list[ContentBlock]:
+    """The JSON text of an encoded result."""
+    return [{"type": "text", "text": _stringify(encoded)}]
 
 
 def _error_message(error: object) -> str:
@@ -254,7 +253,7 @@ def register_toolkit[N: LiteralString, RP, HE, R](
                 "annotations": _tool_annotations(tool.annotations),
             }
             mapper = mappers.get(tool.name)
-            if mapper is None:
+            if mapper is None and not is_absent_result(tool.success_schema):
                 # Revisions before 2026-07-28 list it only for an object (projection).
                 mcp_tool["outputSchema"] = tool_json_schema(tool.success_schema, strict=False)
             description = Tool.get_description(tool)
@@ -324,7 +323,8 @@ def _tool_handler(
     # MCP content is JSON. Failures raised in "error" mode skip the toolkit's encoding.
     encode_failure = _json_encoder(tool, tool.failure_schema)
     is_declared_failure = S.is_(tool.failure_schema)
-    void = tool.success_schema is S.Null
+    # Python's None cannot tell Effect's undefined from null: the schema says which it is.
+    absent = is_absent_result(tool.success_schema)
     strict = tool.annotations.get_unsafe(Tool.Strict) is True
     options: S.ParseOptions = {
         "errors": "all",
@@ -332,7 +332,7 @@ def _tool_handler(
     }
 
     def failure_result(encoded: object) -> CallToolResult:
-        return {"isError": True, "content": _content_of(encoded, void=False)}
+        return {"isError": True, "content": _content_of(encoded)}
 
     def declared_failure_result(error: object) -> Effect[CallToolResult, Any]:
         message = _error_message(error)
@@ -341,7 +341,7 @@ def _tool_handler(
         return encode_failure(error).map(failure_result)
 
     def success_result(encoded: object) -> CallToolResult:
-        out: CallToolResult = {"isError": False, "content": _content_of(encoded, void=False)}
+        out: CallToolResult = {"isError": False, "content": _content_of(encoded)}
         out["structuredContent"] = cast("Any", encoded)
         return out
 
@@ -372,14 +372,13 @@ def _tool_handler(
                 return sync(lambda: mapped_result(to_blocks(result.result)))
             parts = result.model_output
             if parts is not None:
-                absent = void and result.encoded_result is None
                 return McpRequestContext().map(
                     lambda request: _model_output_result(
                         parts, result.encoded_result, request.protocol_version, absent=absent
                     )
                 )
-            if void and result.encoded_result is None:
-                # An absent result has no structured form.
+            if absent:
+                # An absent result, such as `S.Void`'s, has no structured form.
                 return succeed({"isError": False, "content": []})
             # The toolkit encodes successes and "return"-mode failures with their JSON codec.
             return succeed(success_result(result.encoded_result))

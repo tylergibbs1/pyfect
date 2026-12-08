@@ -400,7 +400,7 @@ def make(
     return Tool[Any, Any, Any, Any, Any, Any](
         name=name,
         parameters_schema=EMPTY_PARAMS if parameters is None else parameters,
-        success_schema=S.Null if success is None else success,
+        success_schema=S.Void if success is None else success,
         failure_schema=S.Never if failure is None else failure,
         failure_mode=failure_mode,
         description=description,

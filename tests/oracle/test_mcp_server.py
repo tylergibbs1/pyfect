@@ -279,6 +279,58 @@ def test_lists_output_schemas_only_for_structured_results():
     assert "outputSchema" not in tools["PublicFailure"]
 
 
+class _Ok(TypedDict):
+    ok: bool
+
+
+@testing.effect
+def test_omits_output_schema_for_absent_results():
+    """McpServer / registerToolkit / omits outputSchema on 2026-07-28 for absent results while preserving null and structured schemas"""  # noqa: E501
+    tools = K.make(
+        T.make("VoidTool"),
+        T.make("UndefinedTool", success=S.Undefined),
+        T.make("SuspendedVoidTool", success=S.suspend(lambda: S.Void)),
+        T.make("AbsentUnionTool", success=S.Union(S.Void, S.Undefined)),
+        T.make("NullTool", success=S.Null),
+        T.make("UndefinedOrTool", success=S.Union(S.String, S.Undefined)),
+        T.make("ObjectTool", success=S.Struct(_Ok)),
+    )
+    handlers = tools.to_layer(
+        *(
+            tool.handler(lambda _p, _c: fx.succeed(None))
+            for name, tool in tools.tools.items()
+            if name != "ObjectTool"
+        ),
+        tools.tools["ObjectTool"].handler(lambda _p, _c: fx.succeed({"ok": True})),
+    )
+    client = yield from mcp_test.make_client(
+        M.toolkit(tools).pipe(fx.provide(handlers)), protocols=[P.v2026_07_28]
+    )
+    listed = {tool["name"]: tool for tool in (yield from client.list_tools({}))["tools"]}
+
+    def call(name: str) -> fx.Effect[MS.CallToolResult, MS.McpError]:
+        return client.call_tool({"name": name, "arguments": {}})
+
+    for name in ("VoidTool", "UndefinedTool", "SuspendedVoidTool", "AbsentUnionTool"):
+        assert "outputSchema" not in listed[name], name
+        result = yield from call(name)
+        assert result.get("isError") is not True
+        assert result["content"] == []
+        assert "structuredContent" not in result
+    assert listed["NullTool"]["outputSchema"] == {"type": "null"}
+    null_result = yield from call("NullTool")
+    assert "structuredContent" in null_result
+    assert null_result["structuredContent"] is None
+    assert listed["UndefinedOrTool"]["outputSchema"] == {
+        "anyOf": [{"type": "string"}, {"type": "null"}]
+    }
+    undefined_or = yield from call("UndefinedOrTool")
+    assert "structuredContent" in undefined_or
+    assert undefined_or["structuredContent"] is None
+    assert listed["ObjectTool"]["outputSchema"]["type"] == "object"
+    assert (yield from call("ObjectTool"))["structuredContent"] == {"ok": True}
+
+
 @testing.effect
 def test_keeps_void_tool_results_successful():
     """McpServer / registerToolkit / keeps void tool results successful"""

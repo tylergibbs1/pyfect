@@ -483,7 +483,7 @@ def test_projects_non_object_toolkit_outputs_only_for_the_july_protocol():
     schemas = {tool["name"]: tool.get("outputSchema") for tool in listed}
     assert schemas == {
         "Str": {"type": "string"},
-        "Untyped": {"type": "null"},
+        "Untyped": None,
         "Obj": OBJECT_SCHEMA,
         "Arr": {"type": "array", "items": _SAFE_INT},
     }
