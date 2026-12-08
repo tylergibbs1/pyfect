@@ -56,5 +56,4 @@ TITLES: dict[str, tuple[str, ...]] = {
         "--completions offers the active CliConfig.builtIns on every command",
         "offers a global flag spelling only where the parser resolves it to that flag",
     ),
-    "effect/test/workers/Worker.test.ts": ("run discards messages buffered for a failed run",),
 }

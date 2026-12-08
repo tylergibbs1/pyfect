@@ -107,3 +107,35 @@ def test_run_still_fails_on_worker_exit_after_ready():
     found[0].done_unsafe(Exit.fail(_exit_error))
     exit = yield from fiber.await_exit()
     assert Exit.is_failure(exit)
+
+
+@testing.effect
+def test_run_discards_messages_buffered_for_a_failed_run():
+    """Worker / run discards messages buffered for a failed run"""
+    posted: list[object] = []
+    replacement: list[Deferred[None, WorkerError]] = []
+    runs = [0]
+
+    def on_listen(options: W.ListenOptions[_TestPort]) -> None:
+        runs[0] += 1
+        if runs[0] == 1:
+            _exit(options.deferred)
+        else:
+            replacement.append(options.deferred)
+            options.emit((0,))
+
+    class _RecordingPort:
+        def post_message(self, message: object, transfers: W.Transfers) -> None:
+            assert isinstance(message, tuple)
+            posted.append(message[1])  # pyright: ignore[reportUnknownArgumentType]
+            _exit(replacement[-1])
+
+    platform = _make_platform(on_listen)
+    worker = yield from platform.spawn(0).pipe(
+        fx.provide(W.layer_spawner(lambda _: _RecordingPort()))
+    )
+    yield from worker.send("stale")
+    yield from worker.run(_void).flip()
+    yield from worker.send("retry")
+    yield from worker.run(_void).flip()
+    assert posted == ["retry"]

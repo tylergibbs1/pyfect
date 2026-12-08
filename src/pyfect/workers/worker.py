@@ -62,6 +62,8 @@ class Worker[O = Any, I = Any]:
         self._run = run
 
     def send(self, message: I, transfers: Transfers = ()) -> Effect[None, WorkerError]:
+        """Post ``message`` to the worker; before it is ready, kept for it
+        and dropped if its run ends first."""
         return self._send(message, transfers)
 
     def run[A, E = Never, R = Never](
@@ -221,14 +223,19 @@ class _Spawned[P: Port]:
     def run(
         self, handler: Callable[[Any], Effect[Any, Any, Any]], on_spawn: Effect[None] | None
     ) -> Effect[Never, Any, Any]:
+        # Messages sent for a run that ended before its worker was ready are
+        # not handed to the next run's worker.
         return uninterruptible_mask(
             lambda restore: scoped_with(
                 lambda scope: self._running(handler, on_spawn, restore, scope)
-            )
+            ).ensuring(sync(self._discard_buffer))
         )
 
     def _forget_port(self) -> None:
         self.port = None
+
+    def _discard_buffer(self) -> None:
+        self.buffer = []
 
     def _running(
         self,
