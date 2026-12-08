@@ -14,6 +14,7 @@ from pyfect._core import Effect
 from pyfect.cause import Cause
 from pyfect.duration import Duration
 from pyfect.effect import fail, gen, sync, void
+from pyfect.latch import Latch
 from pyfect.persistence._columns import column_int
 from pyfect.persistence._sql_keys import key_equals
 from pyfect.persistence.persistence._sql import SQL_CLEANUP_BATCH_SIZE
@@ -445,7 +446,7 @@ class Settlements:
     matches the claim it belongs to (its sequence and poll lock), so a
     stale settlement never touches a newer claim of the same row."""
 
-    __slots__ = ("_ack_schedule", "_dialect", "_table", "held")
+    __slots__ = ("_ack_schedule", "_dialect", "_table", "held", "holding")
 
     def __init__(
         self, dialect: Dialect, table_name: str, ack_schedule: Schedule[object, object]
@@ -455,9 +456,18 @@ class Settlements:
         self._ack_schedule = ack_schedule
         self.held: dict[Element, None] = {}
         """The claims this store holds, renewed by ``refresh_locks``."""
+        self.holding = Latch()
+        """Open from a claim until a refresh finds nothing held, so an idle
+        store schedules no refreshes."""
+
+    def hold(self, elements: Sequence[Element]) -> None:
+        """Renew ``elements``' claims until they are settled."""
+        self.held.update(dict.fromkeys(elements))
+        self.holding.open_unsafe()
 
     def refresh_locks(self) -> Effect[object, SqlError]:
         if not self.held:
+            self.holding.close_unsafe()
             return void
         sql = self._dialect.sql
         sequences = dict.fromkeys(str(element.sequence) for element in self.held)

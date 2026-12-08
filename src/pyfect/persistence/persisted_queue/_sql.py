@@ -129,7 +129,7 @@ def _lookup(  # noqa: PLR0917
                     )
                     for row in rows
                 ]
-                settlements.held.update(dict.fromkeys(elements))
+                settlements.hold(elements)
                 return elements
 
             return claim(name, max_attempts, size, dialect.string_literal(lock)).map(claimed)
@@ -359,11 +359,18 @@ def make_storage_sql(
         dialect = Dialect(sql)
         expires_at = dialect.seconds_ago(lock_expiration_seconds)
         settlements = Settlements(dialect, table_name, ack_retry_schedule(lock_expiration_seconds))
-        yield from (
+        holding = settlements.holding
+        # While claims are held: renew them now and every interval, on a fixed
+        # cadence a slow renewal does not shift; then wait for the next claim.
+        refreshing = (
             suspend(settlements.refresh_locks)
             .tap_cause(log_warning)
             .retry(spaced("500 millis"))
-            .schedule(fixed(lock_refresh))
+            .schedule(fixed(lock_refresh).while_(lambda _: holding.is_open()))
+        )
+        yield from (
+            holding.when_open(refreshing)
+            .forever()
             .annotate_logs(
                 {
                     "package": "@effect/sql",
