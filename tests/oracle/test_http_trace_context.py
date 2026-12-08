@@ -1,7 +1,7 @@
 """Ports of Effect's ``http/HttpTraceContext.test.ts``.
 
 Each test's docstring is the Effect test title. ``from_headers`` gives
-``None`` when no span is found.
+``None`` when no span is found. A baggage member is a ``BaggageEntry``.
 """
 
 import pytest
@@ -10,6 +10,7 @@ import pyfect as fx
 from pyfect import testing
 from pyfect.http import headers as h
 from pyfect.http import trace_context
+from pyfect.http.trace_context import BaggageEntry
 from pyfect.tracer import ExternalSpan
 
 TRACE_ID = "80f198ee56343ba864fe8b2a57d3eff7"
@@ -126,3 +127,36 @@ def test_pads_64_bit_trace_id():
     assert headers["traceparent"] == f"00-0000000000000000463ac35c9f6413ad-{span.span_id}-01"
     assert headers["b3"] == f"463ac35c9f6413ad-{span.span_id}-1-{SPAN_ID}"
     assert span.trace_id == "463ac35c9f6413ad"
+
+
+# --- baggage ------------------------------------------------------------------------
+
+
+def test_parses_members_leniently_skipping_invalid_ones() -> None:
+    """parses members leniently, skipping invalid ones"""
+    baggage = trace_context.baggage_from_header(
+        " tenant = acme , no-equals, =empty, bad key=1, eq=b=c==, u=%C3%BC;ttl=30, bad=%FF,"
+        " pct=100%, tenant=override, __proto__=x"
+    )
+    assert dict(baggage) == {
+        "tenant": BaggageEntry("override"),
+        "eq": BaggageEntry("b=c=="),
+        "u": BaggageEntry("ü", "ttl=30"),
+        "bad": BaggageEntry("�"),
+        "pct": BaggageEntry("100%"),
+        "__proto__": BaggageEntry("x"),
+    }
+
+
+def test_encodes_values_and_properties_skipping_invalid_keys() -> None:
+    """encodes values and properties, skipping invalid keys"""
+    header = trace_context.baggage_to_header(
+        {
+            "tenant": BaggageEntry("acme corp,ü"),
+            "bad key": BaggageEntry("x"),
+            "k": BaggageEntry("v", "ttl=30"),
+            "surrogate": BaggageEntry("a\ud83d"),
+            "injected": BaggageEntry("v", "p,evil=1"),
+        }
+    )
+    assert header == "tenant=acme%20corp%2C%C3%BC,k=v;ttl=30,surrogate=a%EF%BF%BD,injected=v"

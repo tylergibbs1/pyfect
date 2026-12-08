@@ -15,19 +15,18 @@ from pyfect.http.request import HttpClientRequest
 from pyfect.http.response import HttpClientResponse
 from pyfect.result import Ok
 
-_CREDENTIALS = ("authorization", "proxy-authorization", "cookie")
+_CROSS_ORIGIN = ("authorization", "proxy-authorization", "cookie", "baggage")
 # Representation headers of the dropped body (RFC 9110 section 15.4).
 _CONTENT_HEADERS = ("content-encoding", "content-language", "content-location")
 
 
 def _without_credentials(headers: Headers) -> Headers:
-    """``headers`` for another origin: without the credential headers and
-    without any header ``CurrentRedactedNames`` marks as secret (an API
-    key such as ``x-api-key``). Effect drops only ``authorization`` and
-    ``proxy-authorization``."""
+    """``headers`` for another origin: without the credential and ``baggage``
+    headers and without any header ``CurrentRedactedNames`` marks as secret
+    (an API key such as ``x-api-key``). Effect drops only the first four."""
     secret = current_redacted_names()
     drop = [name for name in headers if is_redacted_name(name, secret)]
-    return headers.remove_many((*_CREDENTIALS, *drop))
+    return headers.remove_many((*_CROSS_ORIGIN, *drop))
 
 
 def _next_request(

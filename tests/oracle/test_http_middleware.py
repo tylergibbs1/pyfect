@@ -32,11 +32,13 @@ from pyfect.exit import Failure, Success
 from pyfect.http import headers as headers_
 from pyfect.http import server_response
 from pyfect.http.abort import AbortController
-from pyfect.http.middleware import cors, tracer, x_forwarded_headers
+from pyfect.http.body import Bytes
+from pyfect.http.middleware import baggage, cors, tracer, x_forwarded_headers
 from pyfect.http.middleware import logger as http_logger
 from pyfect.http.server_error import ClientAbort, HttpServerError, ResponseError
 from pyfect.http.server_request import HttpServerRequest, ServerRequest, to_url
 from pyfect.http.server_response import HttpServerResponse
+from pyfect.http.trace_context import CurrentBaggage, baggage_from_header
 from pyfect.http.web import WebRequest, WebResponse
 from pyfect.http.web_handler import request_from_web, response_to_web, to_web_handler
 from pyfect.logger import CurrentLogAnnotations, CurrentLogSpans, Logger, LogLevel
@@ -642,3 +644,31 @@ def test_authorizes_against_the_transport_peer_not_an_address_resolved_by_earlie
         "host": "b.test",
         "url": "http://b.test/a",
     }
+
+
+# --- baggage ------------------------------------------------------------------------
+
+
+def _tenant(headers: dict[str, str]) -> str:
+    @fx.fn
+    def app():
+        current = yield from CurrentBaggage()
+        entry = current.get("tenant")
+        return server_response.text("none" if entry is None else entry.value)
+
+    response = fx.run_blocking(
+        baggage(app())
+        .pipe(
+            effect.provide_service(HttpServerRequest, _request("http://app.test/", headers=headers))
+        )
+        .pipe(effect.provide_service(CurrentBaggage, baggage_from_header("tenant=outer")))
+    )
+    body = response.body
+    assert isinstance(body, Bytes)
+    return body.body.decode()
+
+
+def test_exposes_the_request_baggage_to_the_handler() -> None:
+    """exposes the request baggage to the handler"""
+    assert _tenant({"baggage": "tenant=acme"}) == "acme"
+    assert _tenant({}) == "outer"

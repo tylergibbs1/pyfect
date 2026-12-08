@@ -9,9 +9,6 @@ from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/http/HttpClient.test.ts": (
-        "withBaggage forwards non-empty CurrentBaggage unless the request sets baggage",
-        "preserves credential and baggage headers on same-origin redirects",
-        "strips credential and baggage headers on cross-origin redirects",
         "stops without sleeping when Retry-After exceeds the limit with retryOn %s",
         "compares the requested delay with a zero limit",
         "carries the request and the original store failure in a TransportError",
@@ -25,11 +22,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "admits requests within the quota and rejects the rest without running the app",
         "omits time headers when the window never resets",
         "propagates store failures",
-        "exposes the request baggage to the handler",
-    ),
-    "effect/test/http/HttpTraceContext.test.ts": (
-        "parses members leniently, skipping invalid ones",
-        "encodes values and properties, skipping invalid keys",
     ),
     "effect/test/httpapi/HttpApiBuilder.test.ts": (
         "preserves omitted params for raw HttpRouter.RouteContext handlers",

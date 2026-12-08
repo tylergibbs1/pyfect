@@ -1,12 +1,21 @@
 """Trace context headers (Effect's ``HttpTraceContext``): the W3C
 ``traceparent`` and Zipkin ``b3`` headers a client sends with its span, and
-reading a parent span back from them."""
+reading a parent span back from them; and W3C ``baggage``.
+
+Baggage propagation is opt-in: ``middleware.baggage`` sets ``CurrentBaggage``
+from a request and ``HttpClientService.with_baggage`` forwards it. Baggage is
+untrusted caller input: never authorize by it."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from urllib.parse import quote, unquote
 
+from pyfect._js import text_encode, trim
+from pyfect.context import Reference
 from pyfect.http.headers import Headers
 from pyfect.tracer import ExternalSpan, Span
 
@@ -89,4 +98,84 @@ def from_headers(headers: Headers) -> ExternalSpan | None:
     return w3c(headers) or b3(headers) or xb3(headers)
 
 
-__all__ = ["FromHeaders", "b3", "from_headers", "to_headers", "w3c", "xb3"]
+@dataclass(frozen=True, slots=True)
+class BaggageEntry:
+    """One W3C baggage member: its decoded ``value``, and ``properties``,
+    the trimmed text after its first ``;`` (such as ``ttl=30``), if any."""
+
+    value: str
+    properties: str | None = None
+
+
+type Baggage = Mapping[str, BaggageEntry]
+"""Baggage entries by member name."""
+
+_EMPTY_BAGGAGE: Baggage = MappingProxyType({})
+
+
+class CurrentBaggage(Reference[Baggage]):
+    """The current baggage (Effect's ``HttpTraceContext.CurrentBaggage``),
+    empty by default."""
+
+    @classmethod
+    def default(cls) -> Baggage:
+        return _EMPTY_BAGGAGE
+
+
+# RFC 7230 token
+_TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+# Tabs and printable ASCII except commas, which would start another member.
+_PROPERTIES = re.compile(r"[\t\x20-\x2b\x2d-\x7e]+")
+
+
+def _decode_value(value: str) -> str:
+    # Invalid UTF-8 becomes U+FFFD and a stray ``%`` stays (``decodeURIComponent`` throws).
+    return unquote(value, errors="replace")
+
+
+def baggage_from_header(header: str) -> Baggage:
+    """The entries of a W3C ``baggage`` header. A member without ``=`` or
+    whose key is not a token is skipped; a value is split at the first
+    ``=`` and percent-decoded as UTF-8; the last of a repeated key wins."""
+    baggage: dict[str, BaggageEntry] = {}
+    for member in header.split(","):
+        pair, semicolon, rest = member.partition(";")
+        key, equals, value = pair.partition("=")
+        key = trim(key)
+        if not equals or _TOKEN.fullmatch(key) is None:
+            continue
+        properties = trim(rest) if semicolon else ""
+        baggage[key] = BaggageEntry(_decode_value(trim(value)), properties or None)
+    return MappingProxyType(baggage)
+
+
+def baggage_to_header(baggage: Baggage) -> str:
+    """``baggage`` as a W3C ``baggage`` header value, ``""`` when no entry
+    remains. Values are percent-encoded (a lone surrogate as U+FFFD); an
+    entry whose key is not a token is skipped; properties with a ``,`` or a
+    character other than a tab or printable ASCII are dropped, keeping the
+    value."""
+    members: list[str] = []
+    for key, entry in baggage.items():
+        if _TOKEN.fullmatch(key) is None:
+            continue
+        member = f"{key}={quote(text_encode(entry.value), safe="!'()*")}"
+        if entry.properties is not None and _PROPERTIES.fullmatch(entry.properties) is not None:
+            member += f";{entry.properties}"
+        members.append(member)
+    return ",".join(members)
+
+
+__all__ = [
+    "Baggage",
+    "BaggageEntry",
+    "CurrentBaggage",
+    "FromHeaders",
+    "b3",
+    "baggage_from_header",
+    "baggage_to_header",
+    "from_headers",
+    "to_headers",
+    "w3c",
+    "xb3",
+]

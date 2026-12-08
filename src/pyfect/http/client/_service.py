@@ -441,10 +441,20 @@ class HttpClientService[E, R = Never]:
 
         return self._on_response(scoped)
 
+    def with_baggage(self) -> HttpClientService[E, R]:
+        """Send ``trace_context.CurrentBaggage``, when not empty, as each
+        request's ``baggage`` header, unless the request sets one (Effect's
+        ``withBaggage``). ``follow_redirects`` drops it on a hop to another
+        origin."""
+        from pyfect.http.client._baggage import add_baggage
+
+        return self.map_request_effect(add_baggage)
+
     def follow_redirects(self, max_redirects: int = 10) -> HttpClientService[E, R]:
         """Follow 3xx responses with a ``Location``, up to ``max_redirects``
         hops. 303 (and 301 / 302 after a ``POST``) switch to ``GET`` without
-        a body; a hop to another origin drops the credentials headers."""
+        a body; a hop to another origin drops the credentials and ``baggage``
+        headers."""
         from pyfect.http.client._redirects import follow_redirects
 
         return follow_redirects(self, max_redirects)

@@ -6,10 +6,12 @@ an app.
   ``SpanNameGenerator``, ``TracerHeaderFilter``)
 - ``x_forwarded_headers``: the client address behind trusted proxies
 - ``search_params_parser``: provides ``ParsedSearchParams``
+- ``baggage``: sets ``trace_context.CurrentBaggage`` from the request
 - ``cors``, ``compression``, ``decompression``
 """
 
 from pyfect.http._vary import vary_with
+from pyfect.http.middleware._baggage import baggage
 from pyfect.http.middleware._compression import (
     compression,
     default_compressible,
@@ -42,6 +44,7 @@ __all__ = [
     "TracerDisabledWhen",
     "TracerHeaderFilter",
     "TrustedProxies",
+    "baggage",
     "compression",
     "cors",
     "decompression",

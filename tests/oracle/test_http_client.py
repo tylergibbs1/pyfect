@@ -62,6 +62,7 @@ from pyfect.http.error import (
     StatusCodeError,
     TransportError,
 )
+from pyfect.http.trace_context import CurrentBaggage, baggage_from_header
 from pyfect.redacted import Redacted
 from pyfect.schedule import spaced
 from pyfect.tracer import NativeSpan, SpanRequest, Tracer, TracerEnabled
@@ -597,24 +598,30 @@ def test_redirect_preprocessing_recovery():
 
 @testing.effect
 def test_redirect_same_origin_credentials():
-    """preserves credential headers on same-origin redirects"""
+    """preserves credential and baggage headers on same-origin redirects"""
     requests, client = _redirect_client(302, "https://origin.test/destination")
     yield from client.get(
         "https://origin.test/start",
-        headers={"Authorization": "Bearer secret", "Cookie": "session=secret"},
+        headers={
+            "Authorization": "Bearer secret",
+            "Baggage": "tenant=acme",
+            "Cookie": "session=secret",
+        },
     )
     assert requests[1].headers["authorization"] == "Bearer secret"
+    assert requests[1].headers["baggage"] == "tenant=acme"
     assert requests[1].headers["cookie"] == "session=secret"
 
 
 @testing.effect
 def test_redirect_cross_origin_credentials():
-    """strips credential headers on cross-origin redirects"""
+    """strips credential and baggage headers on cross-origin redirects"""
     requests, client = _redirect_client(302, "https://redirect.test/destination")
     yield from client.get(
         "https://origin.test/start",
         headers={
             "Authorization": "Bearer secret",
+            "Baggage": "tenant=acme",
             "Cookie": "session=secret",
             "Proxy-Authorization": "Basic secret",
             "X-Test": "retained",
@@ -622,6 +629,7 @@ def test_redirect_cross_origin_credentials():
     )
     redirected = requests[1].headers
     assert "authorization" not in redirected
+    assert "baggage" not in redirected
     assert "cookie" not in redirected
     assert "proxy-authorization" not in redirected
     assert redirected["x-test"] == "retained"
@@ -780,6 +788,30 @@ def test_retry_delay(header: str | None, status: int, delay: float, scheduled: b
         assert attempts[0] == 1
         yield from testing.adjust("1 millis")
     assert (yield from fiber.join()).status == 200
+
+
+@testing.effect
+def test_with_baggage_forwards_non_empty_current_baggage():
+    """withBaggage forwards non-empty CurrentBaggage unless the request sets baggage"""
+
+    def sent(headers: dict[str, str] | None = None) -> fx.Effect[str | None, HttpClientError]:
+        baggage: list[str | None] = []
+
+        def handle(request: req.HttpClientRequest) -> res.HttpClientResponse:
+            baggage.append(request.headers.get("baggage"))
+            return res.make(request)
+
+        return (
+            _client(handle)
+            .with_baggage()
+            .get("http://test/", headers=headers or {})
+            .map(lambda _: baggage[0])
+        )
+
+    assert (yield from sent()) is None
+    with_tenant = fx.provide_service(CurrentBaggage, baggage_from_header("tenant=acme;ttl=30"))
+    assert (yield from sent().pipe(with_tenant)) == "tenant=acme;ttl=30"
+    assert (yield from sent({"baggage": "explicit=1"}).pipe(with_tenant)) == "explicit=1"
 
 
 def test_classifies_transient() -> None:
