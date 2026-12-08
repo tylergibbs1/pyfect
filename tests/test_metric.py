@@ -141,12 +141,12 @@ def test_the_default_timer_boundaries_double_from_half_a_millisecond():
 
 
 @testing.effect
-def test_a_frequency_state_is_the_live_map():
+def test_a_frequency_state_is_a_copy_with_the_preregistered_words():
     frequency = metric.frequency("f", preregistered_words=["z"])
     yield from frequency.update("a")
     before = yield from frequency.value()
     yield from frequency.update("a")
-    assert before.occurrences == {"z": 0, "a": 2}
+    assert before.occurrences == {"z": 0, "a": 1}
     assert (yield from frequency.value()).occurrences == {"z": 0, "a": 2}
 
 

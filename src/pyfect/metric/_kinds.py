@@ -113,11 +113,12 @@ class _Frequency(Series[Any, Any]):
     def _create_hooks(self) -> Hooks:
         occurrences = dict.fromkeys(self._preregistered, 0)
 
-        def get(_: Context) -> FrequencyState:
-            # The live map, as in Effect.
-            return FrequencyState(occurrences)
-
         lock = threading.Lock()
+
+        def get(_: Context) -> FrequencyState:
+            # A copy, so a read is not changed by later updates.
+            with lock:
+                return FrequencyState(dict(occurrences))
 
         def update(word: str, _: Context) -> None:
             with lock:

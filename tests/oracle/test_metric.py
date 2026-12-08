@@ -30,7 +30,7 @@ import itertools
 import json
 import math
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -877,3 +877,141 @@ def test_track_duration_with_tracks_execution_duration():
     yield from testing.adjust("1 hour")
     yield from fiber.join()
     assert (yield from gauge.value()) == metric.GaugeState(60)
+
+
+@testing.effect
+def test_update_modify_value_and_remove_use_the_context_of_each_run():
+    """update, modify, value and remove use the context of each run"""
+    counter = metric.counter(_next_id())
+    update = counter.update(2)
+    modify = counter.modify(3)
+    value = counter.value()
+    remove = counter.remove()
+
+    @fx.gen
+    def run():
+        before = (yield from value).count
+        yield from update
+        yield from modify
+        after = (yield from value).count
+        yield from remove
+        return [before, after]
+
+    registry: metric.Registry = {}
+    for current in [{}, registry, registry]:
+        assert (yield from run.pipe(_in(current))) == [0, 5]
+
+
+@testing.effect
+def test_reports_a_modify_that_throws_as_a_defect():
+    """reports a modify that throws as a defect"""
+    error = RuntimeError("boom")
+
+    def throw(_: float) -> float:
+        raise error
+
+    counter = metric.counter(_next_id()).map_input(throw)
+    result = yield from counter.modify(1).pipe(_in({})).exit()
+    assert isinstance(result, fx.Failure)
+    assert [type(r) for r in result.cause.reasons] == [Die]
+    reason = result.cause.reasons[0]
+    assert isinstance(reason, Die)
+    assert reason.defect is error
+
+
+@testing.effect
+def test_with_attributes_resolves_the_series_of_each_wrapper_when_wrappers_alternate():
+    """withAttributes > resolves the series of each wrapper when wrappers alternate"""
+
+    @fx.gen
+    def body():
+        counter = metric.counter(_next_id())
+        users = counter.with_attributes({"route": "/users"})
+        ok = users.with_attributes({"outcome": "ok"})
+        error = users.with_attributes({"outcome": "error"}).map_input(lambda n: n * 2)
+
+        for _ in range(3):
+            yield from ok.update(1)
+            yield from error.update(1)
+        yield from ok.update(10).pipe(_with_attributes({"tenant": "a"}))
+        yield from counter.with_attributes({"outcome": "ok", "route": "/users"}).update(100)
+        yield from counter.with_attributes({"route": "/users", "outcome": "ok"}).update(100)
+        yield from error.remove()
+        yield from error.update(1)
+
+        assert (yield from _series) == [
+            ({"route": "/users", "outcome": "error"}, 2),
+            ({"route": "/users", "outcome": "ok"}, 203),
+            ({"tenant": "a", "route": "/users", "outcome": "ok"}, 10),
+        ]
+
+    yield from _fresh_registry(body)
+
+
+def test_with_attributes_updates_only_the_metric_it_is_called_on():
+    """withAttributes > updates only the metric it is called on
+
+    Effect loads a second copy of its module and passes ``forEach``'s extra arguments; Python
+    imports a module once and passes no extra arguments, so this checks the part both share: a
+    ``with_attributes`` wrapper and a plain update each reach their own metric's series."""
+    context = fx.Context.make(metric.MetricRegistry, {})
+    a = metric.counter("a")
+    b = metric.counter("b")
+
+    a.with_attributes({"route": "/users"}).update_unsafe(1, context)
+    b.update_unsafe(10, context)
+    a.update_unsafe(100, context)
+
+    assert [(m.id, m.attributes, m.state) for m in metric.snapshot_unsafe(context)] == [
+        ("a", {"route": "/users"}, metric.CounterState(1, False)),
+        ("b", None, metric.CounterState(10, False)),
+        ("a", None, metric.CounterState(100, False)),
+    ]
+
+
+class _Changing(Mapping[str, str]):
+    """Attributes whose ``tenant`` reads ``a`` the first time and ``b`` after."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def __getitem__(self, key: str) -> str:
+        if key != "tenant":
+            raise KeyError(key)
+        self.reads += 1
+        return "a" if self.reads == 1 else "b"
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(["tenant"])
+
+    def __len__(self) -> int:
+        return 1
+
+
+@testing.effect
+def test_with_attributes_labels_a_series_with_the_attribute_values_it_reads():
+    """withAttributes > labels a series with the attribute values it reads
+
+    Effect's ``toJSON`` case has no Python counterpart: attributes are read as a mapping."""
+
+    @fx.gen
+    def body():
+        counter = metric.counter(_next_id())
+        yield from counter.update(1).pipe(_with_attributes(_Changing()))
+        yield from counter.update(10).pipe(_with_attributes({"tenant": "a"}))
+        assert (yield from _series) == [({"tenant": "a"}, 11)]
+
+    yield from _fresh_registry(body)
+
+
+@testing.effect
+def test_frequency_reads_are_not_changed_by_later_updates():
+    """Frequency > reads are not changed by later updates"""
+    frequency = metric.frequency(_next_id())
+    yield from frequency.update("200")
+    before = yield from frequency.value()
+    yield from frequency.update("200")
+    yield from frequency.update("503")
+    after = yield from frequency.value()
+    assert dict(before.occurrences) == {"200": 1}
+    assert dict(after.occurrences) == {"200": 2, "503": 1}

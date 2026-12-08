@@ -36,14 +36,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "matches repeated wildcards in linear time",
         "rejects a scope with empty, . or .. segments",
     ),
-    "effect/test/Metric.test.ts": (
-        "update, modify, value and remove use the context of each run",
-        "reports a modify that throws as a defect",
-        "resolves the series of each wrapper when wrappers alternate",
-        "updates only the metric it is called on",
-        "labels a series with the attribute values it reads",
-        "reads are not changed by later updates",
-    ),
     "effect/test/PathFilter.test.ts": (
         "later rules win and concat appends",
         "accepts rules wherever an input filter is expected",
