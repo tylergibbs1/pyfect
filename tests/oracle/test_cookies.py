@@ -268,6 +268,24 @@ def test_max_age_zero_deletes() -> None:
     assert _header(expired, "https://api.example.com/") is None
 
 
+def test_resolves_default_paths_before_replacing() -> None:
+    """resolves default paths before replacing cookies in last-set order"""
+    # Until 0.8.0 keys cookies by name, domain and path (Effect #10149), from_set_cookie keeps
+    # only the last cookie of each name, so this holds without the default path.
+    url = "https://example.com/a/b"
+    cookies = c.from_set_cookie(["session=1; Path=/a", "session=2", "session=3; Path=/a"])
+    jar = c.merge_into_array((), url, cookies, _NOW)
+    assert _header(jar, "https://example.com/a/x") == "session=3"
+
+    with_expiry = c.merge_into_array(
+        (),
+        url,
+        c.from_set_cookie(["session=1; Path=/a", "session=; Max-Age=0", "session=3; Path=/a"]),
+        _NOW,
+    )
+    assert _header(with_expiry, "https://example.com/a/x") == "session=3"
+
+
 def test_storage_edges_checked_under_node() -> None:
     """Not an Effect title: 4.1.2's edges, each checked under Node. ``Max-Age``
     is an optional ``-`` and digits (``+5`` is ignored, ``-0`` is ``0``); a
