@@ -31,7 +31,12 @@ from pyfect.rpc.server._protocol import (
     with_run,
 )
 from pyfect.rpc.server._serialized import layer, make
-from pyfect.rpc.server._stdio import layer_protocol_stdio, make_protocol_stdio
+from pyfect.rpc.server._stdio import (
+    OnStdinEnd,
+    layer_protocol_stdio,
+    layer_protocol_stdio_with,
+    make_protocol_stdio,
+)
 from pyfect.rpc.server._transports import (
     BufferSize,
     HttpEffect,
@@ -156,6 +161,7 @@ def to_http_effect_websocket[G: RpcGroup](
 __all__ = [
     "HttpEffect",
     "HttpProtocol",
+    "OnStdinEnd",
     "ProtocolParts",
     "RpcServer",
     "ServerOptions",
@@ -167,6 +173,7 @@ __all__ = [
     "layer_protocol_http",
     "layer_protocol_socket_server",
     "layer_protocol_stdio",
+    "layer_protocol_stdio_with",
     "layer_protocol_websocket",
     "layer_protocol_worker_runner",
     "make",

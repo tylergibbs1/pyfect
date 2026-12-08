@@ -13,9 +13,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     ),
     "effect/test/rpc/RpcServer.test.ts": (
         "reports requests rejected before dispatch to onInvalidRequest without changing the replies",  # noqa: E501
-        "should skip blank ndJsonRpc stdio lines and reject values that are not JSON-RPC messages",
-        "should interrupt active requests and shut down when stdin ends with onStdinEnd interrupt",
-        "should shut down when stdin ends idle with onStdinEnd interrupt",
         "isolates synchronous handler and middleware throws when fatal defects are disabled",
     ),
 }

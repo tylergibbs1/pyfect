@@ -6,7 +6,7 @@ its requests are answered and written the fiber that made the protocol (a
 
 from __future__ import annotations
 
-from typing import Any, Never, cast
+from typing import Any, Literal, Never, cast
 
 from pyfect._core import Effect
 from pyfect._fiber import Fiber
@@ -40,8 +40,15 @@ _OUTPUT_BUFFER = 8
 _RETRY_EVERY = "500 millis"
 _EOF: EofEncoded = {"_tag": "Eof"}
 
+type OnStdinEnd = Literal["drain", "interrupt"]
+"""What a stdio server does when standard input ends (Effect's ``onStdinEnd``): ``"drain"``
+answers the requests in flight and then stops; ``"interrupt"`` writes what is queued, stops
+and interrupts the requests in flight, without answering them or calling ``on_disconnect``."""
 
-def make_protocol_stdio() -> Effect[ServerProtocolService, Never, Stdio | RpcSerialization | Scope]:
+
+def make_protocol_stdio(
+    *, on_stdin_end: OnStdinEnd = "drain"
+) -> Effect[ServerProtocolService, Never, Stdio | RpcSerialization | Scope]:
     """A server protocol over ``Stdio``, for the current scope."""
 
     @gen
@@ -88,7 +95,13 @@ def make_protocol_stdio() -> Effect[ServerProtocolService, Never, Stdio | RpcSer
                     .sandbox()
                     .tap_error(log_error)
                     .retry(spaced(_RETRY_EVERY))
-                    .flat_map(lambda _: write(_CLIENT, cast("Message", _EOF)))
+                    .flat_map(
+                        lambda _: (
+                            output.end().as_void()
+                            if on_stdin_end == "interrupt"
+                            else write(_CLIENT, cast("Message", _EOF))
+                        )
+                    )
                 )
                 yield from fork_scoped(
                     from_queue(output)
@@ -101,7 +114,7 @@ def make_protocol_stdio() -> Effect[ServerProtocolService, Never, Stdio | RpcSer
                     disconnects=(yield from Queue[int].unbounded()),
                     send=send,
                     end=lambda _client: output.end().as_void(),
-                    supports_ack=True,
+                    supports_ack=serialization.supports_control_messages,
                     supports_span_propagation=True,
                     codec_for=serialization.codec_for,
                     client_ids=succeed(frozenset({_CLIENT})),
@@ -133,4 +146,13 @@ ended and the last response is written, it interrupts the fiber that built
 it, as Effect's ``layerProtocolStdio`` does, so a launched server under
 ``run_main`` exits 130."""
 
-__all__ = ["layer_protocol_stdio", "make_protocol_stdio"]
+
+def layer_protocol_stdio_with(
+    *, on_stdin_end: OnStdinEnd = "drain"
+) -> Layer[ServerProtocol, Never, Stdio | RpcSerialization]:
+    """``layer_protocol_stdio`` with options (Effect's ``layerProtocolStdio(options)``).
+    Each call is a layer of its own, so two servers in one graph get two protocols."""
+    return layer_effect(ServerProtocol, make_protocol_stdio(on_stdin_end=on_stdin_end))
+
+
+__all__ = ["OnStdinEnd", "layer_protocol_stdio", "layer_protocol_stdio_with", "make_protocol_stdio"]

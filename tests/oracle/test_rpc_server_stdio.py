@@ -31,6 +31,14 @@ class Hello(RpcGroup):
     hello = make("hello", success=S.String)
 
 
+class _NoFields(TypedDict):
+    pass
+
+
+class HelloStruct(RpcGroup):
+    hello = make("hello", payload=S.Struct(_NoFields), success=S.String)
+
+
 class Empty(RpcGroup):
     pass
 
@@ -56,12 +64,17 @@ def _messages(lines: list[str]) -> list[Any]:
     return [json.loads(line) for line in "".join(lines).strip().split("\n") if line]
 
 
-def _server(group: type[RpcGroup], handlers: Any, stdio: Any) -> Any:
+def _server(
+    group: type[RpcGroup],
+    handlers: Any,
+    stdio: Any,
+    protocol: Any = rpc_server.layer_protocol_stdio,
+) -> Any:
     served = rpc_server.layer(group)
     if handlers is not None:
         served = served.pipe(layer.provide(handlers))
     return (
-        served.pipe(layer.provide(rpc_server.layer_protocol_stdio))
+        served.pipe(layer.provide(protocol))
         .pipe(layer.provide(rs.layer_ndjson))
         .pipe(layer.provide(stdio))
     )
@@ -112,6 +125,61 @@ def test_should_shut_down_when_stdin_ends_after_the_stdio_response_is_written():
     ]
     yield from close_stdin.succeed(None)
     assert default_teardown((yield from server.await_exit())) == 0
+
+
+class HelloWait(RpcGroup):
+    hello = make("hello", success=S.String)
+    wait = make("wait", success=S.String)
+
+
+@testing.effect
+def test_should_interrupt_active_requests_and_shut_down_when_stdin_ends_with_on_stdin_end_interrupt():  # noqa: E501
+    """RpcServer / should interrupt active requests and shut down when stdin ends with onStdinEnd interrupt"""  # noqa: E501
+    started = Deferred[None]()
+    hello_written = Deferred[None]()
+    output: list[str] = []
+    interrupted: list[bool] = []
+    handlers = HelloWait.to_layer(
+        HelloWait.handlers()
+        .handle(HelloWait.hello)(lambda _: effect.succeed("world"))
+        .handle(HelloWait.wait)(
+            lambda _: (
+                started.succeed(None)
+                .flat_map(lambda _: effect.never)
+                .on_interrupt(effect.sync(lambda: interrupted.append(True)))
+            )
+        )
+    )
+    lines = (
+        json.dumps({"_tag": "Request", "id": 1, "tag": "hello", "payload": None, "headers": []})
+        + "\n"
+        + json.dumps({"_tag": "Request", "id": 2, "tag": "wait", "payload": None, "headers": []})
+        + "\n"
+    ).encode()
+    stdio = layer_test(
+        stdin=stream.make(lines).concat(
+            stream.from_effect_drain(started.wait().flat_map(lambda _: hello_written.wait()))
+        ),
+        stdout=_output_into(output, hello_written.succeed(None).as_void()),
+    )
+    protocol = rpc_server.layer_protocol_stdio_with(on_stdin_end="interrupt")
+    server = yield from _server(HelloWait, handlers, stdio, protocol).launch().fork_scoped()
+    yield from server.await_exit()
+    assert interrupted == [True]
+    assert _messages(output) == [
+        {"_tag": "Exit", "requestId": 1, "exit": {"_tag": "Success", "value": "world"}}
+    ]
+
+
+@testing.effect
+def test_should_shut_down_when_stdin_ends_idle_with_on_stdin_end_interrupt():
+    """RpcServer / should shut down when stdin ends idle with onStdinEnd interrupt"""
+    output: list[str] = []
+    stdio = layer_test(stdin=stream.empty, stdout=_output_into(output))
+    protocol = rpc_server.layer_protocol_stdio_with(on_stdin_end="interrupt")
+    server = yield from _server(Empty, None, stdio, protocol).launch().fork_scoped()
+    assert default_teardown((yield from server.await_exit())) == 0
+    assert output == []
 
 
 @testing.effect
@@ -392,3 +460,37 @@ def test_answers_a_malformed_json_rpc_line_with_a_parse_error():
     ]
     yield from close_stdin.succeed(None)
     yield from server.await_exit()
+
+
+@testing.effect
+def test_should_skip_blank_nd_json_rpc_stdio_lines_and_reject_values_that_are_not_json_rpc_messages():  # noqa: E501
+    """RpcServer / should skip blank ndJsonRpc stdio lines and reject values that are not JSON-RPC messages"""  # noqa: E501
+    output: list[str] = []
+    handlers = HelloStruct.to_layer(
+        HelloStruct.handlers().handle(HelloStruct.hello)(lambda _: effect.succeed("world"))
+    )
+    lines = ' \t\n42\n{"id":5}\n[]\n' + json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {}}
+    )
+    stdio = layer_test(stdin=stream.make((lines + "\n").encode()), stdout=_output_into(output))
+    server = yield from (
+        rpc_server.layer(HelloStruct)
+        .pipe(layer.provide(handlers))
+        .pipe(layer.provide(rpc_server.layer_protocol_stdio))
+        .pipe(layer.provide(rs.layer_nd_json_rpc()))
+        .pipe(layer.provide(stdio))
+        .launch()
+        .fork_scoped()
+    )
+    assert default_teardown((yield from server.await_exit())) == 0
+    invalid = {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32600, "message": "Invalid Request"},
+    }
+    assert _messages(output) == [
+        invalid,
+        invalid,
+        invalid,
+        {"jsonrpc": "2.0", "id": 1, "result": "world"},
+    ]
