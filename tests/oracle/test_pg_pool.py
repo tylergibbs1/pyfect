@@ -10,7 +10,12 @@ one: multiplexing is not ported (psycopg runs one statement at a time per
 session). "reports a caller-owned connect failure instead of retrying
 indefinitely" connects to a port that closes every connection; "fails a
 checkout that waits on an exhausted pool past acquireTimeout" uses the real
-server.
+server. "replaces a pooled session after an unconfirmed stream cancel"
+leaves out the failing follow-up query on the held checkout: psycopg
+cancels and drains an abandoned stream without saying whether PostgreSQL
+confirmed the cancel, so the session is only replaced at its next checkout
+(as after a confirmed one, which "keeps a session after a confirmed stream
+cancel" needs to stay usable).
 
 Omitted:
 - "defaults multiplex concurrency to 32", "keeps a multiplexed stream's
@@ -491,10 +496,10 @@ def test_keeps_a_session_after_a_confirmed_stream_cancel(pg_server: PgServer):
 
 
 @testing.live
-def test_keeps_a_held_session_after_an_unconfirmed_query_cancel(
+def test_retires_a_held_session_after_an_unconfirmed_query_cancel(
     pg_server: PgServer, cancel_gate: CancelGate
 ):
-    """keeps a held session after an unconfirmed query cancel"""
+    """retires a held session after an unconfirmed query cancel"""
     pool = yield from _late_cancel_pool(cancel_gate)
     blocker = yield from _connect(pg_server)
     observer = yield from _connect(pg_server)
@@ -509,12 +514,117 @@ def test_keeps_a_held_session_after_an_unconfirmed_query_cancel(
         yield from _wait_for(cancel_gate.intercepted)
         yield from blocker.query("COMMIT")
         yield from interruption.join()
-        before = yield from connection.query("SELECT pg_backend_pid()::int4 AS pid")
-        assert before.rows == [{"pid": connection.process_id}]
+
+        error = yield from connection.query("SELECT pg_backend_pid()::int4 AS pid").flip()
+        assert error.reason._tag == "ConnectionError"
         cancel_gate.release()
         yield from _wait_for(cancel_gate.delivered)
-        after = yield from connection.query("SELECT pg_backend_pid()::int4 AS pid")
-        assert after.rows == [{"pid": connection.process_id}]
+        replacement = yield from pool.use(
+            lambda next_: next_.query("SELECT pg_backend_pid()::int4 AS pid")
+        )
+        assert replacement.rows[0]["pid"] != connection.process_id
+
+    yield from fx.gen(body).ensuring(
+        _released(cancel_gate).and_then(blocker.query("ROLLBACK")).ignore()
+    )
+
+
+def _counter(server: PgServer, name: str) -> fx.Effect[PgConnection, SqlError, Scope]:
+    """A connection that made the sequence ``name`` and drops it with the
+    scope: a statement that runs ``nextval`` leaves a trace any session
+    sees, so a test can tell whether it reached the server."""
+
+    def body():
+        connection = yield from _connect(server)
+        yield from connection.query(f"DROP SEQUENCE IF EXISTS {name}")
+        yield from fx.acquire_release(
+            connection.query(f"CREATE SEQUENCE {name}"),
+            lambda _, __: connection.query(f"DROP SEQUENCE {name}").ignore(),
+        )
+        return connection
+
+    return fx.gen(body)
+
+
+def _ran(observer: PgConnection, name: str) -> fx.Effect[bool, SqlError]:
+    return observer.query(f"SELECT is_called FROM {name}").map(lambda r: r.rows[0]["is_called"])
+
+
+@testing.live
+def test_rejects_queued_and_follow_up_queries_on_a_held_checkout_after_an_unconfirmed_cancel(
+    pg_server: PgServer, cancel_gate: CancelGate
+):
+    """PgPool unconfirmed cancellation / rejects queued and follow-up queries on a held
+    checkout after an unconfirmed cancel
+
+    Adapted: on the real server through ``CancelGate``; the query that
+    finishes before its cancel is one blocked on an advisory lock, and
+    ``nextval`` on a sequence shows that no later statement was sent."""
+    pool = yield from _late_cancel_pool(cancel_gate)
+    blocker = yield from _connect(pg_server)
+    observer = yield from _counter(pg_server, "unconfirmed_queued")
+
+    def body():
+        held = yield from pool.get
+        yield from blocker.query("BEGIN")
+        yield from blocker.query(_LOCK, [held.process_id])
+        original = yield from scope.fork_scoped(held.query(_LOCK, [held.process_id]))
+        yield from wait_until_advisory_lock(observer, held.process_id)
+        queued = yield from scope.fork_scoped(
+            held.query("SELECT nextval('unconfirmed_queued')").flip()
+        )
+        interruption = yield from scope.fork_scoped(original.interrupt())
+        yield from _wait_for(cancel_gate.intercepted)
+
+        yield from blocker.query("COMMIT")
+        yield from interruption.join()
+
+        queued_error = yield from queued.join()
+        follow_up_error = yield from held.query("SELECT nextval('unconfirmed_queued')").flip()
+
+        assert not (yield from _ran(observer, "unconfirmed_queued"))
+        assert queued_error.reason._tag == "ConnectionError"
+        assert follow_up_error.reason._tag == "ConnectionError"
+
+    yield from fx.gen(body).ensuring(
+        _released(cancel_gate).and_then(blocker.query("ROLLBACK")).ignore()
+    )
+
+
+@testing.live
+def test_preserves_a_completed_query_result_and_blocks_an_immediate_follow_up_after_interrupt(
+    pg_server: PgServer, cancel_gate: CancelGate
+):
+    """PgPool unconfirmed cancellation / preserves a completed query result and blocks an
+    immediate follow-up after connection.interrupt
+
+    Adapted as the test above."""
+    pool = yield from _late_cancel_pool(cancel_gate)
+    blocker = yield from _connect(pg_server)
+    observer = yield from _counter(pg_server, "unconfirmed_follow_up")
+
+    def body():
+        held = yield from pool.get
+        yield from blocker.query("BEGIN")
+        yield from blocker.query(_LOCK, [held.process_id])
+
+        def sequence():
+            first = yield from held.query(_LOCK, [held.process_id])
+            second = yield from held.query("SELECT nextval('unconfirmed_follow_up')").flip()
+            return first, second
+
+        running = yield from scope.fork_scoped(fx.gen(sequence))
+        yield from wait_until_advisory_lock(observer, held.process_id)
+        interrupting = yield from scope.fork_scoped(held.interrupt)
+        yield from _wait_for(cancel_gate.intercepted)
+
+        yield from blocker.query("COMMIT")
+        yield from interrupting.join()
+
+        first, second = yield from running.join()
+        assert first.command == "SELECT"
+        assert not (yield from _ran(observer, "unconfirmed_follow_up"))
+        assert second.reason._tag == "ConnectionError"
 
     yield from fx.gen(body).ensuring(
         _released(cancel_gate).and_then(blocker.query("ROLLBACK")).ignore()

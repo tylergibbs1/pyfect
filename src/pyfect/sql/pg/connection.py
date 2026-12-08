@@ -8,9 +8,10 @@ pin), and statements through the pinned connection skip the line.
 
 Interrupting a statement sends PostgreSQL a cancel request and waits for
 the statement to end. Unless PostgreSQL confirms the cancel (``57014``),
-a pool replaces the session before its next use, since a late cancel
-could hit the next statement; a statement still running five seconds
-after the cancel closes the session.
+a late cancel could hit the next statement: a pooled session then fails
+every later statement with a ``ConnectionError``, the current checkout's
+included, and the pool replaces it. A statement still running five
+seconds after the cancel closes the session.
 """
 # pyright: reportPrivateUsage=false
 
@@ -85,6 +86,12 @@ def _released_with_work() -> SqlError:
     )
 
 
+def _unconfirmed_cancel() -> SqlError:
+    return connection_error(
+        "PgConnection: Connection retired after unconfirmed cancellation", "query"
+    )
+
+
 def _released_aborted() -> SqlError:
     return connection_error(
         "PgConnection: Pinned connection released in an aborted transaction", "query"
@@ -140,6 +147,18 @@ class _Shared:
     def check(self, error: SqlError) -> Effect[None]:
         """After a failed statement: a closed session is dead."""
         return self.fatal(error) if self.session.closed else void
+
+    def retire_if_unconfirmed(self) -> Effect[None]:
+        """A pooled session whose cancel PostgreSQL did not confirm is
+        retired: its later statements fail rather than risk the late
+        cancel (Effect's ``unconfirmedCancelError``)."""
+
+        def body() -> Effect[None]:
+            if self.retire_hooks and self.session.cancel_unconfirmed:
+                return self.fatal(_unconfirmed_cancel())
+            return void
+
+        return _Suspend(body)
 
     def close(self) -> Effect[None]:
         session = self.session
@@ -238,7 +257,9 @@ class PgConnection:
         return self.is_dead or self._shared.session.retire
 
     def on_retire(self, hook: Callable[[], Effect[None]]) -> None:
-        """Run ``hook`` once the session dies (a pool replaces it)."""
+        """Run ``hook`` once the session dies (a pool replaces it). From
+        then on a cancel PostgreSQL did not confirm retires the session:
+        its later statements fail instead of risking the late cancel."""
         self._shared.retire_hooks.append(hook)
 
     # --- ownership ------------------------------------------------------------
@@ -290,9 +311,24 @@ class PgConnection:
             if lease is not None and lease.released:
                 return fail(_pin_released())
             session = shared.session
-            run = call(
-                lambda: make(session), _catch_query, session.cancel_query, waits_for="work"
-            ).tap_error(shared.check)
+            sent = (
+                call(lambda: make(session), _catch_query, session.cancel_query, waits_for="work")
+                .tap_error(shared.check)
+                .ensuring(shared.retire_if_unconfirmed())
+            )
+
+            def failed_or_sent() -> Effect[A, SqlError]:
+                return sent if shared.dead_with is None else fail(shared.dead_with)
+
+            def checked() -> Effect[A, SqlError]:
+                # Checked once the statement's turn comes, so one queued behind
+                # the cancelled statement (or stream) fails too, before reaching
+                # the wire.
+                if shared.dead_with is None and shared.retire_hooks and session.cancel_unconfirmed:
+                    return shared.retire_if_unconfirmed().and_then(_Suspend(failed_or_sent))
+                return failed_or_sent()
+
+            run: Effect[A, SqlError] = _Suspend(checked)
             if lease is None:
                 return shared.owner.with_permits(run)
             held = lease
@@ -349,7 +385,13 @@ class PgConnection:
         def body() -> Effect[None]:
             if lease is not None and lease.released:
                 return void
-            return call(shared.session.interrupt, _catch_query, waits_for="work").ignore()
+
+            def sent(idle: bool) -> Effect[None]:
+                # With nothing running, no statement can confirm the cancel.
+                return shared.retire_if_unconfirmed() if idle else void
+
+            interrupting = call(shared.session.interrupt, _catch_query, waits_for="work")
+            return interrupting.flat_map(sent).ignore()
 
         return _Suspend(body)
 

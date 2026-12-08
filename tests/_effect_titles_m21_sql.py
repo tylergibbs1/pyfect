@@ -15,12 +15,7 @@ TITLES: dict[str, tuple[str, ...]] = {
         "connectRetrySchedule retries connect failures until one is not retryable",
         "parents a connection opened by a pooled password provider under the provider's span (pool traced: %s)",  # noqa: E501
         "opens a session without a connection span only for untraced checkouts",
-        "rejects queued and follow-up queries on a held checkout after an unconfirmed cancel",
-        "preserves a completed query result and blocks an immediate follow-up after connection.interrupt",  # noqa: E501
         "binds cached salted passwords to the credential that produced them",
-    ),
-    "sql/pg/test/PgPool.integration.test.ts": (
-        "retires a held session after an unconfirmed query cancel",
     ),
     "sql/pg/test/SqlEventJournal.integration.test.ts": (
         "a write waits for the journal lock held on another connection",

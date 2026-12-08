@@ -227,6 +227,7 @@ class Session:
         "_retire",
         "_subscribers",
         "_transaction",
+        "_unconfirmed",
         "prepare",
         "process_id",
     )
@@ -237,6 +238,7 @@ class Session:
         self.process_id: int = conn.info.backend_pid
         """The backend's process id, fixed at connect."""
         self._retire = False
+        self._unconfirmed = False
         self._cancel_pending = False
         self._busy = 0
         self._failure: BaseException | None = None
@@ -328,6 +330,14 @@ class Session:
         """Whether a pool should replace the session: a cancel was not
         confirmed, so a late one could hit its next statement."""
         return self._retire or self._cancel_pending
+
+    @property
+    def cancel_unconfirmed(self) -> bool:
+        """A cancel sent for a statement was not confirmed by ``57014``, so
+        it may still hit the next one. Unlike ``retire``, a stream closed
+        early does not count: psycopg cannot say whether its cancel was
+        confirmed, so the session only waits to be replaced."""
+        return self._unconfirmed or self._cancel_pending
 
     @property
     def closed(self) -> bool:
@@ -446,19 +456,22 @@ class Session:
         await self._send_cancel()
         done, _ = await asyncio.wait([task], timeout=_DRAIN_TIMEOUT)
         if not done:
-            self._retire = True
+            self._retire = self._unconfirmed = True
             await self.close()
             await _cancel(task)
             return
         error = self._failure
         if not (isinstance(error, psycopg.Error) and error.sqlstate == _QUERY_CANCELED):
-            self._retire = True
+            self._retire = self._unconfirmed = True
 
-    async def interrupt(self) -> None:
-        """Ask PostgreSQL to cancel whatever runs now. Until a statement
-        ends cancelled, the cancel may still hit the next one."""
+    async def interrupt(self) -> bool:
+        """Ask PostgreSQL to cancel whatever runs now; whether nothing was
+        running. Until a statement ends cancelled, the cancel may still hit
+        the next one."""
+        idle = not self._statement_active()
         self._cancel_pending = True
         await self._send_cancel()
+        return idle
 
     # --- streams --------------------------------------------------------------
 
