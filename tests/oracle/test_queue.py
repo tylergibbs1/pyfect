@@ -906,3 +906,40 @@ def test_the_final_take_delivers_before_a_closing_queue_notifies_its_awaiters():
     yield from queue.end()
     yield from awaiter.join()
     assert (yield from worker.await_exit()) == fx.Success(41)
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+@testing.effect
+def test_one_take_effect_takes_a_message_each_time_it_runs_waiting_while_the_queue_is_empty():
+    """one take effect takes a message each time it runs, waiting while the queue is empty"""
+    queue = yield from fx.Queue[int, fx.Done].bounded(2)
+    take = queue.take()
+    yield from queue.offer(1)
+    assert (yield from take) == 1
+    waiting = yield from take.fork(start_immediately=True)
+    assert waiting.poll_unsafe() is None
+    yield from queue.offer(2)
+    assert (yield from waiting.join()) == 2
+    yield from queue.end()
+    assert (yield from take.flip()) == fx.Done()
+
+
+@testing.effect
+def test_an_offer_to_a_bounded_queue_waits_only_while_the_queue_is_open_and_full():
+    """an offer to a bounded queue waits only while the queue is open and full"""
+    queue = yield from fx.Queue[int, fx.Done].bounded(1)
+    # One effect, run three times
+    offer = queue.offer(1)
+    assert (yield from offer) is True
+    blocked = yield from offer.fork(start_immediately=True)
+    assert blocked.poll_unsafe() is None
+    assert (yield from queue.take()) == 1
+    assert (yield from blocked.join()) is True
+
+    # Closing with a message left, then done
+    yield from queue.end()
+    assert (yield from offer) is False
+    assert (yield from queue.take()) == 1
+    assert (yield from offer) is False

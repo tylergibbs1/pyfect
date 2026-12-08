@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal
 
 from pyfect._digits import is_digits, signed_digits_value, to_int
@@ -84,24 +84,40 @@ def _cmp(a: int, b: int) -> Literal[-1, 0, 1]:
     return -1 if a < b else 1 if a > b else 0
 
 
-@dataclass(frozen=True, slots=True, eq=False)
+@dataclass(frozen=True, eq=False)
 class BigDecimal:
     """``value * 10 ** -scale``; the constructor is Effect's ``make``."""
 
+    # ``_normalized`` caches ``normalize()`` in a slot that is not a field, so the cache
+    # never shows in ``dataclasses.fields`` / ``asdict`` / ``replace``.
+    __slots__ = ("_normalized", "scale", "value")
+
     value: int
     scale: int
-    _normalized: BigDecimal | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         _check_scale(self.scale)
+
+    def __reduce__(self) -> tuple[type[BigDecimal], tuple[int, int]]:
+        return (BigDecimal, (self.value, self.scale))
+
+    def __setstate__(self, state: list[object]) -> None:
+        # Pickles from 0.7.8 and earlier, when the cache was a field: ``[value, scale,
+        # _normalized]``. The cache is left out; ``normalize`` computes it again.
+        value, scale = state[0], state[1]
+        if type(value) is not int or type(scale) is not int:
+            raise TypeError(f"BigDecimal: cannot load the pickled state {state!r}")
+        object.__setattr__(self, "value", value)
+        object.__setattr__(self, "scale", _check_scale(scale))
 
     # --- representation ---------------------------------------------------------------
 
     def normalize(self) -> BigDecimal:
         """The same number without trailing zeros in ``value`` (``0`` has
         scale 0); remembered once computed."""
-        if self._normalized is not None:
-            return self._normalized
+        cached: BigDecimal | None = getattr(self, "_normalized", None)
+        if cached is not None:
+            return cached
         if self.value == 0:
             out = _ZERO
         else:

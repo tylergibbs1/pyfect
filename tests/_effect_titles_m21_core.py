@@ -8,10 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/BigDecimal.test.ts": (
-        "normalize caches results without changing the original's enumerable properties",
-        "normalize returns the same cached result through a proxy",
-    ),
     "effect/test/Cache.test.ts": (
         "%s publishes its lookup before starting it",
         "a waiter reading again after a zero-TTL lookup starts a new lookup",
@@ -19,11 +15,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "throwing lookup and timeToLive callbacks do not leave entries behind",
         "refresh publishes its value after forked children shut down",
         "refresh over a cached value keeps it readable and does not lose invalidations during lookup startup",  # noqa: E501
-    ),
-    "effect/test/Context.test.ts": (
-        "exposes the key of a missing service on the thrown defect",
-        "merges a small context without copying the left-hand map",
-        "reuses the overlay slot when an overlaid key is added again",
     ),
     "effect/test/Effect.test.ts": (
         "failure keeps the stack frame of the innermost traced call",
@@ -43,27 +34,14 @@ TITLES: dict[str, tuple[str, ...]] = {
         "follows nested spans and stack frames, then restores the outer cache",
         "reads every cached service when one changes together with a span",
     ),
-    "effect/test/HashMap.test.ts": (
-        "set and remove leave earlier maps unchanged while trie nodes grow and shrink",
-        "finalized nested snapshots ignore later writes to the source batch",
-    ),
-    "effect/test/Latch.test.ts": ("isLatch accepts a Latch and rejects a Semaphore",),
     "effect/test/Layer.test.ts": (
         "forked memo maps build fresh layers again but reuse other parent layers",
-    ),
-    "effect/test/PartitionedSemaphore.test.ts": (
-        "isPartitionedSemaphore accepts a PartitionedSemaphore and rejects a Semaphore",
     ),
     "effect/test/Pool.test.ts": (
         "an item's release returns its lease when its effect runs, not when it is built",
         "stops acquiring once the last waiting borrower has its failure",
         "counts an acquisition that outlives its interrupted borrower",
         "stops counting a pre-warming acquisition when the pool scope closes",
-    ),
-    "effect/test/PubSub.test.ts": ("isSubscription accepts a Subscription and rejects its PubSub",),
-    "effect/test/Queue.test.ts": (
-        "one take effect takes a message each time it runs, waiting while the queue is empty",
-        "an offer to a bounded queue waits only while the queue is open and full",
     ),
     "effect/test/Schedule.test.ts": (
         "min - keeps a completed %s child inactive for the current run",
@@ -75,7 +53,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/Tracer.test.ts": (
         "ends its span under the caller's tracer context and restores the caller's frame",
     ),
-    "effect/test/TxRef.test.ts": ("isTxRef accepts a TxRef and rejects a Ref",),
     "effect/test/cluster/ClusterWorkflowEngine.test.ts": (
         "wakes a polling parent only after a discarded child's result is saved",
     ),

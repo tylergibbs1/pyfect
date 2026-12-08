@@ -21,6 +21,8 @@ add has no use for, so ``Context(mapping)`` takes no such option and the tests
 check the values across the same additions, rebases, merges and picks.
 """
 
+import pytest
+
 import pyfect as fx
 from pyfect.context import Tag
 
@@ -234,3 +236,37 @@ def test_resolves_reference_defaults_lazily_and_caches_them():
     assert calls == 1
     assert context.get(Ref) is first
     assert calls == 1
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+def test_exposes_the_key_of_a_missing_service_on_the_thrown_defect():
+    """exposes the key of a missing service on the thrown defect"""
+
+    class Database(fx.Tag[object], key="Database"): ...
+
+    with pytest.raises(fx.MissingServiceError) as raised:
+        fx.Context.empty().get_unsafe(Database)
+    assert raised.value.key == "Database"
+    assert str(raised.value) == "Service not found: Database"
+    assert not isinstance(Exception("Service not found: Database"), fx.MissingServiceError)
+
+
+def test_merges_a_small_context_without_copying_the_left_hand_map():
+    """merges a small context without copying the left-hand map
+
+    The values half: a merge leaves the left-hand context as it was. Whether the
+    merged context shares a fiber cache with it (``hasSameCache``) is §4."""
+    left = fx.Context({A: 1})
+    merged = left.merge(fx.Context.make(B, 2))
+    assert _entries(merged) == [(A.key, 1), (B.key, 2)]
+    assert _entries(left) == [(A.key, 1)]
+
+
+def test_reuses_the_overlay_slot_when_an_overlaid_key_is_added_again():
+    """reuses the overlay slot when an overlaid key is added again
+
+    The values half: adding a key again replaces its value in place, leaving one entry."""
+    context = fx.Context().add(A, 1).add(A, 2)
+    assert _entries(context) == [(A.key, 2)]

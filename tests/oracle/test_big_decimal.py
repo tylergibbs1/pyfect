@@ -13,6 +13,7 @@ default number of runs.
 
 from __future__ import annotations
 
+import dataclasses
 from decimal import Decimal
 
 import pytest
@@ -370,8 +371,12 @@ def test_normalize() -> None:
         assert _same(_(text).normalize(), big_decimal.make_normalized_unsafe(value, scale))
 
 
-def test_normalize_caches_results_without_changing_the_original_value_or_scale() -> None:
-    """normalize caches results without changing the original value or scale"""
+def test_normalize_caches_results_without_changing_the_originals_enumerable_properties() -> None:
+    """normalize caches results without changing the original's enumerable properties
+
+    A dataclass's fields are its enumerable properties: ``dataclasses.asdict``
+    reads them, so a cached result kept in a field would show up there (and
+    recurse forever on a decimal that is its own normalized form)."""
     for value, scale, expected_value, expected_scale in [
         (0, MAX_SAFE, 0, 0),
         (0, MIN_SAFE, 0, 0),
@@ -386,6 +391,11 @@ def test_normalize_caches_results_without_changing_the_original_value_or_scale()
         assert decimal.normalize() is normalized
         assert normalized.normalize() is normalized
         assert (decimal.value, decimal.scale) == (value, scale)
+        assert dataclasses.asdict(decimal) == {"value": value, "scale": scale}
+        assert dataclasses.asdict(normalized) == {
+            "value": expected_value,
+            "scale": expected_scale,
+        }
 
 
 def test_normalize_rejects_an_unsafe_resulting_scale() -> None:

@@ -862,3 +862,14 @@ def test_applying_a_sliding_strategy():
     subscription = yield from pubsub.subscribe()
     yield from fx.for_each(("msg1", "msg2", "msg3", "msg4"), pubsub.publish)
     assert (yield from subscription.take_all()) == ("msg3", "msg4")
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+@testing.effect
+def test_is_subscription_accepts_a_subscription_and_rejects_its_pub_sub():
+    """isSubscription accepts a Subscription and rejects its PubSub"""
+    pubsub = yield from PubSub[int].unbounded()
+    assert isinstance((yield from pubsub.subscribe()), Subscription)
+    assert not isinstance(pubsub, Subscription)

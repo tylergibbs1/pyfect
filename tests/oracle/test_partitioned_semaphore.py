@@ -295,3 +295,14 @@ def test_interrupting_a_resumed_waiter_preserves_the_next_other_key_waiter():
 def test_interrupting_a_resumed_waiter_preserves_the_next_same_key_waiter():
     """interrupting a resumed waiter preserves the next same-key waiter"""
     yield from _check_resumed_waiter_interrupts("same")
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+def test_is_partitioned_semaphore_accepts_a_partitioned_semaphore_and_rejects_a_semaphore():
+    """isPartitionedSemaphore accepts a PartitionedSemaphore and rejects a Semaphore
+
+    Permits are an ``int``, so the ``Infinity`` case has no counterpart."""
+    assert isinstance(fx.PartitionedSemaphore[str](1), fx.PartitionedSemaphore)
+    assert not isinstance(fx.Semaphore(1), fx.PartitionedSemaphore)

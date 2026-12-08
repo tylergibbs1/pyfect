@@ -177,3 +177,12 @@ def test_await_is_interruptible_and_cleans_up_interrupted_waiters():
 
     assert resumed == ["live"]
     assert not latch.is_open()
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+def test_is_latch_accepts_a_latch_and_rejects_a_semaphore():
+    """isLatch accepts a Latch and rejects a Semaphore"""
+    assert isinstance(fx.Latch(), fx.Latch)
+    assert not isinstance(fx.Semaphore(1), fx.Latch)

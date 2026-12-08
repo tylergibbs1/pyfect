@@ -644,3 +644,40 @@ def test_handles_custom_hashes_that_are_not_32_bit_integers() -> None:
     m = m.remove(wide)
     assert not m.has(wide)
     assert m.get(large) == Some("c")
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+def test_set_and_remove_leave_earlier_maps_unchanged_while_trie_nodes_grow_and_shrink() -> None:
+    """set and remove leave earlier maps unchanged while trie nodes grow and shrink"""
+    count = 200
+    # maps[n] holds the keys below n
+    maps: list[HashMap[int, int]] = [HashMap[int, int].empty()]
+    for i in range(count):
+        maps.append(maps[i].set(i, i))
+    # removed[n] holds the keys from n on
+    removed = [maps[count]]
+    for i in range(count):
+        removed.append(removed[i].remove(i))
+    for n in range(count + 1):
+        assert len(maps[n]) == n
+        assert len(removed[n]) == count - n
+        for i in range(count):
+            assert maps[n].get(i) == (Some(i) if i < n else None)
+            assert removed[n].get(i) == (Some(i) if i >= n else None)
+
+
+def test_finalized_nested_snapshots_ignore_later_writes_to_the_source_batch() -> None:
+    """finalized nested snapshots ignore later writes to the source batch"""
+    source = HashMap[str, int].empty().begin_mutation()
+    source.set("a", 1)
+    source.set("b", 2)
+    snapshot = source.begin_mutation().end_mutation()
+
+    source.set("a", 10)
+    source.remove("b")
+
+    assert len(snapshot) == 2
+    assert snapshot.get("a") == Some(1)
+    assert snapshot.get("b") == Some(2)

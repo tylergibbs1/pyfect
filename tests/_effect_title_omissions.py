@@ -375,6 +375,13 @@ OMISSIONS: tuple[Omission, ...] = (
         r"^reads services and reference defaults from contexts built by another copy of effect$",
     ),
     _some(
+        "effect/test/BigDecimal.test.ts",
+        "a JavaScript `Proxy` that wraps the decimal and every object read from it, so the cache "
+        "is read through a different object each time; Python has no transparent proxy, and "
+        "`normalize` is a method that reads its own slot",
+        r"^normalize returns the same cached result through a proxy$",
+    ),
+    _some(
         "effect/test/Fiber.test.ts",
         "the fiber members that another installed version of Effect calls; Python loads one pyfect",
         r"^keeps the members that primitives from other versions call$",
