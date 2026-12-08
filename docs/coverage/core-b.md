@@ -7,15 +7,15 @@ Coverage counts ported, renamed and §4 exports.
 |---|---|---|---|---|---|---|
 | Scope | 11 | 8 | 2 | 1 | 0 | 100% |
 | Layer | 44 | 34 | 2 | 8 | 0 | 100% |
-| Context | 25 | 13 | 2 | 10 | 0 | 100% |
+| Context | 26 | 13 | 2 | 11 | 0 | 100% |
 | ManagedRuntime | 2 | 1 | 0 | 1 | 0 | 100% |
 | Fiber | 11 | 9 | 1 | 1 | 0 | 100% |
 | References | 19 | 17 | 2 | 0 | 0 | 100% |
-| Scheduler | 5 | 3 | 1 | 1 | 0 | 100% |
-| Semaphore | 11 | 9 | 2 | 0 | 0 | 100% |
-| Latch | 10 | 8 | 2 | 0 | 0 | 100% |
+| Scheduler | 6 | 3 | 1 | 2 | 0 | 100% |
+| Semaphore | 13 | 9 | 2 | 1 | 1 | 92% |
+| Latch | 11 | 8 | 2 | 1 | 0 | 100% |
 | Runtime | 7 | 4 | 0 | 3 | 0 | 100% |
-| **All** | 145 | | | | 0 | 100% |
+| **All** | 150 | | | | 1 | 99% |
 
 ## Scope
 
@@ -105,6 +105,7 @@ Coverage counts ported, renamed and §4 exports.
 | `get` | ported | `pyfect.context.Context.get` |
 | `shareDefaultValue` | §4 | not public (§4: Effect's `@internal` runtime exports) |
 | `getReferenceUnsafe` | §4 | not public (§4: Effect's `@internal` runtime exports) |
+| `isServiceNotFoundError` | §4 | `isinstance(x, MissingServiceError)` (§4: `TypeId` symbols and `is*` guards) |
 | `getOption` | ported | `pyfect.context.Context.get_option` |
 | `merge` | ported | `pyfect.context.Context.merge` |
 | `mergeAll` | ported | `pyfect.context.Context.merge_all` |
@@ -165,6 +166,7 @@ Coverage counts ported, renamed and §4 exports.
 |---|---|---|
 | `getDefaultScheduler` | §4 | not public (§4: Effect's `@internal` runtime exports) |
 | `Scheduler` | renamed | `pyfect.scheduler.CurrentScheduler` |
+| `setImmediate` | §4 | a `Scheduler`'s `schedule` (§4: `Scheduler.setImmediate`) |
 | `MixedScheduler` | ported | `pyfect.scheduler.MixedScheduler` |
 | `MaxOpsBeforeYield` | ported | `pyfect.scheduler.MaxOpsBeforeYield` |
 | `PreventSchedulerYield` | ported | `pyfect.scheduler.PreventSchedulerYield` |
@@ -174,9 +176,11 @@ Coverage counts ported, renamed and §4 exports.
 | Effect | Status | pyfect |
 |---|---|---|
 | `makeUnsafe` | renamed | `pyfect.semaphore.Semaphore` |
+| `isSemaphore` | §4 | `isinstance(x, Semaphore)` (§4: `TypeId` symbols and `is*` guards) |
 | `make` | ported | `pyfect.semaphore.Semaphore.make` |
 | `resize` | ported | `pyfect.semaphore.Semaphore.resize` |
 | `withPermits` | ported | `pyfect.semaphore.Semaphore.with_permits` |
+| `withPermitsTraced` | missing |  |
 | `withPermit` | renamed | `pyfect.semaphore.Semaphore.with_permits` |
 | `withPermitsIfAvailable` | ported | `pyfect.semaphore.Semaphore.with_permits_if_available` |
 | `take` | ported | `pyfect.semaphore.Semaphore.take` |
@@ -190,6 +194,7 @@ Coverage counts ported, renamed and §4 exports.
 | Effect | Status | pyfect |
 |---|---|---|
 | `makeUnsafe` | renamed | `pyfect.latch.Latch` |
+| `isLatch` | §4 | `isinstance(x, Latch)` (§4: `TypeId` symbols and `is*` guards) |
 | `make` | ported | `pyfect.latch.Latch.make` |
 | `open` | ported | `pyfect.latch.Latch.open` |
 | `openUnsafe` | ported | `pyfect.latch.Latch.open_unsafe` |

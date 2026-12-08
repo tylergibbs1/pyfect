@@ -23,6 +23,12 @@ import _effect_titles_m20_http
 import _effect_titles_m20_platform
 import _effect_titles_m20_schema
 import _effect_titles_m20_sql
+import _effect_titles_m21_ai
+import _effect_titles_m21_core
+import _effect_titles_m21_http
+import _effect_titles_m21_platform
+import _effect_titles_m21_schema
+import _effect_titles_m21_sql
 from _effect_titles_m18 import M18_REASON
 from _effect_titles_m18 import TITLES as M18_TITLES
 from _effect_titles_m19 import M19_REASON
@@ -36,6 +42,15 @@ M20_AREAS = (
     _effect_titles_m20_schema,
     _effect_titles_m20_platform,
     _effect_titles_m20_core,
+)
+M21_REASON = "NOT_PORTED new in Effect 4.2.1 (milestone M21), not ported yet"
+M21_AREAS = (
+    _effect_titles_m21_ai,
+    _effect_titles_m21_sql,
+    _effect_titles_m21_http,
+    _effect_titles_m21_schema,
+    _effect_titles_m21_platform,
+    _effect_titles_m21_core,
 )
 
 
@@ -70,6 +85,10 @@ _WORKERD = (
     "and pyfect's runtime is CPython with threads, which Python Workers (Pyodide) do not have"
 )
 _UI_BINDING = "binds atoms to a JavaScript UI framework"
+_EFFECT_UI = (
+    "Effect UI (experimental since 4.2.0) renders components into the DOM, React Native or a "
+    "terminal through JavaScript hosts; pyfect has no UI layer"
+)
 _STDLIB = (
     "section 4: the module is Python's own type or standard library, so the title tests Python"
 )
@@ -88,6 +107,7 @@ OMISSIONS: tuple[Omission, ...] = (
     *_listed(M18_REASON, M18_TITLES),
     *_listed(M19_REASON, M19_TITLES),
     *(omission for area in M20_AREAS for omission in _listed(M20_REASON, area.TITLES)),
+    *(omission for area in M21_AREAS for omission in _listed(M21_REASON, area.TITLES)),
     *(
         omission
         for change, titles in _effect_titles_080.TITLES.items()
@@ -99,6 +119,7 @@ OMISSIONS: tuple[Omission, ...] = (
     ),
     *_whole(_WORKERD, "platform/cloudflare/**"),
     *_whole(_UI_BINDING, "atom/react/**", "atom/solid/**", "atom/vue/**"),
+    *_whole(_EFFECT_UI, "effect/test/ui/**", "ui/**"),
     *_whole(
         _JS_RUNTIME,
         "platform/browser/**",

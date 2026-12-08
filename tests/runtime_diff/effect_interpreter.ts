@@ -1,4 +1,4 @@
-// Effect 4.1.7's side of the runtime differential tester (tests/runtime_diff):
+// Effect 4.2.1's side of the runtime differential tester (tests/runtime_diff):
 //   node tests/runtime_diff/effect_interpreter.ts PROGRAMS.json > ANSWERS.json
 //   node tests/runtime_diff/effect_interpreter.ts --serve   (a program per stdin line, an answer per line)
 // PROGRAMS.json is a list of cases, {"program": ..., "budget": n}: a program in program.py's

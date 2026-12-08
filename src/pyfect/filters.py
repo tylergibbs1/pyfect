@@ -40,6 +40,11 @@ def make_effect[I, P, F, E = Never, R = Never](
     return f
 
 
+def map[I, P, F, P2](self: Filter[I, P, F], f: Callable[[P], P2]) -> Filter[I, P2, F]:
+    """Pass ``f`` of what ``self`` passes; a failure passes through without calling ``f``."""
+    return lambda i: self(i).map(f)
+
+
 def map_fail[I, P, F, F2](self: Filter[I, P, F], f: Callable[[F], F2]) -> Filter[I, P, F2]:
     return lambda i: self(i).map_error(f)
 
@@ -231,6 +236,7 @@ __all__ = [
     "instance_of",
     "make",
     "make_effect",
+    "map",
     "map_fail",
     "number",
     "or_",

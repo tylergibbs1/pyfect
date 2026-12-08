@@ -3,7 +3,7 @@
 - §4's ``Counts after the merge: a N, b N, c done N, c kept N, c open N``, from each §4 row's
   class cell;
 - §5's ``(N §4 rows, `<class>`)``, from the §4 rows whose class starts with ``<class>``;
-- the M20, 0.8.0 and M19 title counts (``_manifest_counts``), from the title manifests alone
+- the M21, M20, 0.8.0 and M19 title counts (``_manifest_counts``), from the title manifests alone
   (``_effect_titles_*.py``);
 - ``N titles NOT_PORTED, all open``, from the Effect checkout CI pins (``_effect_ref.py``): the
   titles no test ports that ``_effect_title_omissions.py`` files as ``NOT_PORTED``.
@@ -28,7 +28,7 @@ from pathlib import Path
 import _effect_ref
 import _effect_titles_080
 import _effect_titles_m19
-from _effect_title_omissions import M20_AREAS, open_title_count
+from _effect_title_omissions import M20_AREAS, M21_AREAS, open_title_count
 from _effect_titles import effect_files_in, unported_titles
 
 PARITY = Path(__file__).resolve().parent.parent / "docs" / "PARITY.md"
@@ -68,10 +68,23 @@ def _titles(manifest: Mapping[str, tuple[str, ...]], under: str = "") -> int:
 def _manifest_counts() -> tuple[_ManifestCount, ...]:
     """Each current count that comes from a title manifest. What a milestone has done (``the
     134 titles that were then missing``) is history and stays as written."""
+    m21 = sum(_titles(area.TITLES) for area in M21_AREAS)
     m20 = sum(_titles(area.TITLES) for area in M20_AREAS)
     waiting = sum(_titles(titles) for titles in _effect_titles_080.TITLES.values())
     m19 = _effect_titles_m19.TITLES
     return (
+        _ManifestCount(
+            "M21 titles, in M21's paragraph",
+            m21,
+            "Effect UI family; ",
+            " are open, listed by area in `tests/_effect_titles_m21_{",
+        ),
+        _ManifestCount(
+            "M21 titles, in the open titles",
+            m21,
+            " titles NOT_PORTED, all open: ",
+            " new in Effect 4.2.1 (M21, listed by area in `tests/_effect_titles_m21_*.py`)",
+        ),
         _ManifestCount(
             "M20 titles, in M20's paragraph",
             m20,
@@ -87,7 +100,7 @@ def _manifest_counts() -> tuple[_ManifestCount, ...]:
         _ManifestCount(
             "M20 titles, in the open titles",
             m20,
-            " titles NOT_PORTED, all open: ",
+            "_m21_*.py`), ",
             " new in Effect 4.1.7 (M20, listed by area in `tests/_effect_titles_m20_*.py`)",
         ),
         _ManifestCount(

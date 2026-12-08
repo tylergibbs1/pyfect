@@ -58,6 +58,7 @@ CONTEXT = Module(
     },
     pythonic={
         "ServiceTypeId": (ISINSTANCE, "`issubclass(tag, Tag)`"),
+        "isServiceNotFoundError": (ISINSTANCE, "`isinstance(x, MissingServiceError)`"),
         "isContext": (ISINSTANCE, "`isinstance(x, Context)`"),
         "isKey": (ISINSTANCE, "`issubclass(tag, Tag)`"),
         "isReference": (ISINSTANCE, "`issubclass(tag, Reference)`"),
@@ -103,7 +104,10 @@ SCHEDULER = Module(
     "effect/src/Scheduler.ts",
     ("pyfect.scheduler",),
     renamed={"Scheduler": "pyfect.scheduler.CurrentScheduler"},
-    pythonic={"getDefaultScheduler": (INTERNAL, "not public")},
+    pythonic={
+        "getDefaultScheduler": (INTERNAL, "not public"),
+        "setImmediate": ("`Scheduler.setImmediate`", "a `Scheduler`'s `schedule`"),
+    },
 )
 
 SEMAPHORE = Module(
@@ -114,6 +118,7 @@ SEMAPHORE = Module(
         "makeUnsafe": "pyfect.semaphore.Semaphore",
         "withPermit": "pyfect.semaphore.Semaphore.with_permits",
     },
+    pythonic={"isSemaphore": (ISINSTANCE, "`isinstance(x, Semaphore)`")},
 )
 
 LATCH = Module(
@@ -121,6 +126,7 @@ LATCH = Module(
     "effect/src/Latch.ts",
     ("pyfect.latch", "pyfect.latch:Latch"),
     renamed={"makeUnsafe": "pyfect.latch.Latch", "await": "pyfect.latch.Latch.wait"},
+    pythonic={"isLatch": (ISINSTANCE, "`isinstance(x, Latch)`")},
 )
 
 RUNTIME = Module(

@@ -1,0 +1,1 @@
+- `filters.map` transforms what a filter passes and leaves its failures alone, as Effect 4.2's `Filter.map` ([Effect-TS/effect#10149](https://github.com/Effect-TS/effect/pull/10149)).

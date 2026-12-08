@@ -69,7 +69,7 @@ jobs:
     timeout-minutes: 80
     env:
       UV_PYTHON: ${{ matrix.python }}
-      EFFECT_COMMIT: a941c311b27b97c58ab30cfa0eb8774f2da1baa8 # Effect 4.1.7; tests/_effect_ref.py checks local checkouts against it
+      EFFECT_COMMIT: 97bb35b0d030a3423dd7ddb3517adfe7a1e4592b # Effect 4.2.1; tests/_effect_ref.py checks local checkouts against it
       PYFECT_EFFECT_REF: ${{ github.workspace }}/.effect
       # A test skipped for a missing server, binary or interpreter fails the round (tests/_skips.py).
       PYFECT_REQUIRE_ALL_TESTS: "1"

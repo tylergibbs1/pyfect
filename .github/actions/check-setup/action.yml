@@ -33,7 +33,7 @@ runs:
       with:
         node-version-file: .node-version
 
-    - name: Check out Effect 4.1.7
+    - name: Check out Effect 4.2.1
       if: inputs.tests == 'true'
       shell: bash
       run: |

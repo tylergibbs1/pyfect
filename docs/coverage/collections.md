@@ -16,7 +16,7 @@ Coverage counts ported, renamed and §4 exports.
 | BigInt | 37 | 2 | 0 | 35 | 0 | 100% |
 | BigDecimal | 46 | 35 | 1 | 10 | 0 | 100% |
 | Boolean | 17 | 0 | 0 | 17 | 0 | 100% |
-| String | 62 | 15 | 0 | 47 | 0 | 100% |
+| String | 63 | 15 | 0 | 47 | 1 | 98% |
 | RegExp | 3 | 0 | 0 | 3 | 0 | 100% |
 | Bytes | 3 | 0 | 0 | 3 | 0 | 100% |
 | Ordering | 3 | 0 | 0 | 3 | 0 | 100% |
@@ -42,7 +42,7 @@ Coverage counts ported, renamed and §4 exports.
 | Base64Url | 4 | 4 | 0 | 0 | 0 | 100% |
 | Hex | 4 | 4 | 0 | 0 | 0 | 100% |
 | EncodingError | 3 | 2 | 0 | 1 | 0 | 100% |
-| **All** | 996 | | | | 0 | 100% |
+| **All** | 997 | | | | 1 | 99% |
 
 ## Array
 
@@ -591,6 +591,7 @@ Coverage counts ported, renamed and §4 exports.
 | `isEmpty` | §4 | `not s` (§4: Number, BigInt, Boolean, String, RegExp, Bytes) |
 | `isNonEmpty` | §4 | `bool(s)` (§4: Number, BigInt, Boolean, String, RegExp, Bytes) |
 | `isWellFormed` | ported | `pyfect.case.is_well_formed` |
+| `hasNonWhitespace` | missing |  |
 | `length` | §4 | `len(s)` (§4: Number, BigInt, Boolean, String, RegExp, Bytes) |
 | `split` | §4 | `s.split(sep)` / `re.split` (§4: Number, BigInt, Boolean, String, RegExp, Bytes) |
 | `includes` | §4 | `sub in s` (§4: Number, BigInt, Boolean, String, RegExp, Bytes) |

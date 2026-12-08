@@ -5,16 +5,16 @@ Coverage counts ported, renamed and §4 exports.
 
 | Module | Exports | Ported | Renamed | §4 | Missing | Coverage |
 |---|---|---|---|---|---|---|
-| Effect | 229 | 194 | 11 | 24 | 0 | 100% |
+| Effect | 230 | 194 | 11 | 24 | 1 | 99% |
 | Effectable | 3 | 1 | 0 | 2 | 0 | 100% |
 | Exit | 27 | 25 | 0 | 2 | 0 | 100% |
 | Cause | 59 | 29 | 5 | 25 | 0 | 100% |
 | Result | 40 | 23 | 10 | 7 | 0 | 100% |
 | Option | 60 | 37 | 8 | 15 | 0 | 100% |
-| Filter | 28 | 24 | 0 | 4 | 0 | 100% |
+| Filter | 29 | 25 | 0 | 4 | 0 | 100% |
 | Predicate | 47 | 0 | 0 | 47 | 0 | 100% |
 | Function | 22 | 0 | 0 | 22 | 0 | 100% |
-| **All** | 515 | | | | 0 | 100% |
+| **All** | 517 | | | | 1 | 99% |
 
 ## Effect
 
@@ -228,6 +228,7 @@ Coverage counts ported, renamed and §4 exports.
 | `logDebug` | ported | `pyfect.log_debug` |
 | `logTrace` | ported | `pyfect.log_trace` |
 | `withLogger` | ported | `pyfect.Effect.with_logger` |
+| `withSupervisor` | missing |  |
 | `annotateLogs` | ported | `pyfect.Effect.annotate_logs` |
 | `annotateLogsScoped` | ported | `pyfect.annotate_logs_scoped` |
 | `withLogSpan` | ported | `pyfect.Effect.with_log_span` |
@@ -470,6 +471,7 @@ Coverage counts ported, renamed and §4 exports.
 |---|---|---|
 | `make` | ported | `pyfect.filters.make` |
 | `makeEffect` | ported | `pyfect.filters.make_effect` |
+| `map` | ported | `pyfect.filters.map` |
 | `mapFail` | ported | `pyfect.filters.map_fail` |
 | `try` | ported | `pyfect.filters.try_` |
 | `fromPredicate` | ported | `pyfect.filters.from_predicate` |

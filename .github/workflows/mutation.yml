@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
-      EFFECT_COMMIT: a941c311b27b97c58ab30cfa0eb8774f2da1baa8 # Effect 4.1.7; tests/_effect_ref.py checks local checkouts against it
+      EFFECT_COMMIT: 97bb35b0d030a3423dd7ddb3517adfe7a1e4592b # Effect 4.2.1; tests/_effect_ref.py checks local checkouts against it
       PYFECT_EFFECT_REF: ${{ github.workspace }}/.effect
     steps:
       - name: CPUs
@@ -34,7 +34,7 @@ jobs:
 
       - uses: ./.github/actions/setup-uv
 
-      - name: Check out Effect 4.1.7
+      - name: Check out Effect 4.2.1
         run: |
           git init -q .effect
           git -C .effect fetch -q --depth 1 https://github.com/Effect-TS/effect.git "$EFFECT_COMMIT"

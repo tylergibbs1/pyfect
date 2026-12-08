@@ -1,5 +1,5 @@
-"""``pyfect.filters``: Effect's ``Filter`` module (Filter.ts is the spec;
-Effect has no Filter.test.ts)."""
+"""``pyfect.filters``: Effect's ``Filter`` module (Filter.ts is the spec; Effect's own
+``Filter.test.ts``, which covers only ``Filter.map``, is ported in ``oracle/test_filter.py``)."""
 
 import json
 from dataclasses import dataclass

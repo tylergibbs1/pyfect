@@ -1,4 +1,4 @@
-"""Ports of Effect's ``Redacted.test.ts``. Each test's docstring is the
+"""Ports of Effect's ``effect/test/Redacted.test.ts``. Each test's docstring is the
 Effect test title. ``Equal.equals`` is ``==``, ``Hash.hash`` is ``hash``,
 a ``Chunk`` is a ``tuple``, ``String(r)`` is ``str(r)`` and
 ``JSON.stringify`` is ``logger.format_json``'s rendering of a logged

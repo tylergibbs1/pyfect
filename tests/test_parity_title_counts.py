@@ -11,12 +11,21 @@ from pathlib import Path
 import _effect_titles_080
 import _effect_titles_m19
 import _effect_titles_m20_ai
+import _effect_titles_m21_ai
 import _parity_counts
 import pytest
 from _parity_counts import PARITY, rewrite
 
 # The name a failure gives each count, and the text on either side of its number.
 PLACES = {
+    "M21 titles, in M21's paragraph": (
+        "Effect UI family; ",
+        " are open, listed by area in `tests/_effect_titles_m21_{",
+    ),
+    "M21 titles, in the open titles": (
+        " titles NOT_PORTED, all open: ",
+        " new in Effect 4.2.1 (M21, listed by area in `tests/_effect_titles_m21_*.py`)",
+    ),
     "M20 titles, in M20's paragraph": (
         "titles that were then missing, ",
         " are open, listed by area in `tests/_effect_titles_m20_{",
@@ -26,7 +35,7 @@ PLACES = {
         " are open until 0.8.0, listed by Effect change in `tests/_effect_titles_080.py`",
     ),
     "M20 titles, in the open titles": (
-        " titles NOT_PORTED, all open: ",
+        "_m21_*.py`), ",
         " new in Effect 4.1.7 (M20, listed by area in `tests/_effect_titles_m20_*.py`)",
     ),
     "0.8.0 titles, in the open titles": (
@@ -88,6 +97,12 @@ def test_a_count_that_is_not_in_its_one_place_fails(name: str, change: str) -> N
 @pytest.mark.parametrize(
     ("titles", "entry", "names"),
     [
+        pytest.param(
+            _effect_titles_m21_ai.TITLES,
+            ("a.test.ts", ("one", "two")),
+            ["M21 titles, in M21's paragraph", "M21 titles, in the open titles"],
+            id="m21",
+        ),
         pytest.param(
             _effect_titles_m20_ai.TITLES,
             ("a.test.ts", ("one", "two")),
