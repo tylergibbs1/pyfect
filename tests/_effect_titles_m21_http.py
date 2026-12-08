@@ -27,9 +27,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     ),
     "effect/test/httpapi/HttpApiClient.test.ts": (
         "keeps an outer endpoint's path redaction for an endpoint called from its middleware",
-        "sends an optional NoContent payload only when it is supplied",
-        "encodes a payload codec targeting Void using its wire schema",
-        "runs checks on NoContent payloads",
     ),
     "effect/test/httpapi/HttpApiEndpoint.test.ts": (
         "allows omitted params, regex slashes, literal suffixes, mid-segment placeholders, and open schemas",  # noqa: E501

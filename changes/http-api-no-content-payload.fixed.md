@@ -1,0 +1,1 @@
+- A client of an endpoint whose payload may be `NoContent` sends an empty body when the payload is `None`, instead of a JSON `null` ([Effect-TS/effect#11551](https://github.com/Effect-TS/effect/pull/11551)).

@@ -96,10 +96,19 @@ def _forbidden(input: object, _options: ParseOptions) -> Effect[Any, I.Issue]:
     return fail(I.Forbidden({"message": "Encode only schema"}, Some(input)))
 
 
+def _empty_body(_value: object, _options: ParseOptions) -> Effect[http_body.HttpBody, I.Issue]:
+    return succeed(http_body.EMPTY)
+
+
 @cache
 def _body_schema(schema: Top, method: HttpMethod) -> Top:
-    encoding = api_schema.get_payload_encoding(schema.__codec__().ast, method)
-    transformation = T.transform_effect(decode=_forbidden, encode=_body_encoder(encoding))
+    node = schema.__codec__().ast
+    encode = (
+        _empty_body
+        if api_schema.is_no_content_payload(node)
+        else _body_encoder(api_schema.get_payload_encoding(node, method))
+    )
+    transformation = T.transform_effect(decode=_forbidden, encode=encode)
     return _HTTP_BODY.pipe(S.decode_to(schema, transformation))
 
 

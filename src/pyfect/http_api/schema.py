@@ -342,6 +342,11 @@ def is_no_content(node: ast.AST) -> bool:
     return node.encoding is not None and _is_void(node.encoding[0].to)
 
 
+def is_no_content_payload(node: ast.AST) -> bool:
+    """A payload ``node`` whose wire form is ``Void``: a client sends it as an empty body."""
+    return _is_void(ast.to_encoded(node))
+
+
 def Empty(code: int) -> Bottom[None]:
     """No body, with status ``code``."""
     return status(code)(Void)
@@ -830,6 +835,7 @@ __all__ = [
     "get_with_headers_annotation",
     "is_multipart_stream",
     "is_no_content",
+    "is_no_content_payload",
     "is_stream_payload",
     "is_stream_schema",
     "is_upgrade",

@@ -25,6 +25,7 @@ from pyfect import schema as S
 from pyfect._core import Effect
 from pyfect.encoding import sse
 from pyfect.exit import Exit, Failure, Success
+from pyfect.http import body as http_body
 from pyfect.http import response
 from pyfect.http.client import HttpClient, HttpClientService, TracerHeaderFilter
 from pyfect.http.client import make as make_http_client
@@ -48,6 +49,7 @@ from pyfect.http_api.api import (
 from pyfect.http_api.group import HttpApiGroup
 from pyfect.http_api.middleware import ClientMiddlewareOptions, HttpApiMiddleware, layer_client
 from pyfect.schema import SchemaError
+from pyfect.schema import transformation as T
 from pyfect.scope import scoped
 from pyfect.stream import Stream
 from pyfect.tracer import NativeSpan, SpanRequest, Tracer
@@ -1045,6 +1047,73 @@ def test_literal_action_suffixes_make_sends_the_request_with_the_literal_action_
     )
     assert isinstance(exit_, Success), exit_
     assert urls == ["https://api.example.com/operations/op_1:wait"]
+
+
+def _sent_bodies(api: Any, group: str, identifier: str, *payloads: object) -> list[Any]:
+    """The body each call of an endpoint sends, or its failure, one call per payload."""
+    sent: list[tuple[HttpClientRequest, str]] = []
+
+    def program() -> Any:
+        c = yield from client.make_with(
+            api, http_client=_responding(status=204, sent=sent), base_url="http://test"
+        )
+        method = get_group(c, api.groups[group]).method(identifier)
+        out: list[Any] = []
+        for payload in payloads:
+            exit_ = yield from method(payload=payload).exit()
+            out.append(sent[-1][0].body if isinstance(exit_, Success) else exit_)
+            sent.clear()
+        return out
+
+    return _run(effect.gen(program))
+
+
+def _schema_error(exit_: object) -> bool:
+    return isinstance(exit_, Failure) and isinstance(exit_.cause.squash(), SchemaError)
+
+
+def test_sends_an_optional_no_content_payload_only_when_it_is_supplied() -> None:
+    """sends an optional NoContent payload only when it is supplied"""
+    api = HttpApi.make("Api").add(
+        HttpApiGroup.make("group").add(
+            ep.post("echo", "/echo", payload=(api_schema.NoContent, struct({"name": S.String})))
+        )
+    )
+    named, empty, invalid = _sent_bodies(api, "group", "echo", {"name": "x"}, None, {"name": 1})
+    assert named == http_body.text('{"name":"x"}', "application/json")
+    assert empty == http_body.EMPTY
+    assert _schema_error(invalid)
+
+
+def test_encodes_a_payload_codec_targeting_void_using_its_wire_schema() -> None:
+    """encodes a payload codec targeting Void using its wire schema"""
+    ping = S.String.pipe(
+        S.decode_to(S.Void, T.transform(decode=lambda _: None, encode=lambda _: "ping"))
+    )
+    api = HttpApi.make("Api").add(
+        HttpApiGroup.make("group").add(ep.post("ping", "/ping", payload=ping))
+    )
+    [body] = _sent_bodies(api, "group", "ping", None)
+    assert body == http_body.text('"ping"', "application/json")
+
+
+def test_runs_checks_on_no_content_payloads() -> None:
+    """runs checks on NoContent payloads"""
+    api = HttpApi.make("Api").add(
+        HttpApiGroup.make("group").add(
+            ep.post(
+                "echo",
+                "/echo",
+                payload=(
+                    api_schema.NoContent.check(S.make_filter(lambda _: False)),
+                    struct({"name": S.String}),
+                ),
+            )
+        )
+    )
+    empty, named = _sent_bodies(api, "group", "echo", None, {"name": "x"})
+    assert _schema_error(empty)
+    assert named == http_body.text('{"name":"x"}', "application/json")
 
 
 def test_encodes_path_parameters_when_executing_requests() -> None:
