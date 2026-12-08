@@ -328,6 +328,9 @@ def _make_impl(
                 commit=_commit,
                 on_commit_failure=_on_commit_failure,
                 is_transaction=_is_transaction,
+                # A dead session's statements fail with its own (retryable)
+                # error until 0.8.0, where they fail as an ended transaction.
+                reject_ended_transactions=False,
                 release_savepoint=lambda name: f"RELEASE SAVEPOINT {name}",
                 transaction_acquirer=transact,
                 compiler=compiler,

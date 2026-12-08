@@ -37,10 +37,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     "sql/pg/test/SqlEventJournal.integration.test.ts": (
         "a write waits for the journal lock held on another connection",
     ),
-    "sql/sqlite-node/test/Client.test.ts": (
-        "rejects writes after SQLite rolls back a transaction on conflict",
-        "fails a fiber that outlives its transaction and client with a typed error",
-    ),
     "sql/sqlite-node/test/PersistedQueue.test.ts": (
         "does not schedule periodic sleeps while idle and resumes lease refreshes when work arrives",  # noqa: E501
     ),

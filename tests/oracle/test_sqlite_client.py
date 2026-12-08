@@ -417,6 +417,47 @@ def test_keeps_a_fiber_that_outlives_its_transaction_out_of_another_transaction(
 
 
 @testing.effect
+def test_rejects_writes_after_sqlite_rolls_back_a_transaction_on_conflict():
+    """rejects writes after SQLite rolls back a transaction on conflict"""
+    sql = yield from make_memory_client()
+    yield from sql("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+    yield from sql("INSERT INTO items VALUES (1)")
+
+    insert = sql("INSERT INTO items VALUES (2)")
+
+    def body():
+        yield from sql("INSERT OR ROLLBACK INTO items VALUES (1)").ignore()
+        yield from sql.with_transaction(insert).ignore()
+        yield from insert
+
+    ex = yield from sql.with_transaction(fx.gen(body)).exit()
+
+    assert isinstance(ex, fx.Failure)
+    assert "the transaction has already ended" in ex.cause.pretty()
+    assert (yield from sql("SELECT id FROM items ORDER BY id")) == [{"id": 1}]
+
+
+@testing.effect
+def test_fails_a_fiber_that_outlives_its_transaction_and_client_with_a_typed_error():
+    """fails a fiber that outlives its transaction and client with a typed error"""
+    go = fx.Deferred[None]()
+
+    def scoped_body():
+        sql = yield from make_memory_client()
+        return (
+            yield from sql.with_transaction(
+                go.wait().and_then(sql("SELECT 1").flip()).fork_daemon()
+            )
+        )
+
+    stale = yield from fx.scoped(fx.gen(scoped_body))
+    yield from go.succeed(None)
+    error = yield from stale.join()
+    assert isinstance(error, SqlError)
+    assert error.reason.message == "SqlClient: the transaction has already ended"
+
+
+@testing.effect
 def test_should_disable_query_only_transforms():
     """should disable query-only transforms"""
 

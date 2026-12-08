@@ -16,8 +16,10 @@ from pyfect.reactivity import Keys, Reactivity, ReactivityService
 from pyfect.scope import CloseableScope, Scope, add_finalizer, provide
 from pyfect.sql.client._transaction import (
     TransactionConnection,
+    TransactionLevel,
     TransactionOptions,
     WithTransaction,
+    _transaction_ended,
     active_transaction_connection,
     make_after_commit,
     transaction_connection,
@@ -253,6 +255,7 @@ def make(
     commit: str | Callable[[Connection], Effect[None, SqlError]] = "COMMIT",
     on_commit_failure: Callable[[Connection], Effect[None, SqlError]] | None = None,
     is_transaction: Callable[[Connection], bool] | None = None,
+    reject_ended_transactions: bool = True,
     savepoint: Callable[[str], str] = lambda name: f"SAVEPOINT {name}",
     release_savepoint: Callable[[str], str] | None = None,
     rollback_savepoint: Callable[[str], str] = lambda name: f"ROLLBACK TO SAVEPOINT {name}",
@@ -274,7 +277,9 @@ def make(
     - ``commit``: its SQL, or an effect committing on the connection;
       ``on_commit_failure`` cleans up when it fails
     - ``is_transaction``: whether a transaction is open; when it says no,
-      rollbacks and savepoint releases are skipped
+      rollbacks and savepoint releases are skipped and, with
+      ``reject_ended_transactions`` (the default), the transaction's
+      statements and savepoints fail instead of running outside it
     - ``savepoint`` / ``release_savepoint`` / ``rollback_savepoint``: SQL
       for a savepoint name (``effect_sql_<depth>``)
     """
@@ -305,6 +310,25 @@ def make(
     def name(depth: int) -> str:
         return f"effect_sql_{depth}"
 
+    def ended_by_database(conn: Connection) -> bool:
+        return reject_ended_transactions and is_transaction is not None and not is_transaction(conn)
+
+    def open_connection(conn: Connection) -> Effect[Connection, SqlError]:
+        # The database may have ended the transaction itself (SQLite's
+        # ``INSERT OR ROLLBACK``): a statement would then run outside it.
+        return _transaction_ended() if ended_by_database(conn) else _Succeed(conn)
+
+    def connection_of(level: TransactionLevel) -> Effect[Connection, SqlError]:
+        # Effect's transaction lifetime is checked first: once it ended, the
+        # connection may be closed, and the driver can't be asked.
+        return active_transaction_connection(level).flat_map(open_connection)
+
+    def begin_savepoint(conn: Connection, depth: int) -> Effect[None, SqlError]:
+        # In SQLite, SAVEPOINT outside a transaction starts a new one.
+        if ended_by_database(conn):
+            return _transaction_ended()
+        return control(conn, savepoint(name(depth)))
+
     release = release_savepoint
     tx_acquirer = transaction_acquirer or acquirer
     with_transaction = WithTransaction(
@@ -313,7 +337,7 @@ def make(
             span_attributes=tuple(span_attributes),
             acquire_connection=lambda restore: restore(tx_acquirer),
             begin=default_begin if begin is None else begin,
-            savepoint=lambda conn, depth: control(conn, savepoint(name(depth))),
+            savepoint=begin_savepoint,
             release_savepoint=None
             if release is None
             else lambda conn, depth: cleanup(conn, release(name(depth))),
@@ -326,7 +350,7 @@ def make(
 
     def in_transaction(fiber: Fiber[Any, Any]) -> Effect[Connection, SqlError, Scope]:
         found, level = fiber._context.lookup(service)
-        return active_transaction_connection(level) if found else acquirer
+        return connection_of(level) if found else acquirer
 
     get_connection: Acquirer = _WithFiber(in_transaction)
 
@@ -341,7 +365,7 @@ def make(
         ) -> Effect[A, E | SqlError, R]:
             def body(fiber: Fiber[Any, Any]) -> Effect[A, E | SqlError, R]:
                 found, level = fiber._context.lookup(service)
-                return active_transaction_connection(level).flat_map(f) if found else lend(f)
+                return connection_of(level).flat_map(f) if found else lend(f)
 
             return _WithFiber(body)
 
