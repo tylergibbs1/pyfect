@@ -274,6 +274,14 @@ OMISSIONS: tuple[Omission, ...] = (
     ),
     *_whole(NOT_PORTED_HTTP2, "platform/node-shared/test/HttpServerHttp2.test-utils.ts"),
     _some(
+        "effect/test/cluster/Sharding.test.ts",
+        "NOT_PORTED a remote reset that redelivers a request while its reply is paused or its "
+        "storage read is pending (Effect 4.0.6 or older; the title guard read these conditional "
+        "titles only from M21 on)",
+        r"^redelivers a remote reset (published before active-request cleanup"
+        r"|during a pending storage read)$",
+    ),
+    _some(
         "effect/test/http/FetchHttpClient.test.ts",
         "section 4 `StreamBodyFallback` row: a fetch runtime without streaming request bodies; "
         "httpx streams every stream body",
@@ -468,6 +476,17 @@ OMISSIONS: tuple[Omission, ...] = (
     *_whole(
         "section 4 `Schema.File` row: form-data getters are not ported with their schemas",
         "effect/test/schema/SchemaGetter.test.ts",
+    ),
+    _some(
+        "effect/test/schema/toCodec.test.ts",
+        "section 4 `Schema.File` row: `File` and `FormData` are web platform globals with no "
+        "Python counterpart",
+        r"^(File|FormData)$",
+    ),
+    _some(
+        "effect/test/schema/representation/codegen.test.ts",
+        _SYMBOLS + ": the generated code keeps a local or global `Symbol`'s identity",
+        r"^preserves \x00\x00 identity$",
     ),
     _some(
         "effect/test/schema/toCodec.test.ts",

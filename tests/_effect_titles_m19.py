@@ -19,6 +19,11 @@ TITLES: dict[str, tuple[str, ...]] = {
         "rewrites namespace references inside arguments without rewriting members, keys or text",
         "supports nested calls, literal arguments and the generated type forms",
     ),
+    "effect/test/Request.test.ts": ("batches do not retain completed requests",),
+    "effect/test/Tracer.test.ts": ("are not retained by finished fibers",),
+    "effect/test/cluster/ClusterWorkflowEngine.test.ts": (
+        "releases an activity request that failed to save once its retry completes",
+    ),
     "effect/test/schema/representation/codeImports.test.ts": (
         "preserves evaluation order, attributes and runtime imports when deduplicating",
         "reads local bindings from import syntax",
@@ -43,7 +48,7 @@ TITLES: dict[str, tuple[str, ...]] = {
         "keeps union combinations compact",
         "orders a diamond dependency once regardless of input order",
         "orders an eager reference in a \x00",
-        "orders dependencies passed to a \x00",
+        "orders dependencies passed to a \x00 check callback",
         "orders numeric identifiers regardless of reference enumeration",
         "preserves Void's discarded input behavior",
         "preserves node, check and key annotations at their original locations",
@@ -55,5 +60,11 @@ TITLES: dict[str, tuple[str, ...]] = {
         "resolves named and type-only imports without repeating callbacks",
         "reuses the Schema import without rerunning callbacks",
         "self recursion with \x00",
+    ),
+    "platform/node/test/NodeHttpServer.test.ts": (
+        "closes a refused chunked upgrade when the body arrives after the 411",
+    ),
+    "sql/sqlite-bun/test/Client.test.ts": (
+        "fails exports from a fiber that outlives its transaction",
     ),
 }

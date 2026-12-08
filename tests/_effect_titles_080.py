@@ -111,6 +111,13 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "maps crypto backend failures without exposing diagnostics",
         ),
     },
+    # An unref'ed child that exits non-zero, or whose scope closes, has its whole process group
+    # signalled today. Effect leaves the group alone, so the child's descendants keep running.
+    10931: {
+        "effect/test/process/ChildProcessSpawnerTest.ts": (
+            "should not cleanup descendants after an unrefed parent exits non-zero",
+        ),
+    },
     10939: {
         "effect/test/Config.test.ts": (
             "keeps ConfigError message readable after cause replacement",

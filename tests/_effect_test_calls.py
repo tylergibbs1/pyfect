@@ -80,12 +80,25 @@ def skip_string(text: str, start: int) -> int:
 
 
 def _regex_can_open(text: str, start: int) -> bool:
-    """Whether a ``/`` at ``start`` opens a regex literal: it follows an operator or a keyword,
-    or starts the text, where a division would follow an operand."""
-    before = text[max(0, start - 200) : start].rstrip()
+    """Whether a ``/`` at ``start`` opens a regex literal: it follows an operator or a keyword
+    (comments between don't count), or starts the text, where a division would follow an
+    operand."""
+    before = text[max(0, start - 400) : start].rstrip()
+    while (uncommented := _without_last_comment(before)) != before:
+        before = uncommented
     if not before or before[-1] in _OPERATOR_BEFORE_REGEX:
         return True
     return _KEYWORD_BEFORE_REGEX.search(before[-7:]) is not None
+
+
+_LAST_LINE_COMMENT = re.compile(r"(?:^|\n)[ \t]*//[^\n]*$")
+
+
+def _without_last_comment(before: str) -> str:
+    """``before`` without the comment it ends with: a ``//`` line or a ``/* */`` block."""
+    if before.endswith("*/") and (opening := before.rfind("/*")) >= 0:
+        return before[:opening].rstrip()
+    return _LAST_LINE_COMMENT.sub("", before).rstrip()
 
 
 def skip_regex(text: str, start: int) -> int:

@@ -7,4 +7,8 @@ Only this area's packages edit this file: each deletes the titles it ports.
 
 from __future__ import annotations
 
-TITLES: dict[str, tuple[str, ...]] = {}
+TITLES: dict[str, tuple[str, ...]] = {
+    "platform/node-shared/test/NodeChildProcessSpawner.test.ts": (
+        "kill fails with a typed PlatformError for an unsupported signal",
+    ),
+}

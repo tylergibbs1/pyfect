@@ -202,3 +202,19 @@ it.layer(Layer.empty)((it) => {})
 const withValue = it.extend("value", () => 1)
 """
     assert list(unknown_members(source)) == ["it.next"]
+
+
+def test_a_regex_after_a_comment_is_a_regex() -> None:
+    source = """
+it("matches", () => {
+  const found = lines.some((line) =>
+    // a bare -f, without -l or -F
+    /^complete -c x( -n '[^']*')? -f$/.test(line)
+  )
+  const other = lines.some((line) => /* why */ /'/.test(line))
+})
+it("next", () => {})
+"""
+    calls = dict(calls_in_source(source))
+    assert set(calls) == {"matches", "next"}
+    assert calls["matches"].endswith("})")

@@ -234,7 +234,10 @@ def test_keeps_a_cleanup_failure_as_a_defect_and_rolls_back_the_outer_transactio
 
 @testing.effect
 def test_recovers_a_failed_deferred_commit_without_losing_an_in_memory_database():
-    """recovers a failed deferred commit without losing an in-memory database"""
+    """recovers a failed deferred commit without losing an in-memory database
+
+    Also ``sql-sqlite-bun/test/Client.test.ts``'s title: pyfect has one SQLite driver.
+    """
     sql = yield from make_memory_client()
     yield from sql("PRAGMA foreign_keys = ON")
     yield from sql("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
@@ -475,7 +478,10 @@ def test_should_disable_query_only_transforms():
 
 @testing.effect
 def test_uses_a_5_second_busy_timeout(tmp_path: Path):
-    """uses a 5 second busy timeout"""
+    """uses a 5 second busy timeout
+
+    Also ``sql-sqlite-bun/test/Client.test.ts``'s title: pyfect has one SQLite driver.
+    """
     sql = yield from make_client(tmp_path)
     assert (yield from sql("PRAGMA busy_timeout")) == [{"timeout": 5000}]
 
@@ -494,7 +500,10 @@ def _locked_message(error: SqlError) -> str:
 
 @testing.effect
 def test_starts_transactions_immediately(tmp_path: Path):
-    """starts transactions immediately"""
+    """starts transactions immediately
+
+    Also ``sql-sqlite-bun/test/Client.test.ts``'s title: pyfect has one SQLite driver.
+    """
     client = yield from make_client(tmp_path)
     contender = yield from make_client(tmp_path)
     yield from contender("PRAGMA busy_timeout = 1")
@@ -582,7 +591,10 @@ def _until_sleeping() -> fx.Effect[None]:
 
 @testing.effect
 def test_retries_enabling_wal_while_the_database_is_locked(tmp_path: Path):
-    """retries enabling WAL while the database is locked"""
+    """retries enabling WAL while the database is locked
+
+    Also ``sql-sqlite-bun/test/Client.test.ts``'s title: pyfect has one SQLite driver.
+    """
     _filename, lock = yield from _locked_database(tmp_path)
     fiber = yield from make_client(tmp_path).fork(start_immediately=True)
     yield from _until_sleeping()
@@ -594,7 +606,10 @@ def test_retries_enabling_wal_while_the_database_is_locked(tmp_path: Path):
 
 @testing.effect
 def test_fails_to_enable_wal_with_a_typed_error_after_busy_timeout(tmp_path: Path):
-    """fails to enable WAL with a typed error after busyTimeout"""
+    """fails to enable WAL with a typed error after busyTimeout
+
+    Also ``sql-sqlite-bun/test/Client.test.ts``'s title: pyfect has one SQLite driver.
+    """
     yield from _locked_database(tmp_path)
     fiber = yield from make_client(tmp_path, busy_timeout="1 second").fork(start_immediately=True)
     yield from _until_sleeping()
