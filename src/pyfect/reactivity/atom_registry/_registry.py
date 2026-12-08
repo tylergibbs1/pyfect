@@ -29,7 +29,7 @@ from pyfect.reactivity._hydration import should_hydrate
 from pyfect.reactivity._time import now_millis
 from pyfect.reactivity.atom_registry._batch import run_all
 from pyfect.reactivity.atom_registry._dispatcher import Dispatcher
-from pyfect.reactivity.atom_registry._node import REMOVED, WAITING_FOR_VALUE, Node
+from pyfect.reactivity.atom_registry._node import INITIALIZED, REMOVED, WAITING_FOR_VALUE, Node
 from pyfect.scheduler import Cancel, Scheduler
 
 if TYPE_CHECKING:
@@ -154,6 +154,38 @@ class AtomRegistryService:
         Raises ``RegistryThreadError`` off the scheduler's thread and
         ``RegistryDisposedError`` for a new node once disposed."""
         return self.ensure_node(atom).value()
+
+    def has(self, atom: Atom[Any] | str) -> bool:
+        """Whether the registry holds a staged or initialized value for ``atom``
+        (or the serialization key): a value from ``set_serializable`` or
+        ``hydration.hydrate`` counts. Makes no node, decodes nothing and reads no
+        atom, so a later ``get`` may still run an effect (``skip_initial_run``
+        off, a failed decode, an invalidated node)."""
+        self.check_thread()
+        current: Atom[Any] | None
+        if isinstance(atom, str):
+            if atom in self.preloaded_serializable:
+                return True
+            found = self.nodes.get(atom)
+            current = None if found is None else found.atom
+        else:
+            current = atom
+        # The nodes already followed, by id (a dict: the package keeps no sets).
+        seen: dict[int, None] = {}
+        while current is not None:
+            key = _key(current)
+            if isinstance(key, str) and key in self.preloaded_serializable:
+                return True
+            node = self.nodes.get(key)
+            if node is not None:
+                if node.state & INITIALIZED:
+                    return True
+                if id(node) in seen:
+                    return False
+                seen[id(node)] = None
+                current = node.atom
+            current = current._initial_value_source
+        return False
 
     def set[W](self, atom: Writable[Any, W], value: W) -> None:
         """Writes ``value`` through ``atom``'s write function.

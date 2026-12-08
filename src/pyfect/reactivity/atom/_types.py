@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from pyfect._core import Effect
     from pyfect.reactivity._reactivity import Keys
     from pyfect.reactivity.async_result import AsyncResult
-    from pyfect.reactivity.atom._serializable import SerializableInfo
+    from pyfect.reactivity.atom._serializable import SerializableInfo, ServerValueContext
     from pyfect.reactivity.atom_registry import AtomRegistryService
     from pyfect.schema import Codec
     from pyfect.stream import Stream
@@ -46,6 +46,7 @@ class Atom(Generic[A_co]):
 
     __slots__ = (
         "__weakref__",
+        "_initial_value_source",
         "equals",
         "idle_ttl",
         "initial_value_target",
@@ -67,8 +68,11 @@ class Atom(Generic[A_co]):
         self.label: tuple[str, str] | None = None
         self.idle_ttl: Duration | None = None
         self.initial_value_target: Atom[Any] | None = None
+        # The ``initial_value_target`` as given, before it was resolved to the end of its
+        # chain: ``AtomRegistry.has`` checks every serializable atom along it.
+        self._initial_value_source: Atom[Any] | None = None
         self.serializable_info: SerializableInfo | None = None
-        self.server_value: Callable[[Callable[[Atom[Any]], Any]], Any] | None = None
+        self.server_value: Callable[[ServerValueContext], Any] | None = None
 
     def __repr__(self) -> str:
         name = "Atom" if self.label is None else f"Atom({self.label[0]!r})"
@@ -138,8 +142,9 @@ class Atom(Generic[A_co]):
 
         return serializable(self, key=key, schema=schema, skip_initial_run=skip_initial_run)
 
-    def with_server_value(self, read: Callable[[Callable[[Atom[Any]], Any]], A_co]) -> Self:
-        """The value ``get_server_value`` reports for this atom."""
+    def with_server_value(self, read: Callable[[ServerValueContext], A_co]) -> Self:
+        """The value ``get_server_value`` reports for this atom: ``read`` gets a
+        ``ServerValueContext``, which reads atoms and holds the ``registry``."""
         return self._with(server_value=read)
 
     # --- derived atoms ---------------------------------------------------

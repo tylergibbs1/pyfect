@@ -9864,12 +9864,7 @@ class Fields299(Protocol[T299_0_co]):
     serializable_info: pyfect.reactivity.atom._serializable.SerializableInfo | None
     server_value: (
         collections.abc.Callable[
-            [
-                collections.abc.Callable[
-                    [pyfect.reactivity.atom._types.Atom[typing.Any]], typing.Any
-                ]
-            ],
-            typing.Any,
+            [pyfect.reactivity.atom._serializable.ServerValueContext], typing.Any
         ]
         | None
     )
@@ -9922,12 +9917,7 @@ class Fields300(Protocol[T300_0_co, T300_1_co]):
     serializable_info: pyfect.reactivity.atom._serializable.SerializableInfo | None
     server_value: (
         collections.abc.Callable[
-            [
-                collections.abc.Callable[
-                    [pyfect.reactivity.atom._types.Atom[typing.Any]], typing.Any
-                ]
-            ],
-            typing.Any,
+            [pyfect.reactivity.atom._serializable.ServerValueContext], typing.Any
         ]
         | None
     )
@@ -10006,12 +9996,7 @@ class Fields302(Protocol[T302_0_co, T302_1_contra]):
     serializable_info: pyfect.reactivity.atom._serializable.SerializableInfo | None
     server_value: (
         collections.abc.Callable[
-            [
-                collections.abc.Callable[
-                    [pyfect.reactivity.atom._types.Atom[typing.Any]], typing.Any
-                ]
-            ],
-            typing.Any,
+            [pyfect.reactivity.atom._serializable.ServerValueContext], typing.Any
         ]
         | None
     )

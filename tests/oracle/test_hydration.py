@@ -337,3 +337,84 @@ def test_ignores_a_streamed_result_older_than_the_client_value_at_resolution(
     finally:
         server.dispose()
         client.dispose()
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+def test_with_server_value_can_check_registry_has_without_evaluating_missing_atoms(
+    timers: FakeTimers,
+) -> None:
+    """withServerValue can check registry.has without evaluating missing atoms
+
+    Effect's callback also gets ``self``, the atom read; pyfect's takes ``get`` alone until
+    0.8.0, so the callback closes over its atom."""
+    schema = async_result.Schema(success=S.String)
+    runs = 0
+
+    def query(key: str) -> atom.Atom[AsyncResult[str]]:
+        def run() -> str:
+            nonlocal runs
+            runs += 1
+            return key
+
+        def server_value(get: atom.ServerValueContext) -> AsyncResult[str]:
+            if not get.registry.has(this):
+                raise RuntimeError(f"Not hydrated: {key}")
+            return get(this)
+
+        this = atom.make(fx.sync(run)).serializable(key=key, schema=schema, skip_initial_run=True)
+        return this.with_server_value(server_value)
+
+    server = timers.registry()
+    render = timers.registry()
+
+    def read(a: atom.Atom[AsyncResult[str]]) -> str:
+        result = atom.get_server_value(a, render)
+        assert isinstance(result, Success)
+        return result.value
+
+    try:
+        server.get(query("item:1"))
+        hydration.hydrate(render, hydration.dehydrate(server))
+
+        hydrated = query("item:1")
+        assert render.has("item:1")
+        assert len(render.get_nodes()) == 0
+        assert read(hydrated) == "item:1"
+        assert read(hydrated) == "item:1"
+
+        missing = query("item:2")
+        with pytest.raises(RuntimeError, match="Not hydrated: item:2"):
+            atom.get_server_value(missing, render)
+        assert "item:2" not in render.get_nodes()
+        render.ensure_node(missing)
+        assert not render.has(missing)
+        assert runs == 1
+    finally:
+        server.dispose()
+        render.dispose()
+
+
+def test_has_follows_wrapped_serializable_atoms(timers: FakeTimers) -> None:
+    """has follows wrapped serializable atoms"""
+
+    def make_count() -> atom.Atom[float]:
+        return atom.with_refresh(atom.make(0.0), "1 hour").serializable(
+            key="count", schema=S.Number
+        )
+
+    first = make_count()
+    debounced = atom.debounce(first, "1 second")
+    registry = timers.registry()
+    try:
+        registry.set_serializable("count", 42)
+        assert registry.has(debounced)
+        assert len(registry.get_nodes()) == 0
+
+        registry.ensure_node(first)
+        second = make_count()
+        assert registry.has(second)
+        assert registry.get(second) == 42
+    finally:
+        registry.dispose()

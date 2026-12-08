@@ -34,6 +34,7 @@ _ENTRY_POINTS: dict[str, Callable[[AtomRegistryService], object]] = {
     "check_thread": lambda r: r.check_thread(),
     "get_nodes": lambda r: r.get_nodes(),
     "get": lambda r: r.get(_counter),
+    "has": lambda r: r.has(_counter),
     "set": lambda r: r.set(_counter, 1),
     "set_serializable": lambda r: r.set_serializable("count", None),
     "modify": lambda r: r.modify(_counter, lambda n: (n, n + 1)),

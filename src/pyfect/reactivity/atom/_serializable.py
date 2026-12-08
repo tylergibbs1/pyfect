@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Never, cast
+from typing import TYPE_CHECKING, Any, Final, Never, cast
 
 from pyfect.reactivity import async_result
 from pyfect.reactivity.atom._types import Atom
@@ -49,15 +49,29 @@ def with_server_value_initial[T: Atom[Any]](atom: T) -> T:
     return atom._with(server_value=_initial_waiting)  # pyright: ignore[reportPrivateUsage]
 
 
+class ServerValueContext:
+    """What a ``with_server_value`` callback gets: call it to read an atom
+    from the registry, and ``registry`` to inspect it (``registry.has``)."""
+
+    __slots__ = ("registry",)
+
+    def __init__(self, registry: AtomRegistryService) -> None:
+        self.registry: Final = registry
+
+    def __call__[B](self, atom: Atom[B]) -> B:
+        return self.registry.get(atom)
+
+
 def get_server_value[A](atom: Atom[A], registry: AtomRegistryService) -> A:
     """The atom's server value if it has one, else its value."""
     if atom.server_value is not None:
-        return cast("A", atom.server_value(registry.get))
+        return cast("A", atom.server_value(ServerValueContext(registry)))
     return registry.get(atom)
 
 
 __all__ = [
     "SerializableInfo",
+    "ServerValueContext",
     "get_server_value",
     "is_serializable",
     "serializable",

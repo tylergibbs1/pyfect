@@ -93,6 +93,7 @@ def transform(
     derived = remove_ttl(derived)
     if initial_value_target is not None:
         derived.initial_value_target = _target(initial_value_target)
+        derived._initial_value_source = initial_value_target  # pyright: ignore[reportPrivateUsage]
     return derived
 
 
