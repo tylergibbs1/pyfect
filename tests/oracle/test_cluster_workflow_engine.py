@@ -1837,6 +1837,85 @@ def test_runs_a_child_workflow_once_after_a_transient_failure_saving_its_request
 
 
 @testing.effect
+def test_wakes_a_polling_parent_only_after_a_discarded_child_s_result_is_saved():
+    """wakes a polling parent only after a discarded child's result is saved"""
+    gate = durable_deferred.make("DiscardPollWake/Gate", success=S.String)
+    never_gate = durable_deferred.make("DiscardPollWake/Never", success=S.String)
+    child = workflow.make(
+        "DiscardPollWake/Child", payload=W.EMPTY, success=S.String, idempotency_key=lambda _: "c"
+    )
+    parent = workflow.make(
+        "DiscardPollWake/Parent", payload=W.EMPTY, success=S.String, idempotency_key=lambda _: "p"
+    )
+    storage = yield from W.make_shared_storage()
+    saving_complete = yield from fx.Latch.make()
+    release_complete = yield from fx.Latch.make()
+
+    # Hold the child's Complete reply write while storage is polled.
+    def save_reply(reply: Any) -> fx.Effect[None, Any]:
+        exit_ = getattr(reply.reply, "exit", None)
+        if (
+            reply.rpc.tag == "run"
+            and isinstance(exit_, fx.Success)
+            and isinstance(exit_.value, Complete)
+            and not saving_complete.is_open()
+        ):
+            return (
+                saving_complete.open()
+                .and_then(release_complete.wait())
+                .and_then(storage.save_reply(reply))
+            )
+        return storage.save_reply(reply)
+
+    def parent_body(_: Any, __: str) -> fx.Effect[str, Any, Any]:
+        @fx.gen
+        def body():
+            child_id = yield from child.execute({}, discard=True)
+            polled = yield from child.poll(child_id)
+            if isinstance(polled, Complete):
+                return (yield from fx.from_exit(polled.exit))
+            return (yield from never_gate.wait())
+
+        return body
+
+    layer = fx.layer.merge(
+        child.to_layer(lambda _, __: gate.wait()), parent.to_layer(parent_body)
+    ).pipe(
+        fx.layer.provide_merge(
+            W.make_test_workflow_engine(
+                storage_layer=W.storage_layer_of(W.override_storage(storage, save_reply=save_reply))
+            )
+        )
+    )
+    child_id = yield from child.execution_id({})
+    parent_id = yield from parent.execution_id({})
+
+    @fx.gen
+    def run():
+        sharding = yield from Sharding()
+        yield from parent.execute({}, discard=True)
+        yield from poll_until(child, child_id, Suspended)
+        yield from poll_until(parent, parent_id, Suspended)
+        yield from gate.succeed(
+            token=gate.token_from_execution_id(workflow=child, execution_id=child_id),
+            value="done",
+        )
+        yield from poll_storage_until(
+            saving_complete.is_open, "child must pause while saving Complete"
+        )
+        for _ in range(50):
+            yield from sharding.poll_storage
+            yield from testing.adjust("1 millis")
+        yield from release_complete.open()
+        assert (yield from poll_until(child, child_id, Complete)) == Complete(Exit.succeed("done"))
+        assert (yield from poll_until(parent, parent_id, Complete)) == Complete(
+            Exit.succeed("done")
+        )
+
+    yield from run.ensuring(release_complete.open()).pipe(fx.provide(layer))
+
+
+@testing.effect
 def test_recovers_an_awaited_deferred_after_a_read_outage_exceeds_the_old_retry_budget():
     """recovers an awaited deferred after a read outage exceeds the old retry budget"""
     gate = durable_deferred.make("DeferredReadRetry/Gate", success=S.String)

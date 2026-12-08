@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, NotRequired, TypedDict, cast
 
 from pyfect._js import js_length
@@ -23,6 +23,7 @@ from pyfect.schema import (
     Bottom,
     Class,
     DateTimeUtcFromMillis,
+    Int,
     String,
     Struct,
     Union,
@@ -63,14 +64,31 @@ class DeferredPayload(Class, identifier="DeferredPayload"):
         return self.name
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
 class ResumePayload(Class, identifier="ResumePayload"):
     # Older persisted resume envelopes have an empty payload and use the empty key.
     childExecutionId: str | None = field(Union(String, Undefined), default=None)
+    # Wakes that name the child's workflow resume the parent only once the
+    # child's result is saved; older ones proceed at once.
+    childWorkflowName: str | None = field(Union(String, Undefined), default=None)
+    childShardGroup: str | None = field(Union(String, Undefined), default=None)
+    # A follow-up wake, sent while the child's result was not saved yet.
+    deliverAt: datetime | None = field(Union(DateTimeUtcFromMillis, Undefined), default=None)
+    attempt: int | None = field(Union(Int, Undefined), default=None)
 
     def primary_key(self) -> str:
         # Different children must not share an in-flight wake: the parent
         # may have already started another run when the next child finishes.
-        return self.childExecutionId or ""
+        if self.childExecutionId is None:
+            return ""
+        if self.attempt is None:
+            return self.childExecutionId
+        return f"{self.childExecutionId}:{self.attempt}"
+
+    def deliver_at(self) -> datetime:
+        return _EPOCH if self.deliverAt is None else self.deliverAt
 
 
 class ParentPayload(Class, identifier="ParentPayload"):

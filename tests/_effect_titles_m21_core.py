@@ -8,13 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/cluster/ClusterWorkflowEngine.test.ts": (
-        "wakes a polling parent only after a discarded child's result is saved",
-    ),
-    "effect/test/cluster/Sharding.test.ts": (
-        "completes a request sent as the idle reaper wakes at every interleaving",
-        "does not schedule reaper sleeps while idle and resumes eviction when an entity activates",
-    ),
     "effect/test/eventlog/EventLog.test.ts": (
         "replay rebuilds a fresh projection from a persisted journal in id order, through compactors, before the layer is ready",  # noqa: E501
         "invalidates entries another tab commits once, without running their handlers",

@@ -199,16 +199,20 @@ class EntityManager:
             if draining is not None and message.envelope.request_id in draining.active_requests:
                 return self._send_envelope(draining, message)
 
-        def deliver(server: EntityState) -> Effect[None, LocalSendError]:
+        entities = self._entities
+        address = message.envelope.address
+
+        def deliver() -> Effect[None, LocalSendError]:
+            # Admit in the same step that finds the attached entity, so the
+            # reaper cannot detach it in between.
+            server = entities.get_unsafe(address)
+            if server is None:
+                return entities.get(address).flat_map(lambda _: suspend(deliver))
             if isinstance(message, IncomingRequestLocal):
                 return self._send_request(server, message)
             return self._send_envelope(server, message)
 
-        return (
-            self._entities.get(message.envelope.address)
-            .flat_map(deliver)
-            .pipe(_without_log_annotations)
-        )
+        return suspend(deliver).pipe(_without_log_annotations)
 
     def send(self, message: Incoming) -> Effect[None, LocalSendError]:
         """Decode a message read from storage or another runner, then
@@ -289,7 +293,7 @@ class EntityManager:
     def has_servers_unsafe(self, shard_id: ShardId) -> bool:
         """Whether any entity of the shard is still open, those
         ``interrupt_shard`` waits on too."""
-        return any(address.shard_id == shard_id for address in self._core.server_close_latches)
+        return any(found.address.shard_id == shard_id for found in self._core.server_close_latches)
 
     def is_resident_unsafe(self, address: EntityAddress) -> bool:
         return self._entities.has_unsafe(address)
@@ -310,20 +314,18 @@ class EntityManager:
         core = self._core
         entities = self._entities
         latches = [
-            (address, found)
-            for address, found in list(core.server_close_latches.items())
-            if address.shard_id == shard_id
+            found for found in core.server_close_latches if found.address.shard_id == shard_id
         ]
         if force:
-            for _, found in latches:
+            for found in latches:
                 found.force.open_unsafe()
         # Look entities up by address: ``active_servers`` is keyed by
         # entity id, so an entity with the same id on another shard
         # can hide this one.
         fibers: list[Fiber[Any, Any]] = []
-        for address, found in latches:
+        for found in latches:
             if not found.closing:
-                fibers.append(_run_fork(core.context, entities.remove_ignore(address)))
+                fibers.append(_run_fork(core.context, entities.remove_ignore(found.address)))
             fibers.append(_run_fork(core.context, found.closed.wait()))
         if not fibers:
             return _VOID
@@ -341,6 +343,10 @@ def _provide(services: Context[Any]) -> Any:
         return _Locally(effect, lambda current: current.merge(services))
 
     return apply
+
+
+def _no_wake() -> None:
+    pass
 
 
 def make(
@@ -365,6 +371,11 @@ def make(
         )
         rpcs = dict(entity.rpcs)
         rpcs[KeepAliveRpc.tag] = KeepAliveRpc
+        reaper = yield from EntityReaper()
+        max_idle = (
+            config.entity_max_idle_time if options.max_idle_time is None else options.max_idle_time
+        )
+        reapable = max_idle.is_finite()
         core = ManagerCore(
             entity=entity,
             build=build,
@@ -388,6 +399,7 @@ def make(
             ),
             defect_retry_policy=policy,
             new_restart_step=to_step_with_sleep(policy),
+            on_activate=reaper.wake_unsafe if reapable else _no_wake,
         )
 
         # Registered before the entities resource map, so the series is
@@ -410,11 +422,7 @@ def make(
             return make_entity(core, address).pipe(_without_log_annotations)
 
         entities = yield from ResourceMap.make(lookup)
-        reaper = yield from EntityReaper()
-        max_idle = (
-            config.entity_max_idle_time if options.max_idle_time is None else options.max_idle_time
-        )
-        if max_idle.is_finite():
+        if reapable:
             yield from reaper.register(
                 max_idle_millis=to_millis(max_idle),
                 servers=core.active_servers,

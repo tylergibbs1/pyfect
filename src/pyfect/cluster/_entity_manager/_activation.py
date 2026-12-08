@@ -78,7 +78,7 @@ class _Activation:
         self.scope = scope
         self.end_latch = Latch()
         self.keep_alive_latch = Latch()
-        self.close_latches = CloseLatches()
+        self.close_latches = CloseLatches(address=address)
         self.active_requests: dict[Snowflake, RequestEntry] = {}
         self.mailbox_series: Registration | None = None
         self.retired = Latch()
@@ -403,7 +403,8 @@ class _Activation:
         activation = self
 
         def body() -> Effect[None]:
-            core.active_servers.pop(address.entity_id, None)
+            if core.active_servers.get(address.entity_id) is state:
+                del core.active_servers[address.entity_id]
             activation.close_latches.closing = True
             acquire_entity(address)
             # Resumes its waiters at once, so the closing state is set first.
@@ -507,9 +508,8 @@ def make_entity(
         yield from scope.add_finalizer(lambda _: sync(remove_resident))
 
         def closed() -> None:
-            latches = core.server_close_latches.pop(address, None)
-            if latches is not None:
-                latches.closed.open_unsafe()
+            activation.close_latches.closed.open_unsafe()
+            core.server_close_latches.discard(activation.close_latches)
 
         yield from scope.add_finalizer(lambda _: sync(closed))
         activation.write_ref = yield from ResourceRef.make(
@@ -528,8 +528,9 @@ def make_entity(
         if not options.sharding.has_shard_id(address.shard_id):
             return (yield from fail(EntityNotAssignedToRunner(address=address)))
         # Do not make shard interruption wait for an entity that is still building.
-        core.server_close_latches[address] = activation.close_latches
+        core.server_close_latches.add(activation.close_latches)
         core.active_servers[address.entity_id] = state
+        core.on_activate()
         core.resident_mailboxes[id(activation.active_requests)] = activation.active_requests
         if core.mailbox_metrics:
             activation.mailbox_series = _mailbox_series(core, address, activation.active_requests)

@@ -1,21 +1,23 @@
 """Stops idle entities (Effect's ``internal/entityReaper``): every entity
 manager with a finite idle time registers its entities, and a loop
-removes those idle for longer, checking at least every five seconds."""
+removes those idle for longer, checking at least every five seconds while
+any entity is active and sleeping on no timer while none is."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Never
 
 from pyfect import layer as layer_
 from pyfect._core import Effect
-from pyfect.clock import Clock, now_millis_unsafe, sleep
+from pyfect.clock import Clock, ClockService, now_millis_unsafe, sleep
 from pyfect.cluster._resource_map import ResourceMap
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.entity_id import EntityId
 from pyfect.context import Tag
 from pyfect.duration import millis
-from pyfect.effect import gen, suspend
+from pyfect.effect import gen, sync
 from pyfect.latch import Latch
 from pyfect.layer import Layer
 from pyfect.scope import Scope, fork_scoped
@@ -48,32 +50,55 @@ class EntityReaperService:
     ) -> Effect[None]:
         """Remove the entities of ``servers`` idle for ``max_idle_millis``."""
 
-        def run() -> Effect[None]:
+        def run() -> None:
             self._resolution = max(min(self._resolution, max_idle_millis), 5000)
             self._registered.append(_Registered(max_idle_millis, servers, entities))
-            return self._latch.open().as_void()
 
-        return suspend(run)
+        return sync(run)
+
+    def wake_unsafe(self) -> None:
+        """Resume checking after an entity activates; the loop sleeps no
+        more once every registered entity has gone."""
+        self._latch.open_unsafe()
 
     def _loop(self) -> Effect[Never]:
         @gen
         def loop():
             clock = yield from Clock()
             while True:
+                yield from self._latch.wait()
                 yield from sleep(millis(self._resolution))
                 now = now_millis_unsafe(clock)
                 for registered in list(self._registered):
                     for state in list(registered.servers.values()):
-                        idle = now - state.last_active_check
-                        if (
-                            state.keep_alive_request_id is not None
-                            or state.active_requests
-                            or idle < registered.max_idle_millis
-                        ):
+                        if not _is_idle(state, now, registered.max_idle_millis):
                             continue
-                        yield from registered.entities.remove_ignore(state.address).fork()
+                        # Recheck when the entry is detached, as a request may have arrived since.
+                        yield from registered.entities.remove_ignore(
+                            state.address, _still_idle(state, clock, registered.max_idle_millis)
+                        ).fork()
+                # Check and close without yielding, so no activation's wake is lost.
+                if all(not registered.servers for registered in self._registered):
+                    self._latch.close_unsafe()
 
-        return self._latch.when_open(loop)
+        return loop
+
+
+def _is_idle(state: EntityState, now: float, max_idle_millis: float) -> bool:
+    return (
+        state.keep_alive_request_id is None
+        and not state.active_requests
+        and now - state.last_active_check >= max_idle_millis
+    )
+
+
+def _still_idle(
+    state: EntityState, clock: ClockService, max_idle_millis: float
+) -> Callable[[EntityState], bool]:
+    def check(current: EntityState) -> bool:
+        return current is state and _is_idle(state, now_millis_unsafe(clock), max_idle_millis)
+
+    return check
 
 
 class EntityReaper(Tag[EntityReaperService], key="effect/cluster/EntityReaper"):

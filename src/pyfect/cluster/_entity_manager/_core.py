@@ -45,6 +45,7 @@ class CloseLatches:
     """Opened when an entity's scope has closed (``closed``), or to stop
     waiting for its handlers on a forced release (``force``)."""
 
+    address: EntityAddress
     closed: Latch = field(default_factory=Latch)
     force: Latch = field(default_factory=Latch)
     closing: bool = False
@@ -67,6 +68,8 @@ class ManagerCore:
     defect_retry_policy: Any
     new_restart_step: Effect[RestartStep, Never, Any]
     """A fresh restart backoff, which each entity takes on its first defect."""
+    on_activate: Callable[[], None]
+    """Called as an entity becomes active: wakes the idle reaper."""
     active_servers: dict[EntityId, EntityState] = field(default_factory=dict[EntityId, EntityState])
     draining_servers: dict[EntityId, EntityState] = field(
         default_factory=dict[EntityId, EntityState]
@@ -75,9 +78,9 @@ class ManagerCore:
         default_factory=dict[int, dict[Snowflake, RequestEntry]]
     )
     """Mailboxes of every resident entity, draining ones too, by ``id``."""
-    server_close_latches: dict[EntityAddress, CloseLatches] = field(
-        default_factory=dict[EntityAddress, CloseLatches]
-    )
+    server_close_latches: set[CloseLatches] = field(default_factory=set[CloseLatches])
+    """One per open entity, each activation its own, so a closing entity
+    never drops the latches of its successor at the same address."""
     processed_request_ids: set[Snowflake] = field(default_factory=set[Snowflake])
 
     @property

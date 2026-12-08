@@ -492,7 +492,7 @@ class ClusterEngine:
 
         return self.current_state().map(check)
 
-    def send_resume_parent(self, parent: Parent, child_execution_id: str) -> Effect[None, Any]:
+    def send_resume_parent(self, parent: Parent, child: Parent) -> Effect[None, Any]:
         def body() -> Generator[Effect[Any, Any, Any], Any]:
             name = parent["workflowName"]
             execution_id = parent["executionId"]
@@ -506,10 +506,14 @@ class ClusterEngine:
                 )
             address = self.entity_address(f"Workflow/{name}", execution_id, group)
             request_id = yield from self.storage.request_id_for_primary_key(
-                address=address, tag="resume", id=child_execution_id
+                address=address, tag="resume", id=child["executionId"]
             )
             if request_id is None:
-                payload = ResumePayload(childExecutionId=child_execution_id)
+                payload = ResumePayload(
+                    childExecutionId=child["executionId"],
+                    childWorkflowName=child["workflowName"],
+                    childShardGroup=child.get("shardGroup"),
+                )
                 return (yield from self.send_discard(ResumeRpc, address, payload))
             reply = yield from self.reply_for_request_id(request_id)
             if reply is None:
@@ -517,6 +521,63 @@ class ClusterEngine:
             yield from self.reset_reply(reply)
 
         return gen(body)
+
+    def child_result_ready(
+        self, workflow: AnyWorkflow, execution_id: str, payload: ResumePayload
+    ) -> Effect[bool]:
+        """Whether a child's wake may resume the parent: once the child's
+        result is saved, as a child sends its wake before saving it. While
+        it is not, schedule a delayed follow-up wake and answer ``False``,
+        so the parent's mailbox stays open. Older wakes do not name the
+        child's workflow and proceed at once."""
+        child_execution_id = payload.childExecutionId
+        child_workflow_name = payload.childWorkflowName
+        if child_execution_id is None or child_workflow_name is None:
+            return succeed(True)
+        child_address = self.entity_address(
+            f"Workflow/{child_workflow_name}",
+            child_execution_id,
+            payload.childShardGroup or "default",
+        )
+        address = self.run_address(workflow, execution_id)
+
+        def body() -> Generator[Effect[Any, Any, Any], Any, bool]:
+            request_id = yield from self.storage.request_id_for_primary_key(
+                address=child_address, tag="run", id=""
+            )
+            if request_id is None:
+                return True
+            if _is_run_settled((yield from self.reply_for_request_id(request_id))):
+                return True
+            if _is_run_settled((yield from self.run_reply(workflow, execution_id))):
+                return False
+            attempt = (payload.attempt or 0) + 1
+            while True:
+                existing = yield from self.storage.request_id_for_primary_key(
+                    address=address, tag="resume", id=f"{child_execution_id}:{attempt}"
+                )
+                if existing is None:
+                    break
+                if (yield from self.reply_for_request_id(existing)) is None:
+                    return False
+                attempt += 1
+            at = yield from now()
+            delay = builtins.min(ceil(200 * 1.5 ** (attempt - 1)), 60_000)
+            millis_at = (at - _EPOCH) / timedelta(milliseconds=1) + delay
+            yield from self.send_discard(
+                ResumeRpc,
+                address,
+                ResumePayload(
+                    childExecutionId=child_execution_id,
+                    childWorkflowName=child_workflow_name,
+                    childShardGroup=payload.childShardGroup,
+                    deliverAt=_EPOCH + timedelta(milliseconds=ceil(millis_at)),
+                    attempt=attempt,
+                ),
+            )
+            return False
+
+        return gen(body).retry(schedule=_retry_policy).or_die().interruptible()
 
     def parents_of(
         self, workflow: AnyWorkflow, execution_id: str, started_by: Parent | None
@@ -743,6 +804,7 @@ class ClusterEngine:
             execution_id=execution_id,
             activation=activation,
             pending=pending,
+            shard_group=address.shard_id.group,
         ).build()
 
     # --- execution ----------------------------------------------------------------------
@@ -998,8 +1060,12 @@ class _Handlers:
         execution_id: str,
         activation: CloseableScope,
         pending: _ActivationState,
+        shard_group: str,
     ) -> None:
         self.engine = engine
+        self.self_ref = Parent(workflowName=workflow.tag, executionId=execution_id)
+        if shard_group != "default":
+            self.self_ref["shardGroup"] = shard_group
         self.workflow = workflow
         self.execute = execute
         self.execution_id = execution_id
@@ -1077,7 +1143,7 @@ class _Handlers:
         def wake_parents() -> Generator[Effect[Any, Any, Any], Any]:
             current.completing = True
             for ref in (yield from engine.parents_of(workflow, execution_id, parent)):
-                yield from engine.send_resume_parent(ref, execution_id)
+                yield from engine.send_resume_parent(ref, self.self_ref)
 
         def on_run_exit(exit: Exit[Any, Any]) -> Effect[None, Never, Any]:
             # An annotated cluster abandonment means this owner can no longer
@@ -1233,8 +1299,22 @@ class _Handlers:
         reply = Deferred[Any, Any]()
         return reply.into(effect).fork_in(self.activation, start_immediately=True).as_(reply)
 
-    def resume(self, _: Request[ResumePayload]) -> Effect[Any, Any, Any]:
-        return rpc_wrap(fork=True, uninterruptible=True)(self.resume_current_run("automatic"))
+    def resume(self, request: Request[ResumePayload]) -> Effect[Any, Any, Any]:
+        # A child sends its wake before its result is saved: defer the wake
+        # until it is, so the replay sees it, without holding the mailbox.
+        ready = self.engine.child_result_ready(self.workflow, self.execution_id, request.payload)
+        retired = self.pending.retired
+        if retired is not None:
+            ready = (
+                retired.wait()
+                .interruptible()
+                .as_(None)
+                .race_first(ready)
+                .flat_map(lambda done: cluster_abandon.interrupt if done is None else succeed(done))
+            )
+        return rpc_wrap(fork=True, uninterruptible=True)(
+            ready.flat_map(lambda done: self.resume_current_run("automatic") if done else void)
+        )
 
     def parent(self, request: Request[ParentPayload]) -> Effect[Any, Any, Any]:
         engine = self.engine
@@ -1242,7 +1322,7 @@ class _Handlers:
         ref = Parent(workflowName=payload.workflowName, executionId=payload.executionId)
         if payload.shardGroup is not None:
             ref["shardGroup"] = payload.shardGroup
-        wake = ensure_success(engine.send_resume_parent(ref, self.execution_id))
+        wake = ensure_success(engine.send_resume_parent(ref, self.self_ref))
         current = self.current_run
         if current is not None and current.completing:
             # The exiting run may have listed parents before this registration.
