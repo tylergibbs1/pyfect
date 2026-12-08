@@ -181,6 +181,15 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "returns a generic message for undeclared AiError failures from \u0000",
         ),
     },
+    # A PostgreSQL connect is traced today only as the ``db.connect`` child of the statement that
+    # waited for it. Effect 4.2 traces every connect attempt as its own ``sql.connect`` span (a
+    # root for a pool's background connect, under a password provider's span when it opens
+    # one), which changes the spans a traced application exports.
+    11266: {
+        "sql/pg/test/PgPool.in-process.test.ts": (
+            "parents a connection opened by a pooled password provider under the provider's span (pool traced: %s)",  # noqa: E501
+        ),
+    },
     # HttpApiClient spans are named by the method alone today; Effect names them
     # ``GET /users/:id`` and records the template as ``url.template``.
     11273: {
@@ -207,6 +216,13 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     11375: {
         "effect/test/cluster/Sharding.test.ts": (
             "qualifies client and server RPC spans with the entity type",
+        ),
+    },
+    # Effect leaves out the ``sql.connect`` span of #11266 for a session opened for an untraced
+    # checkout; it needs those spans first.
+    11401: {
+        "sql/pg/test/PgPool.in-process.test.ts": (
+            "opens a session without a connection span only for untraced checkouts",
         ),
     },
     # An invalid primary value fails the parse instead of falling back to the alternate or its

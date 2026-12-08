@@ -420,6 +420,11 @@ OMISSIONS: tuple[Omission, ...] = (
         r"^encodes and decodes padded input with Buffer$",
     ),
     _some(
+        "sql/pg/test/PgPool.in-process.test.ts",
+        f"{_PG_DRIVER}: libpq runs SCRAM and derives the salted password itself, with no cache",
+        r"^binds cached salted passwords to the credential that produced them$",
+    ),
+    _some(
         "effect/test/http/FetchHttpClient.test.ts",
         _JS_RUNTIME + ": a replaced `globalThis.fetch`; pyfect's client is httpx's",
         r"^uses the current globalThis\.fetch on each request by default$",

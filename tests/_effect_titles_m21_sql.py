@@ -13,9 +13,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     ),
     "sql/pg/test/PgPool.in-process.test.ts": (
         "connectRetrySchedule retries connect failures until one is not retryable",
-        "parents a connection opened by a pooled password provider under the provider's span (pool traced: %s)",  # noqa: E501
-        "opens a session without a connection span only for untraced checkouts",
-        "binds cached salted passwords to the credential that produced them",
     ),
     "sql/pg/test/SqlEventJournal.integration.test.ts": (
         "a write waits for the journal lock held on another connection",
