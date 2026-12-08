@@ -8,7 +8,7 @@ requests has its exit; ``Batches`` tracks them per connection.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -48,19 +48,33 @@ def _mapping(value: object) -> Mapping[str, Any] | None:
 
 
 def decode_json_rpc(
-    decoded: object, batches: Batches, *, control_messages: bool = True
+    decoded: object,
+    batches: Batches,
+    *,
+    control_messages: bool = True,
+    strict: bool = False,
+    on_invalid: Callable[[], None] | None = None,
 ) -> list[object]:
-    """The messages of a parsed JSON-RPC value; items that are not objects
-    are skipped. Without ``control_messages``, an ``@effect/rpc/*`` method
-    is an ordinary notification, for plain JSON-RPC peers."""
+    """The messages of a parsed JSON-RPC value. Without ``control_messages``, an
+    ``@effect/rpc/*`` method is an ordinary notification, for plain JSON-RPC peers; ``strict``
+    also ignores Effect's extensions (headers, trace fields, discard, chunks, causes).
+
+    With ``on_invalid``, a value that is not a message (an object with none of ``method``,
+    ``result`` or ``error``, a non-object, an empty batch) is reported to it and skipped;
+    without, every object is read as a message and other values are skipped."""
+    is_message = _is_object if on_invalid is None else _is_json_rpc_message
     if isinstance(decoded, list):
+        items = cast("list[object]", decoded)
+        if not items and on_invalid is not None:
+            on_invalid()
         batch = _Batch()
         messages: list[object] = []
-        for item in cast("list[object]", decoded):
-            found = _mapping(item)
-            if found is None:
+        for item in items:
+            if not is_message(item):
+                if on_invalid is not None:
+                    on_invalid()
                 continue
-            message = _decode_message(found, control_messages)
+            message = _decode_message(cast("Mapping[str, Any]", item), control_messages, strict)
             messages.append(message)
             request_id = message.get("id")
             # A request with an invalid id is answered by a defect, not an exit.
@@ -72,17 +86,28 @@ def decode_json_rpc(
                 batch.size += 1
                 batches[_key(request_id)] = batch
         return messages
-    found = _mapping(decoded)
-    return [] if found is None else [_decode_message(found, control_messages)]
+    if is_message(decoded):
+        return [_decode_message(cast("Mapping[str, Any]", decoded), control_messages, strict)]
+    if on_invalid is not None:
+        on_invalid()
+    return []
 
 
-def _decode_message(decoded: Mapping[str, Any], control_messages: bool) -> Message:
+def _is_object(value: object) -> bool:
+    return isinstance(value, Mapping)
+
+
+def _is_json_rpc_message(value: object) -> bool:
+    return isinstance(value, Mapping) and any(key in value for key in ("method", "result", "error"))
+
+
+def _decode_message(decoded: Mapping[str, Any], control_messages: bool, strict: bool) -> Message:
     if "method" in decoded:
-        return _decode_request(decoded, control_messages)
-    return _decode_response(decoded)
+        return _decode_request(decoded, control_messages and not strict, strict)
+    return _decode_response(decoded, strict)
 
 
-def _decode_request(request: Mapping[str, Any], control_messages: bool) -> Message:
+def _decode_request(request: Mapping[str, Any], control_messages: bool, strict: bool) -> Message:
     method = request["method"]
     request_id = request.get("id")
     if (
@@ -103,10 +128,12 @@ def _decode_request(request: Mapping[str, Any], control_messages: bool) -> Messa
         "id": "" if request_id is None else request_id,
         "tag": method,
         "payload": params,
-        "headers": [] if headers is None else headers,
+        "headers": [] if strict or headers is None else headers,
     }
     if "id" not in request:
         message["isNotification"] = True
+    if strict:
+        return message
     if request.get("discard") is True:
         message["discard"] = True
     if request.get("spanId"):
@@ -116,17 +143,18 @@ def _decode_request(request: Mapping[str, Any], control_messages: bool) -> Messa
     return message
 
 
-def _decode_response(response: Mapping[str, Any]) -> Message:
+def _decode_response(response: Mapping[str, Any], strict: bool) -> Message:
     response_id = response.get("id")
     request_id = "" if response_id is None else response_id
     error = _mapping(response.get("error")) if "error" in response else None
-    if error is not None and error.get("_tag") == "Defect":
-        return {"_tag": "Defect", "defect": error.get("data")}
-    if response.get("chunk") is True:
-        return {"_tag": "Chunk", "requestId": request_id, "values": response.get("result")}
+    if not strict:
+        if error is not None and error.get("_tag") == "Defect":
+            return {"_tag": "Defect", "defect": error.get("data")}
+        if response.get("chunk") is True:
+            return {"_tag": "Chunk", "requestId": request_id, "values": response.get("result")}
     if error is None:
         exit: Message = {"_tag": "Success", "value": response.get("result")}
-    elif error.get("_tag") == "Cause":
+    elif not strict and error.get("_tag") == "Cause":
         exit = {"_tag": "Failure", "cause": error.get("data")}
     else:
         exit = {"_tag": "Failure", "cause": [{"_tag": "Fail", "error": error}]}
@@ -136,15 +164,20 @@ def _decode_response(response: Mapping[str, Any]) -> Message:
 # --- encoding --------------------------------------------------------------------------
 
 
-def encode_json_rpc(response: object, batches: Batches) -> Message | list[Message] | None:
-    """The JSON-RPC value of a message or a list of them; ``None`` while a
-    batch waits for more of its exits."""
+def encode_json_rpc(
+    response: object, batches: Batches, *, strict: bool = False
+) -> Message | list[Message] | None:
+    """The JSON-RPC value of a message or a list of them; ``None`` while a batch waits for more
+    of its exits, or when nothing is written. ``strict`` writes plain JSON-RPC 2.0 (Effect's
+    ``strict``): requests without Effect's extensions, a discarded call as a notification, a
+    failure as its first typed error with an integer ``code`` and a string ``message`` (else
+    ``-32603 Internal error``), and no control messages or stream chunks."""
     if not isinstance(response, list):
-        return _encode_raw(cast("Mapping[str, Any]", response), batches)
+        return _encode_raw(cast("Mapping[str, Any]", response), batches, strict)
     encoded = [
         e
         for r in cast("list[Mapping[str, Any]]", response)
-        if (e := _encode_raw(r, batches)) is not None
+        if (e := _encode_raw(r, batches, strict)) is not None
     ]
     if not encoded:
         return None
@@ -159,27 +192,40 @@ def encode_json_rpc(response: object, batches: Batches) -> Message | list[Messag
     return messages
 
 
-def _encode_raw(response: Mapping[str, Any], batches: Batches) -> Message | list[Message] | None:
+def _encode_raw(
+    response: Mapping[str, Any], batches: Batches, strict: bool
+) -> Message | list[Message] | None:
     # Only exits complete a batch: chunks and control messages go out at once.
     if response["_tag"] != "Exit":
-        return _encode_message(response)
+        return _encode_message(response, strict)
     request_id = response.get("requestId")
     if not is_request_id(request_id):
-        return _encode_message(response)
+        return _encode_exit(response, strict)
     key = _key(request_id)
     batch = batches.pop(key, None)
     if batch is None:
-        return _encode_message(response)
+        return _encode_exit(response, strict)
     batch.responses[key] = response
     if batch.size == len(batch.responses):
-        return [_encode_message(r) for r in batch.responses.values()]
+        return [_encode_exit(r, strict) for r in batch.responses.values()]
     return None
 
 
-def _encode_message(response: Mapping[str, Any]) -> Message:
+_INTERNAL_ERROR: Message = {"code": JSON_RPC_INTERNAL_ERROR, "message": "Internal error"}
+_DECODE_ERRORS: dict[object, Message] = {
+    "NdjsonDecodeError": {"code": -32700, "message": "Parse error"},
+    "JsonRpcDecodeError": {"code": -32600, "message": "Invalid Request"},
+}
+
+
+def _encode_message(response: Mapping[str, Any], strict: bool) -> Message | None:
     tag = response["_tag"]
     if tag == "Request":
-        return _encode_request(response)
+        return _encode_request(response, strict)
+    if tag == "Exit":
+        return _encode_exit(response, strict)
+    if strict and (tag in _CONTROL_TAGS or tag == "Chunk"):
+        return None
     if tag in _CONTROL_TAGS:
         message: Message = {"jsonrpc": "2.0", "method": EFFECT_METHOD + tag}
         if "requestId" in response:
@@ -192,11 +238,16 @@ def _encode_message(response: Mapping[str, Any]) -> Message:
             "id": response["requestId"],
             "result": response["values"],
         }
-    if tag == "Exit":
-        return _encode_exit(response)
-    defect = _mapping(response.get("defect"))
-    if defect is not None and defect.get("name") == "NdjsonDecodeError":
-        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+    return _encode_defect(response.get("defect"), strict)
+
+
+def _encode_defect(encoded: object, strict: bool) -> Message:
+    defect = _mapping(encoded)
+    decode_error = None if defect is None else _DECODE_ERRORS.get(defect.get("name"))
+    if decode_error is not None:
+        return {"jsonrpc": "2.0", "id": None, "error": dict(decode_error)}
+    if strict:
+        return {"jsonrpc": "2.0", "id": None, "error": dict(_INTERNAL_ERROR)}
     return {
         "jsonrpc": "2.0",
         "id": JSON_RPC_INTERNAL_ERROR,
@@ -204,12 +255,19 @@ def _encode_message(response: Mapping[str, Any]) -> Message:
             "_tag": "Defect",
             "code": 1,
             "message": "A defect occurred",
-            "data": response.get("defect"),
+            "data": encoded,
         },
     }
 
 
-def _encode_request(request: Mapping[str, Any]) -> Message:
+def _encode_request(request: Mapping[str, Any], strict: bool) -> Message:
+    if strict:
+        strict_message: Message = {"jsonrpc": "2.0", "method": request["tag"]}
+        if request.get("payload") is not None:
+            strict_message["params"] = request["payload"]
+        if not (request.get("isNotification") or request.get("discard")):
+            strict_message["id"] = request["id"]
+        return strict_message
     message: Message = {
         "jsonrpc": "2.0",
         "method": request["tag"],
@@ -227,7 +285,7 @@ def _encode_request(request: Mapping[str, Any]) -> Message:
     return message
 
 
-def _encode_exit(response: Mapping[str, Any]) -> Message:
+def _encode_exit(response: Mapping[str, Any], strict: bool) -> Message:
     exit = cast("Mapping[str, Any]", response["exit"])
     message: Message = {"jsonrpc": "2.0"}
     if response.get("requestId") is not None:
@@ -236,6 +294,9 @@ def _encode_exit(response: Mapping[str, Any]) -> Message:
         message["result"] = exit.get("value")
         return message
     cause = cast("Sequence[Mapping[str, Any]]", exit["cause"])
+    if strict:
+        message["error"] = _strict_error(cause)
+        return message
     failure = next((f for f in cause if f.get("_tag") == "Fail"), None)
     error = None if failure is None else _mapping(failure.get("error"))
     message["error"] = {
@@ -247,6 +308,32 @@ def _encode_exit(response: Mapping[str, Any]) -> Message:
         "data": cause,
     }
     return message
+
+
+def _strict_error(cause: Sequence[Mapping[str, Any]]) -> Message:
+    """The first typed error with an integer ``code`` and a string ``message``, with its
+    ``data``; else ``-32603 Internal error``."""
+    for failure in cause:
+        if failure.get("_tag") != "Fail":
+            continue
+        error = _mapping(failure.get("error"))
+        if error is None:
+            continue
+        code = error.get("code")
+        text = error.get("message")
+        if _is_integer(code) and isinstance(text, str):
+            out: Message = {"code": code, "message": text}
+            if "data" in error:
+                out["data"] = error["data"]
+            return out
+    return dict(_INTERNAL_ERROR)
+
+
+def _is_integer(value: object) -> bool:
+    """JS ``Number.isInteger``."""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, float) and value.is_integer())
 
 
 def _number(value: object) -> int | float | None:

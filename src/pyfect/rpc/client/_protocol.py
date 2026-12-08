@@ -222,6 +222,12 @@ def with_run_client[EX, RX](
     return suspend(per_run)
 
 
+def discard_ack(request_id: object) -> Message:
+    """The exit that finishes a discarded call whose peer answers nothing (a JSON-RPC
+    notification to a peer without control messages)."""
+    return {"_tag": "Exit", "requestId": request_id, "exit": {"_tag": "Success", "value": None}}
+
+
 def protocol_closed() -> RpcClientError:
     """The error of a call through a client protocol whose scope closed."""
     return RpcClientError(
@@ -242,6 +248,7 @@ __all__ = [
     "SendTransferring",
     "WriteResponse",
     "WriteTo",
+    "discard_ack",
     "protocol_closed",
     "with_run_client",
 ]

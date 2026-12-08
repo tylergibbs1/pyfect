@@ -22,6 +22,7 @@ from pyfect.rpc.client._protocol import (
     ClientProtocolService,
     Message,
     WriteTo,
+    discard_ack,
     with_run_client,
 )
 from pyfect.rpc.client_error import RpcClientDefect, RpcClientError
@@ -320,6 +321,9 @@ class _SocketClient:
             written = suspend(lambda: self._write_frame(self._parser.encode(message)))
             if tag != "Request":
                 return written
+            if message.get("discard") and not self._serialization.supports_control_messages:
+                # A plain JSON-RPC peer sends nothing back for a notification.
+                return written.and_then(self._write(client_id, discard_ack(message["id"])))
             key = _key(message["id"])
             self._requests[key] = client_id
             return written.on_error(lambda _: succeed(self._requests.pop(key, None)).as_void())
@@ -352,8 +356,10 @@ def make_protocol_socket(
             client = _SocketClient(
                 serialization, write=write, ids=ids, writer=writer, pinger=pinger, options=resolved
             )
-            ticks = pinger.tick(client.write_ping()).delay(interval).ignore().forever()
-            yield from fork_scoped(pinger.ticking(ticks).interruptible())
+            # A peer without control messages answers no ping, so none is sent.
+            if serialization.supports_control_messages:
+                ticks = pinger.tick(client.write_ping()).delay(interval).ignore().forever()
+                yield from fork_scoped(pinger.ticking(ticks).interruptible())
             policy = resolved.retry_policy or default_retry_policy()
             connection = client.connection(socket, hooks).tap_cause(client.on_cause)
             yield from fork_scoped(

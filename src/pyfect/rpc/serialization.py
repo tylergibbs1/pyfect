@@ -49,8 +49,9 @@ type OnDecodeError = Callable[[NdjsonDecodeError], None]
 
 
 class _Framed:
-    """The parser maker of a built-in NDJSON format, which can report malformed lines to an
-    ``OnDecodeError`` instead of raising. A plain call makes a parser that raises."""
+    """The parser maker of a built-in NDJSON or JSON-RPC format, which can report malformed
+    lines and invalid JSON-RPC messages to an ``OnDecodeError`` instead of raising or skipping
+    them. A plain call makes a parser that raises."""
 
     __slots__ = ("_make",)
 
@@ -69,13 +70,23 @@ class RpcSerializationService:
     ``make_unsafe`` makes a parser per connection and ``codec_for`` the
     codecs of the values inside messages."""
 
-    __slots__ = ("_codec_for", "_make_unsafe", "content_type", "includes_framing")
+    __slots__ = (
+        "_codec_for",
+        "_make_unsafe",
+        "content_type",
+        "includes_framing",
+        "supports_control_messages",
+    )
 
     content_type: str
     """The HTTP content type of the frames."""
     includes_framing: bool
     """Whether a frame can hold part of a message (so a stream can be
     split anywhere)."""
+    supports_control_messages: bool
+    """Whether the peer understands Effect's RPC control messages (pings, acknowledgements,
+    interrupts). Without them, socket clients send no pings and finish a discarded call once
+    it is written; HTTP clients finish it on a 2xx status, not waiting for the body."""
 
     def __replace__(self, **changes: Any) -> Self:
         """A copy with ``changes`` to the constructor's arguments (``copy.replace``)."""
@@ -87,8 +98,10 @@ class RpcSerializationService:
         content_type: str,
         includes_framing: bool,
         codec_for: CodecFor,
+        supports_control_messages: bool = True,
     ) -> None:
         self._make_unsafe = make_unsafe
+        self.supports_control_messages = supports_control_messages
         self.content_type = content_type
         self.includes_framing = includes_framing
         self._codec_for = codec_for
@@ -99,7 +112,8 @@ class RpcSerializationService:
         ``MaxBufferSizeExceeded`` when a framed format holds more than its
         buffer limit of an unfinished message. With ``on_decode_error``, the
         NDJSON formats hand it each malformed line instead, so the lines
-        around it still decode; other formats and failures still raise."""
+        around it still decode, and the JSON-RPC formats each value that is not a
+        message (``JsonRpcDecodeError``); other formats and failures still raise."""
         make = self._make_unsafe
         if on_decode_error is not None and isinstance(make, _Framed):
             return make.reporting(on_decode_error)
@@ -134,6 +148,21 @@ class NdjsonDecodeError(TaggedError):
     """A line of an ndjson stream is not JSON."""
 
     cause: object
+
+
+@dataclass(eq=False)
+class JsonRpcDecodeError(NdjsonDecodeError):
+    """A JSON value that is not a JSON-RPC message or batch, such as ``42``, ``{}`` or ``[]``
+    (Effect's ``JsonRpcDecodeError``). A server answers it with ``-32600 Invalid Request``. A
+    kind of ``NdjsonDecodeError`` so that an ``OnDecodeError`` receives it."""
+
+    cause: object = None
+
+
+def _report_invalid(on_decode_error: OnDecodeError | None) -> Callable[[], None] | None:
+    if on_decode_error is None:
+        return None
+    return lambda: on_decode_error(JsonRpcDecodeError())
 
 
 type MaxBufferSize = int | Literal["unbounded"]
@@ -209,6 +238,8 @@ class _NdjsonParser:
         try:
             items.append(parse(line))
         except ValueError as cause:
+            if not line.strip(" \t"):
+                return
             error = NdjsonDecodeError(cause)
             if self._on_decode_error is None:
                 self._reset()
@@ -269,61 +300,89 @@ ndjson = make_ndjson()
 
 
 class _JsonRpcParser:
-    __slots__ = ("_batches", "_control_messages")
+    __slots__ = ("_batches", "_control_messages", "_on_invalid", "_strict")
 
-    def __init__(self, control_messages: bool) -> None:
+    def __init__(
+        self, control_messages: bool, strict: bool, on_decode_error: OnDecodeError | None
+    ) -> None:
         self._batches: Batches = {}
         self._control_messages = control_messages
+        self._strict = strict
+        self._on_invalid = _report_invalid(on_decode_error)
 
     def decode(self, data: Frame, /) -> list[object]:
         return decode_json_rpc(
-            parse(_text(data)), self._batches, control_messages=self._control_messages
+            parse(_text(data)),
+            self._batches,
+            control_messages=self._control_messages,
+            strict=self._strict,
+            on_invalid=self._on_invalid,
         )
 
     def encode(self, response: object, /) -> Frame | None:
-        encoded = encode_json_rpc(response, self._batches)
+        encoded = encode_json_rpc(response, self._batches, strict=self._strict)
         return None if encoded is None else stringify(encoded)
 
 
 def json_rpc(
-    *, content_type: str = "application/json", control_messages: bool = True
+    *, content_type: str = "application/json", control_messages: bool = True, strict: bool = False
 ) -> RpcSerializationService:
     """JSON-RPC 2.0, one JSON value per frame: a request batch (an array)
     is answered with one array once each of its requests is done. Set
-    ``control_messages=False`` for plain JSON-RPC peers, so ``@effect/rpc/*``
-    methods are not read as RPC control messages."""
+    ``control_messages=False`` so ``@effect/rpc/*`` methods are not read as RPC
+    control messages.
+
+    Set ``strict=True`` for plain JSON-RPC 2.0 peers (Effect's ``strict``): requests carry
+    only ``jsonrpc``, ``id``, ``method`` and ``params`` (none for a ``None`` payload), a
+    discarded call is a notification without an ``id``, a failure is its first typed error
+    with an integer ``code`` and a string ``message`` (plus ``data``), else ``-32603 Internal
+    error``, and control messages and stream chunks are not written (stream RPCs are not
+    supported). Decoding ignores Effect's extensions: headers, trace fields, discard flags,
+    chunks and encoded causes."""
     return RpcSerializationService(
-        make_unsafe=lambda: _JsonRpcParser(control_messages),
+        make_unsafe=_Framed(
+            lambda on_decode_error: _JsonRpcParser(control_messages, strict, on_decode_error)
+        ),
         content_type=content_type,
         includes_framing=False,
         codec_for=_codec_for_json,
+        supports_control_messages=not strict,
     )
 
 
 class _NdJsonRpcParser:
-    __slots__ = ("_batches", "_control_messages", "_parser")
+    __slots__ = ("_batches", "_control_messages", "_on_invalid", "_parser", "_strict")
 
     def __init__(
         self,
         max_buffer_size: MaxBufferSize,
         control_messages: bool,
+        strict: bool,
         on_decode_error: OnDecodeError | None,
     ) -> None:
         self._parser = _NdjsonParser(max_buffer_size, on_decode_error)
         self._batches: Batches = {}
         self._control_messages = control_messages
+        self._strict = strict
+        self._on_invalid = _report_invalid(on_decode_error)
 
     def decode(self, data: Frame, /) -> list[object]:
         frames = self._parser.decode(data)
         messages: list[object] = []
         for frame in frames:
             messages.extend(
-                decode_json_rpc(frame, self._batches, control_messages=self._control_messages)
+                decode_json_rpc(
+                    frame,
+                    self._batches,
+                    control_messages=self._control_messages,
+                    strict=self._strict,
+                    on_invalid=self._on_invalid,
+                )
             )
         return messages
 
     def encode(self, response: object, /) -> Frame | None:
-        encoded = encode_json_rpc(response, self._batches)
+        encoded = encode_json_rpc(response, self._batches, strict=self._strict)
         return None if encoded is None else self._parser.encode(encoded)
 
 
@@ -332,18 +391,20 @@ def nd_json_rpc(
     content_type: str = "application/json-rpc",
     max_buffer_size: MaxBufferSize = DEFAULT_MAX_BUFFER_SIZE,
     control_messages: bool = True,
+    strict: bool = False,
 ) -> RpcSerializationService:
-    """JSON-RPC 2.0, one JSON value per line (``control_messages`` as in
+    """JSON-RPC 2.0, one JSON value per line (``control_messages`` and ``strict`` as in
     ``json_rpc``)."""
     return RpcSerializationService(
         make_unsafe=_Framed(
             lambda on_decode_error: _NdJsonRpcParser(
-                max_buffer_size, control_messages, on_decode_error
+                max_buffer_size, control_messages, strict, on_decode_error
             )
         ),
         content_type=content_type,
         includes_framing=True,
         codec_for=_codec_for_json,
+        supports_control_messages=not strict,
     )
 
 
@@ -433,10 +494,11 @@ def layer_schema_binary(
 
 
 def layer_json_rpc(
-    *, content_type: str = "application/json", control_messages: bool = True
+    *, content_type: str = "application/json", control_messages: bool = True, strict: bool = False
 ) -> Layer[RpcSerialization]:
     return layer_succeed(
-        RpcSerialization, json_rpc(content_type=content_type, control_messages=control_messages)
+        RpcSerialization,
+        json_rpc(content_type=content_type, control_messages=control_messages, strict=strict),
     )
 
 
@@ -445,6 +507,7 @@ def layer_nd_json_rpc(
     content_type: str = "application/json-rpc",
     max_buffer_size: MaxBufferSize = DEFAULT_MAX_BUFFER_SIZE,
     control_messages: bool = True,
+    strict: bool = False,
 ) -> Layer[RpcSerialization]:
     return layer_succeed(
         RpcSerialization,
@@ -452,6 +515,7 @@ def layer_nd_json_rpc(
             content_type=content_type,
             max_buffer_size=max_buffer_size,
             control_messages=control_messages,
+            strict=strict,
         ),
     )
 
@@ -469,6 +533,7 @@ __all__ = [
     "DEFAULT_MAX_BUFFER_SIZE",
     "CodecFor",
     "Frame",
+    "JsonRpcDecodeError",
     "MaxBufferSize",
     "MaxBufferSizeExceeded",
     "MaxFrameSize",

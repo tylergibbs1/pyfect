@@ -23,7 +23,7 @@ Omitted:
 
 import json
 from collections.abc import Callable
-from typing import Any, Never, TypedDict
+from typing import Any, Literal, Never, TypedDict
 
 import pytest
 
@@ -1642,3 +1642,161 @@ def test_handlers_fail_with_middleware_errors_over_the_wire() -> None:
             assert isinstance(error, Unauthorized)
 
     _run(program)
+
+
+# --- strict JSON-RPC (Effect #11563) ------------------------------------------------------
+
+
+class MethodNotFound(S.Error):
+    _tag: Literal["MethodNotFound"] = S.field(S.tag_default_omit("MethodNotFound"))
+    code: Literal[-32601]
+    message: str
+
+
+class _NotifyPayload(TypedDict):
+    value: str
+
+
+class PlainJsonRpcGroup(RpcGroup):
+    ping = make("Ping", error=MethodNotFound)
+    notify = make("Notify", payload=S.Struct(_NotifyPayload))
+
+
+@testing.effect
+def test_communicates_with_a_plain_json_rpc_2_0_peer_over_socket_with_strict_serialization():
+    """RpcClient / communicates with a plain JSON-RPC 2.0 peer over socket with strict serialization"""  # noqa: E501
+    frames = yield from Queue[str].unbounded()
+    sent = yield from Queue[str].unbounded()
+    ping_timeouts: list[None] = []
+
+    def write(data: Any) -> Effect[None]:
+        return sent.offer(data).as_void() if isinstance(data, str) else effect.void
+
+    socket = _socket(frames.take().map(lambda frame: (frame,)), write)
+    protocol = yield from (
+        rpc_client.make_protocol_socket(
+            rpc_client.SocketOptions(
+                on_ping_timeout=effect.sync(lambda: ping_timeouts.append(None))
+            )
+        )
+        .pipe(effect.provide_service(Socket, socket))
+        .pipe(fx.provide(rs.layer_nd_json_rpc(strict=True)))
+    )
+    client = yield from rpc_client.make(PlainJsonRpcGroup).pipe(
+        effect.provide_service(ClientProtocol, protocol)
+    )
+
+    notify = yield from client.notify.discard({"value": "hi"}).fork()
+    assert json.loads((yield from sent.take())) == {
+        "jsonrpc": "2.0",
+        "method": "Notify",
+        "params": {"value": "hi"},
+    }
+    yield from effect.yield_now()
+    assert notify.poll_unsafe() == Exit.succeed(None)
+
+    ping = yield from client.ping().fork()
+    request = json.loads((yield from sent.take()))
+    assert "id" in request
+    assert request == {"jsonrpc": "2.0", "id": request["id"], "method": "Ping"}
+
+    # Plain peers do not answer @effect/rpc/Ping, so an idle socket must stay connected
+    # without pinging.
+    yield from testing.adjust("20 seconds")
+    assert ping_timeouts == []
+    assert (yield from sent.clear()) == []
+
+    yield from frames.offer(
+        json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": None}) + "\n"
+    )
+    assert (yield from ping.join()) is None
+
+    failing = yield from client.ping().flip().fork()
+    failing_request = json.loads((yield from sent.take()))
+    yield from frames.offer(
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": failing_request["id"],
+                "error": {"code": -32601, "message": "Method not found"},
+            }
+        )
+        + "\n"
+    )
+    error = yield from failing.join()
+    assert isinstance(error, MethodNotFound)
+    assert error.code == -32601
+    assert error.message == "Method not found"
+
+
+@testing.effect
+def test_sends_strict_json_rpc_notifications_over_http():
+    """RpcClient / sends strict JSON-RPC notifications over HTTP"""
+    sent_bodies: list[Any] = []
+
+    def body_of(request: Any) -> Any:
+        return json.loads(request.body.body)
+
+    # Unbatched: bodies stay open, so only the response status can finish the call.
+    def make_unbatched(status: int) -> Any:
+        def send(request: Any, *_: object) -> Effect[Any]:
+            def respond() -> Any:
+                sent_bodies.append(body_of(request))
+                return http_response.make(request, stream.never, status=status)
+
+            return effect.sync(respond)
+
+        protocol = (
+            rpc_client.layer_protocol_http("http://localhost/rpc")
+            .pipe(layer.provide_merge(rs.layer_json_rpc(strict=True)))
+            .pipe(layer.provide_merge(layer.succeed(HttpClient, http_client.make(send))))
+        )
+        return rpc_client.make(PlainJsonRpcGroup, layer=protocol)
+
+    accepted = yield from make_unbatched(202)
+    assert (yield from accepted.notify.discard({"value": "hi"})) is None
+    assert sent_bodies[0] == {"jsonrpc": "2.0", "method": "Notify", "params": {"value": "hi"}}
+
+    rejected = yield from make_unbatched(503)
+    error = yield from rejected.notify.discard({"value": "hi"}).flip()
+    assert isinstance(error, RpcClientError)
+    assert isinstance(error.reason, HttpClientErrorSchema)
+    assert error.reason.kind == "StatusCodeError"
+
+    # Mixed batch: the notification finishes on accepted headers while the call waits for
+    # its reply.
+    release = Deferred[None]()
+
+    def send_batch(request: Any, *_: object) -> Effect[Any]:
+        def respond() -> Any:
+            parsed = body_of(request)
+            sent_bodies.append(parsed)
+            ping_request = next(m for m in parsed if m["method"] == "Ping")
+            reply = json.dumps([{"jsonrpc": "2.0", "id": ping_request["id"], "result": None}])
+            body = stream.from_effect(release.wait().map(lambda _: reply.encode()))
+            return http_response.make(request, body, status=200)
+
+        return effect.sync(respond)
+
+    protocol = (
+        rpc_client.layer_protocol_http(
+            "http://localhost/rpc", batch=rpc_client.Batch(window="10 millis", max_size=2)
+        )
+        .pipe(layer.provide_merge(rs.layer_json_rpc(strict=True)))
+        .pipe(layer.provide_merge(layer.succeed(HttpClient, http_client.make(send_batch))))
+    )
+    batched = yield from rpc_client.make(PlainJsonRpcGroup, layer=protocol)
+
+    ping = yield from batched.ping().fork()
+    assert (yield from batched.notify.discard({"value": "batched"})) is None
+    assert ping.poll_unsafe() is None
+    yield from release.succeed(None)
+    assert (yield from ping.join()) is None
+
+    batch_body = sent_bodies[2]
+    assert isinstance(batch_body, list)
+    assert len(batch_body) == 2
+    ping_request = next(m for m in batch_body if m["method"] == "Ping")
+    notify_request = next(m for m in batch_body if m["method"] == "Notify")
+    assert "id" in ping_request
+    assert notify_request == {"jsonrpc": "2.0", "method": "Notify", "params": {"value": "batched"}}

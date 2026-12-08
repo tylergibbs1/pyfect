@@ -149,7 +149,7 @@ def make_socket_protocol() -> Effect[SocketProtocol, Never, RpcSerialization]:
                     disconnects=disconnects,
                     send=send,
                     end=lambda _: _VOID,
-                    supports_ack=True,
+                    supports_ack=serialization.supports_control_messages,
                     supports_span_propagation=True,
                     codec_for=serialization.codec_for,
                     client_ids=sync(lambda: frozenset(clients)),

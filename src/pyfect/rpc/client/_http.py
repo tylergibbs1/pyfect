@@ -17,6 +17,7 @@ from pyfect.effect import fail, gen, succeed, suspend
 from pyfect.http import body as http_body
 from pyfect.http.client import HttpClientService
 from pyfect.http.error import HttpClientError, HttpClientErrorSchema
+from pyfect.http.response import filter_status_ok
 from pyfect.latch import Latch
 from pyfect.rpc.client._protocol import (
     ClientProtocolParts,
@@ -24,12 +25,13 @@ from pyfect.rpc.client._protocol import (
     Message,
     WriteResponse,
     WriteTo,
+    discard_ack,
     with_run_client,
 )
 from pyfect.rpc.client_error import RpcClientDefect, RpcClientError
 from pyfect.rpc.message import ServerMessage, decode_from_server
 from pyfect.rpc.serialization import Frame, RpcSerialization, RpcSerializationService
-from pyfect.scope import CloseableScope, fork_in
+from pyfect.scope import CloseableScope, fork_in, scoped
 
 _VOID: Effect[None] = succeed(None)
 
@@ -75,7 +77,22 @@ class _HttpExchange:
         self._serialization = serialization
         self._write = write
 
-    def send(self, client_id: int, requests: list[Message]) -> Effect[_Pending, RpcClientError]:
+    def is_notification(self, request: Message) -> bool:
+        """A discarded call to a peer without control messages: a JSON-RPC notification, which
+        gets no reply, so it ends once the server accepts the HTTP request."""
+        return bool(request.get("discard")) and not self._serialization.supports_control_messages
+
+    def acknowledge(self, client_id: int, request: Message) -> Effect[None]:
+        return self._write(client_id, discard_ack(request["id"]))
+
+    def send(
+        self,
+        client_id: int,
+        requests: list[Message],
+        accepted: Deferred[None, RpcClientError] | None = None,
+    ) -> Effect[_Pending, RpcClientError]:
+        """POST ``requests`` and write the responses. ``accepted`` is completed by the
+        response's status: with nothing for a 2xx, else with the status error."""
         serialization = self._serialization
         parser = serialization.make_unsafe()
         pending = {str(request["id"]) for request in requests}
@@ -113,7 +130,16 @@ class _HttpExchange:
                 if isinstance(encoded, str)
                 else http_body.bytes_(encoded or b"", content_type)
             )
+            if all(self.is_notification(request) for request in requests):
+                # Finish on the status; closing the scope releases the unread body.
+                yield from scoped(
+                    self._client.with_scope().post("", body=body).flat_map(filter_status_ok)
+                ).map_error(_http_error)
+                return set[str]()
             response = yield from self._client.post("", body=body).map_error(_http_error)
+            if accepted is not None:
+                status = filter_status_ok(response).map_error(_http_error).as_void()
+                yield from accepted.complete(status)
             if not serialization.includes_framing:
                 data = yield from response.text.map_error(_http_error)
                 yield from decode(data).flat_map(each)
@@ -140,7 +166,11 @@ def _unbatched(
 ) -> Callable[[int, Message], Effect[None, RpcClientError]]:
     def send(client_id: int, request: Message) -> Effect[None, RpcClientError]:
         return exchange.send(client_id, [request]).flat_map(
-            lambda pending: _request_exit(request, pending)
+            lambda pending: (
+                exchange.acknowledge(client_id, request)
+                if exchange.is_notification(request)
+                else _request_exit(request, pending)
+            )
         )
 
     return send
@@ -150,6 +180,7 @@ def _unbatched(
 class _Batch:
     requests: list[Message]
     full: Latch = field(default_factory=lambda: Latch(False))
+    accepted: Deferred[None, RpcClientError] = field(default_factory=Deferred[None, RpcClientError])
     done: Deferred[_Pending, RpcClientError] = field(
         default_factory=Deferred[_Pending, RpcClientError]
     )
@@ -175,11 +206,12 @@ class _Batcher:
     def _run(self, client_id: int, batch: _Batch) -> Effect[None]:
         def send() -> Effect[_Pending, RpcClientError]:
             self._close_batch(client_id, batch)
-            return self._exchange.send(client_id, batch.requests)
+            return self._exchange.send(client_id, batch.requests, batch.accepted)
 
         def settle(exit: Exit.Exit[_Pending, RpcClientError]) -> Effect[None]:
             self._close_batch(client_id, batch)
-            return batch.done.done(exit).as_void()
+            accepted = exit if isinstance(exit, Exit.Failure) else Exit.succeed(None)
+            return batch.accepted.done(accepted).and_then(batch.done.done(exit)).as_void()
 
         ready = sleep(self._options.window).race_first(batch.full.wait())
         return ready.flat_map(lambda _: suspend(send)).on_exit(settle).ignore()
@@ -200,6 +232,10 @@ class _Batcher:
             if len(batch.requests) == self._options.max_size:
                 self._close_batch(client_id, batch)
                 batch.full.open_unsafe()
+            # A notification ends when the HTTP request is accepted, not with the replies.
+            if self._exchange.is_notification(request):
+                yield from batch.accepted.wait()
+                return (yield from self._exchange.acknowledge(client_id, request))
             pending = yield from batch.done.wait()
             return (yield from _request_exit(request, pending))
 

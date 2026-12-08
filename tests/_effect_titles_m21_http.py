@@ -11,10 +11,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/httpapi/HttpApiClient.test.ts": (
         "keeps an outer endpoint's path redaction for an endpoint called from its middleware",
     ),
-    "effect/test/rpc/RpcClient.test.ts": (
-        "communicates with a plain JSON-RPC 2.0 peer over socket with strict serialization",
-        "sends strict JSON-RPC notifications over HTTP",
-    ),
     "effect/test/rpc/RpcServer.test.ts": (
         "reports requests rejected before dispatch to onInvalidRequest without changing the replies",  # noqa: E501
         "should skip blank ndJsonRpc stdio lines and reject values that are not JSON-RPC messages",
