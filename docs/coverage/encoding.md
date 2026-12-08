@@ -9,11 +9,11 @@ Coverage counts ported, renamed and §4 exports.
 | Csv | 10 | 10 | 0 | 0 | 0 | 100% |
 | Json5 | 1 | 1 | 0 | 0 | 0 | 100% |
 | Jsonc | 1 | 1 | 0 | 0 | 0 | 100% |
-| Xml | 10 | 9 | 0 | 0 | 1 | 90% |
+| Xml | 10 | 9 | 1 | 0 | 0 | 100% |
 | Tar | 9 | 9 | 0 | 0 | 0 | 100% |
 | Zip | 7 | 7 | 0 | 0 | 0 | 100% |
 | SchemaBinary | 15 | 15 | 0 | 0 | 0 | 100% |
-| **All** | 54 | | | | 1 | 98% |
+| **All** | 54 | | | | 0 | 100% |
 
 ## Toml
 
@@ -58,7 +58,7 @@ Coverage counts ported, renamed and §4 exports.
 | `decode` | ported | `pyfect.encoding.xml.decode` |
 | `elements` | ported | `pyfect.encoding.xml.elements` |
 | `attribute` | ported | `pyfect.encoding.xml.attribute` |
-| `resolveQName` | missing |  |
+| `resolveQName` | renamed | `pyfect.encoding.xml.resolve_qname` |
 | `encodeString` | ported | `pyfect.encoding.xml.encode_string` |
 | `encode` | ported | `pyfect.encoding.xml.encode` |
 | `toEvents` | ported | `pyfect.encoding.xml.to_events` |

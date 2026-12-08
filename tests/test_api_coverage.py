@@ -41,7 +41,7 @@ def _missing(table: str) -> set[tuple[str, str]]:
     return found
 
 
-@pytest.mark.parametrize("cluster", ["core-a", "core-b", "config-data"])
+@pytest.mark.parametrize("cluster", ["core-a", "core-b", "config-data", "encoding", "schema"])
 def test_cluster_has_no_missing_exports(cluster: str) -> None:
     table = (ROOT / "docs" / "coverage" / f"{cluster}.md").read_text()
     assert _missing(table) == OPEN_IN_M21.get(cluster, set())
