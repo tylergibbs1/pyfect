@@ -2,7 +2,7 @@
 Cannot redefine existing key 'a' at line 2, column 6
 {'base': {'retries': 3, 'timeout': 5}, 'prod': {'retries': 3, 'timeout': 30}}
 invalid YAML: Expected ',' at flow offset 5
-['api', 'worker']
+[{'name': 'api', 'replicas': 2}, {'name': 'worker', 'replicas': 1}]
 version: "1.0"
 debug: false
 hosts:

@@ -53,7 +53,7 @@ except ValueError as error:
 # A stream of documents: parse_all returns a Result with one value per document.
 match yaml.parse_all("name: api\nreplicas: 2\n---\nname: worker\nreplicas: 1\n"):
     case Ok(documents):
-        print([d["name"] for d in documents])
+        print(documents)
     case Err(error):
         raise AssertionError(error)
 
