@@ -1554,3 +1554,158 @@ def test_expires_from_lookup_completion_after_the_first_caller_is_interrupted(op
     assert (yield from cache.get("key")) == 1
     yield from testing.adjust("31 seconds")
     assert (yield from cache.get("key")) == 2
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+class _GatedLookup:
+    """Effect's ``makeGatedLookup``: counts lookups, signals ``started`` once a
+    lookup begins, and holds it until ``gate`` opens."""
+
+    def __init__(self, started: fx.Deferred[None], gate: fx.Deferred[None]) -> None:
+        self.count = 0
+        self.started = started
+        self.gate = gate
+
+    def __call__(self, _key: str) -> fx.Effect[int]:
+        def bump() -> int:
+            self.count += 1
+            return self.count
+
+        return (
+            fx.sync(bump).tap(lambda _: self.started.succeed(None)).tap(lambda _: self.gate.wait())
+        )
+
+
+def _gated_lookup() -> fx.Effect[_GatedLookup]:
+    return fx.all(fx.Deferred[None].make(), fx.Deferred[None].make()).map(
+        lambda made: _GatedLookup(*made)
+    )
+
+
+@pytest.mark.parametrize("operation", ["get", "refresh"])
+@testing.effect
+def test_publishes_its_lookup_before_starting_it(operation: str):
+    """%s publishes its lookup before starting it"""
+    lookup = yield from _gated_lookup()
+    cache = yield from fx.Cache[str, int].make(lookup, capacity=10)
+
+    first = yield from (cache.get("k") if operation == "get" else cache.refresh("k")).fork()
+    yield from lookup.started.wait()
+    shared = yield from cache.get("k").fork(start_immediately=True)
+    yield from cache.invalidate_all()
+    fresh = yield from cache.get("k").fork(start_immediately=True)
+    yield from lookup.gate.succeed(None)
+
+    assert (yield from first.join()) == 1
+    assert (yield from shared.join()) == 1
+    assert (yield from fresh.join()) == 2
+    assert lookup.count == 2
+
+
+@testing.effect
+def test_a_waiter_reading_again_after_a_zero_ttl_lookup_starts_a_new_lookup():
+    """a waiter reading again after a zero-TTL lookup starts a new lookup"""
+    lookup = yield from _gated_lookup()
+    cache = yield from fx.Cache[str, int].make(
+        lookup, capacity=10, time_to_live=lambda _e, _k: zero
+    )
+
+    first = yield from cache.get("k").fork()
+    yield from lookup.started.wait()
+    waiter = yield from fx.all(cache.get("k"), cache.get("k")).fork(start_immediately=True)
+    yield from lookup.gate.succeed(None)
+
+    assert (yield from first.join()) == 1
+    assert (yield from waiter.join()) == (1, 2)
+
+
+@testing.effect
+def test_a_waiter_leaving_during_lookup_startup_does_not_interrupt_the_first_caller():
+    """a waiter leaving during lookup startup does not interrupt the first caller"""
+    lookup = yield from _gated_lookup()
+    cache = yield from fx.Cache[str, int].make(lookup, capacity=10)
+
+    first = yield from cache.get("k").fork()
+    yield from lookup.started.wait()
+    waiter = yield from cache.get("k").fork(start_immediately=True)
+    yield from waiter.interrupt()
+    yield from lookup.gate.succeed(None)
+
+    assert (yield from first.await_exit()) == fx.Success(1)
+    assert lookup.count == 1
+
+
+@testing.effect
+def test_throwing_lookup_and_time_to_live_callbacks_do_not_leave_entries_behind():
+    """throwing lookup and timeToLive callbacks do not leave entries behind"""
+    lookups = 0
+    started = yield from fx.Deferred[None].make()
+
+    def lookup(_key: str) -> fx.Effect[int]:
+        nonlocal lookups
+        lookups += 1
+        if lookups == 1:
+            fx.run_sync(started.succeed(None))
+            raise RuntimeError("lookup boom")
+        return fx.succeed(lookups)
+
+    def time_to_live(_exit: fx.Exit[int, Never], _key: str) -> Duration:
+        if lookups == 2:
+            raise RuntimeError("ttl boom")
+        return infinity
+
+    cache = yield from fx.Cache[str, int].make(lookup, capacity=10, time_to_live=time_to_live)
+
+    first = yield from cache.get("k").exit().fork()
+    yield from started.wait()
+    joined = yield from cache.get("k").exit().fork(start_immediately=True)
+    assert isinstance((yield from first.join()), fx.Failure)
+    assert isinstance((yield from joined.join()), fx.Failure)
+
+    assert isinstance((yield from cache.get("k").exit()), fx.Failure)
+    assert (yield from cache.get("k")) == 3
+
+
+@testing.effect
+def test_refresh_publishes_its_value_after_forked_children_shut_down():
+    """refresh publishes its value after forked children shut down"""
+    seen: list[int] = []
+    cache: fx.Cache[str, int]
+
+    def lookup(key: str) -> fx.Effect[int]:
+        def record(value: int) -> None:
+            seen.append(value)
+
+        child = fx.never.on_interrupt(
+            fx.suspend(lambda: cache.get(key).tap(lambda v: fx.sync(lambda: record(v))))
+        )
+        return child.fork(start_immediately=True).as_(1)
+
+    cache = yield from fx.Cache[str, int].make(lookup, capacity=10)
+
+    yield from cache.set("k", 0)
+    assert (yield from cache.refresh("k")) == 1
+    assert seen == [0]
+    assert (yield from cache.get("k")) == 1
+
+
+@testing.effect
+def test_refresh_over_a_cached_value_keeps_it_readable_and_does_not_lose_invalidations():
+    """refresh over a cached value keeps it readable and does not lose invalidations during lookup startup"""  # noqa: E501
+    lookup = yield from _gated_lookup()
+    cache = yield from fx.Cache[str, int].make(lookup, capacity=10)
+
+    yield from cache.set("k", 0)
+    first = yield from cache.refresh("k").fork()
+    yield from lookup.started.wait()
+    assert (yield from cache.get("k")) == 0
+    yield from cache.invalidate_all()
+    second = yield from cache.get("k").fork()
+    yield from fx.yield_now()
+    yield from lookup.gate.succeed(None)
+
+    assert (yield from first.join()) == 1
+    assert (yield from second.join()) == 2
+    assert lookup.count == 2

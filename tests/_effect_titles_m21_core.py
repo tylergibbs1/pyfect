@@ -8,14 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/Cache.test.ts": (
-        "%s publishes its lookup before starting it",
-        "a waiter reading again after a zero-TTL lookup starts a new lookup",
-        "a waiter leaving during lookup startup does not interrupt the first caller",
-        "throwing lookup and timeToLive callbacks do not leave entries behind",
-        "refresh publishes its value after forked children shut down",
-        "refresh over a cached value keeps it readable and does not lose invalidations during lookup startup",  # noqa: E501
-    ),
     "effect/test/Effect.test.ts": (
         "failure keeps the stack frame of the innermost traced call",
         "provideService call forms",

@@ -12,6 +12,7 @@ from pyfect._core import (
     Effect,
     Frame,
     Step,
+    _FailCause,
     _FlatMap,
     _FromExit,
     _SetInterruptible,
@@ -32,6 +33,7 @@ from pyfect.cache._expiry import (
     time_to_live_of,
 )
 from pyfect.cause import Cause
+from pyfect.cause import die as die_cause
 from pyfect.context import Context
 from pyfect.duration import Duration, zero
 from pyfect.exit import Exit, Failure, Success
@@ -259,100 +261,101 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
         return f"Cache(size={len(self._entries)}, capacity={self._capacity})"
 
     def _get(self, fiber: Fiber[Any, Any], key: K) -> Effect[A, E]:
-        # The new entry goes in before its lookup starts, so a get from a
-        # run on another thread joins it rather than looking up again; a
-        # lookup that ends interrupted or with a zero time to live takes it
-        # out as it ends, so it is never cached.
-        found = self._touch_or_insert(fiber, key)
-        if isinstance(found, _Entry):
-            return found.await_joined(fiber)
-        entry, start = found
-        clock = clock_of(fiber)
+        entry, new = self._touch_or_insert(fiber, key)
+        if not new:
+            return entry.await_joined(fiber)
+        return self._run_lookup(fiber, key, entry, existing=False)
 
-        def observe(ex: Exit[A, E]) -> None:
-            with self._lock:
-                entry.release = None  # no longer abandoned by its waiters leaving
-                if _interrupted(ex) or entry.time_to_live.is_zero():
-                    self._remove(key, entry)
-                else:
-                    entry.expires_at = deadline(clock, entry.time_to_live)
-
-        entry.fiber.add_observer_unsafe(observe)
-        start()
-        return entry.await_joined(fiber)
-
-    def _touch_or_insert(
-        self, fiber: Fiber[Any, Any], key: K
-    ) -> _Entry[A, E] | tuple[_Entry[A, E], Callable[[], None]]:
-        """The unexpired entry for ``key``, made the most recently used; or
-        a new entry put in its place, with the call that starts its lookup."""
+    def _touch_or_insert(self, fiber: Fiber[Any, Any], key: K) -> tuple[_Entry[A, E], bool]:
+        """The unexpired entry for ``key``, made the most recently used and
+        counting the caller; or a new entry, not started, put in its place."""
         with self._lock:
             entries = self._entries
             found = entries.pop(key, None)
             if found is not None and not is_expired(found.expires_at, _now(fiber)):
                 entries[key] = found
                 found.awaiters += 1
-                return found
-            entry, start = self._entry(fiber, key)
+                return found, False
+            entry = self._entry(fiber, key)
             entries[key] = entry
             self._evict_overflow()
-            return entry, start
+            return entry, True
 
     def _refresh(self, fiber: Fiber[Any, Any], key: K) -> Effect[A, E]:
-        entry, start = self._entry(fiber, key)
-        start()
-        clock = clock_of(fiber)
         with self._lock:
             existing = self._find(fiber, key, touch=False) is not None
+            entry = self._entry(fiber, key)
             if not existing:
                 self._entries[key] = entry
                 self._evict_overflow()
+        return self._run_lookup(fiber, key, entry, existing=existing)
 
-        def observe(ex: Exit[A, E]) -> None:
-            with self._lock:
-                entry.release = None
-                if _interrupted(ex):
-                    self._remove(key, entry)
-                    return
-                ttl = entry.time_to_live
-                if ttl.is_zero():
-                    if existing:
-                        self._entries.pop(key, None)
-                    else:
-                        self._remove(key, entry)
-                    return
-                entry.expires_at = deadline(clock, ttl)
-                if existing:
-                    self._entries[key] = entry
-                    self._evict_overflow()
-
-        entry.fiber.add_observer_unsafe(observe)
-        return entry.await_joined(fiber)
-
-    def _entry(self, fiber: Fiber[Any, Any], key: K) -> tuple[_Entry[A, E], Callable[[], None]]:
-        """An entry and the call that starts its lookup: at once, up to its
-        first wait (Effect's immediate fork), on a root fiber with this
-        cache's services overridden by the caller's. A raising ``lookup``
-        fails the caller with a defect, as in Effect. Start it without the
-        lock: it runs the lookup.
-
-        The time to live is decided inside the lookup fiber, so the fiber's
-        observers call no user code: a raising ``time_to_live`` keeps
-        nothing and becomes the lookup's defect, which ends every caller.
-        (Effect calls it in an observer, where a raise hangs the callers.)"""
-        lookup = self._lookup(key)
+    def _entry(self, fiber: Fiber[Any, Any], key: K) -> _Entry[A, E]:
+        """A new entry whose lookup has not started, counting its caller.
+        Calls no user code, so it is made holding the lock."""
         lookup_fiber: Fiber[A, E] = new_root(
             fiber._run_scheduler, self._context.merge(fiber._context)
         )
         entry = _Entry[A, E](lookup_fiber, self._lock)
         entry.release = partial(self._remove, key)
+        return entry
+
+    def _run_lookup(
+        self, fiber: Fiber[Any, Any], key: K, entry: _Entry[A, E], *, existing: bool
+    ) -> Effect[A, E]:
+        """Start ``entry``'s lookup and wait for it (Effect's ``runLookup``). A
+        new key's entry is in the cache already, so a get made while the lookup
+        starts joins it; a refresh of a cached key replaces the cached entry
+        when its lookup ends, so the old value serves gets until then.
+
+        The lookup and the time to live are called without the lock (the time
+        to live inside the lookup fiber): a raise of either is the lookup's
+        defect, which fails every waiter and keeps nothing. The observer is registered first, so it
+        runs before any waiter resumes, and after the lookup's forked children
+        have shut down."""
+        clock = clock_of(fiber)
+
+        def observe(_ex: Exit[A, E]) -> None:
+            with self._lock:
+                entry.release = None  # no longer abandoned by its waiters leaving
+                ttl = entry.time_to_live
+                if ttl is None:
+                    self._remove(key, entry)
+                elif ttl.is_zero():
+                    if existing:
+                        self._entries.pop(key, None)
+                    else:
+                        self._remove(key, entry)
+                else:
+                    entry.expires_at = deadline(clock, ttl)
+                    if existing:
+                        self._entries[key] = entry
+                        self._evict_overflow()
 
         def decide_time_to_live(ex: Exit[A, E]) -> Effect[None]:
             if not _interrupted(ex):
+                # Zero until it returns: a raising ``time_to_live`` keeps nothing,
+                # and a refresh it ends forgets the key.
+                entry.time_to_live = zero
                 entry.time_to_live = self._time_to_live(ex, key)
             return _VOID
 
-        return entry, lambda: start_root(lookup_fiber, lookup.on_exit(decide_time_to_live))
+        entry.fiber.add_observer_unsafe(observe)
+        start_root(entry.fiber, self._lookup_with(key, decide_time_to_live))
+        return entry.await_joined(fiber)
+
+    def _lookup_with(
+        self, key: K, decide_time_to_live: Callable[[Exit[A, E]], Effect[None]]
+    ) -> Effect[A, E]:
+        """``lookup(key)``, deciding the time to live as it ends. A raising
+        ``lookup`` is the lookup's defect, with no time to live decided."""
+        try:
+            lookup = self._lookup(key)
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:
+            return _FailCause(die_cause(exc))
+        return lookup.on_exit(decide_time_to_live)
 
     def _find(
         self, fiber: Fiber[Any, Any], key: K, *, touch: bool, join: bool = False
@@ -412,8 +415,9 @@ class _Entry[A, E]:
         self.lock = lock
         self.awaiters = 1  # the caller that makes it
         self.expires_at: int | None = None
-        # Set as the lookup ends; stays zero if ``time_to_live`` raised.
-        self.time_to_live: Duration = zero
+        # Set as the lookup ends; stays ``None`` if it was interrupted or
+        # ``time_to_live`` raised.
+        self.time_to_live: Duration | None = None
         # Drops the entry (its argument) from the cache when its waiters
         # abandon it; call holding the lock. It holds the key, not the entry,
         # so the entry is no cycle.
