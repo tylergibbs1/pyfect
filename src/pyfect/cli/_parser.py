@@ -154,7 +154,7 @@ def _token_name(token: FlagToken) -> str:
     return token.name if isinstance(token, LongOption) else token.flag
 
 
-def _resolve(token: FlagToken, registry: FlagRegistry) -> _Resolved | None:
+def resolve_flag(token: FlagToken, registry: FlagRegistry) -> _Resolved | None:
     name = _token_name(token)
     direct = registry.index.get(name)
     if direct is not None and direct.name == name:
@@ -169,7 +169,7 @@ def _resolve(token: FlagToken, registry: FlagRegistry) -> _Resolved | None:
 
 def _resolve_any(token: FlagToken, registries: Sequence[FlagRegistry]) -> _Resolved | None:
     for registry in registries:
-        resolved = _resolve(token, registry)
+        resolved = resolve_flag(token, registry)
         if resolved is not None:
             return resolved
     return None
@@ -243,7 +243,7 @@ def consume_known_flags(tokens: Sequence[Token], registry: FlagRegistry) -> Flag
     errors: list[InvalidValue] = []
     cursor = _Cursor(tokens)
     while (token := cursor.take()) is not None:
-        resolved = None if isinstance(token, Value) else _resolve(token, registry)
+        resolved = None if isinstance(token, Value) else resolve_flag(token, registry)
         if isinstance(token, Value) or resolved is None:
             remainder.append(token)
             continue
@@ -322,12 +322,12 @@ class _GlobalFlagTaking:
                     awaiting_first_value = False
                 remainder.append(token)
                 continue
-            claimed = _resolve_any(token, ignored) or _resolve(token, inherited)
+            claimed = _resolve_any(token, ignored) or resolve_flag(token, inherited)
             if claimed is not None:
                 preserve(token, claimed)
                 continue
-            own = _resolve(token, local)
-            global_ = _resolve(token, self.registry)
+            own = resolve_flag(token, local)
+            global_ = resolve_flag(token, self.registry)
             if own is not None and (
                 global_ is None
                 or not awaiting_first_value
@@ -398,7 +398,7 @@ class _LevelScan:
         self.awaiting_first_value = True
 
     def _flag(self, token: FlagToken, cursor: _Cursor) -> None:
-        resolved = _resolve(token, self.registry)
+        resolved = resolve_flag(token, self.registry)
         if resolved is None:
             self.errors.append(_unrecognized(token, self.registry.params, self.path))
             return
@@ -480,5 +480,6 @@ __all__ = [
     "get_command_path",
     "negated_name",
     "parse_args",
+    "resolve_flag",
     "selected_command_tokens",
 ]

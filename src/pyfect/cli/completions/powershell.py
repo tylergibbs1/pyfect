@@ -15,6 +15,7 @@ from pyfect.cli.completions._descriptor import (
     FlagDescriptor,
     FlagType,
     PathKind,
+    name_forms,
     negated_name,
 )
 
@@ -73,9 +74,7 @@ def _value_fields(kind: FlagType | ArgumentType) -> str:
 
 
 def _flag_entry(flag: FlagDescriptor) -> str:
-    forms = [f"--{flag.name}"] + [
-        f"-{alias}" if len(alias) == 1 else f"--{alias}" for alias in flag.aliases
-    ]
+    forms = name_forms(flag)
     negation = negated_name(flag)
     return (
         f"@{{ name = {_quote(flag.name)}; forms = {_array(forms)}; "

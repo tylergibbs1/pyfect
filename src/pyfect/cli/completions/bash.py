@@ -15,6 +15,7 @@ from pyfect.cli.completions._descriptor import (
     FlagType,
     PathKind,
     long_forms,
+    name_forms,
     takes_separate_value,
 )
 
@@ -216,9 +217,7 @@ def _flag_values(descriptor: CommandDescriptor, helpers: _Helpers, lines: list[s
     lines.append("  # Flag value completions")
     lines.append('  case "$prev" in')
     for flag in with_values:
-        names = [f"--{flag.name}"] + [
-            f"-{alias}" if len(alias) == 1 else f"--{alias}" for alias in flag.aliases
-        ]
+        names = name_forms(flag)
         completion = _value_completion(flag.type, helpers)
         if completion:
             lines.append(f"    {'|'.join(names)})")

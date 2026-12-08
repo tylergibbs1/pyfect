@@ -13,7 +13,9 @@ from pyfect.cli.completions._descriptor import (
     FlagDescriptor,
     FlagType,
     PathKind,
+    name_forms,
     negated_name,
+    primary_form,
     takes_separate_value,
 )
 
@@ -38,8 +40,10 @@ def _subcommand_condition(parent: list[str], children: list[str]) -> str:
 
 
 def _contains_opt(flag: FlagDescriptor) -> str:
-    args = [f"-s {alias}" for alias in flag.aliases if len(alias) == 1]
-    args.append(flag.name)
+    args = [f"-s {flag.name}"] if flag.short else []
+    args += [f"-s {alias}" for alias in flag.aliases if len(alias) == 1]
+    if not flag.short:
+        args.append(flag.name)
     args += [alias for alias in flag.aliases if len(alias) > 1]
     negation = negated_name(flag)
     if negation is not None:
@@ -48,8 +52,7 @@ def _contains_opt(flag: FlagDescriptor) -> str:
 
 
 def _value_flag_dedup(flag: FlagDescriptor) -> str:
-    forms = [f"--{flag.name}"]
-    forms += [f"-{alias}" if len(alias) == 1 else f"--{alias}" for alias in flag.aliases]
+    forms = name_forms(flag)
     return (
         f"begin; {_contains_opt(flag)}; or contains -- (commandline -poc)[-1] "
         f"{' '.join(forms)}; end"
@@ -83,7 +86,7 @@ def _argument_value_args(kind: ArgumentType) -> str | None:
 
 
 def _flag_args(flag: FlagDescriptor) -> list[str]:
-    args = [f"-l {flag.name}"]
+    args = [f"-s {flag.name}" if flag.short else f"-l {flag.name}"]
     args += [f"-s {alias}" if len(alias) == 1 else f"-l {alias}" for alias in flag.aliases]
     if flag.description:
         args.append(f"-d '{_escape(flag.description)}'")
@@ -109,7 +112,7 @@ def _bare_flags(
     for flag in descriptor.flags:
         bare = f"-n '{base}'" if flag.repeatable else f"-n '{base}; and {_contains_opt(flag)}'"
         description = f"-d '{_escape(flag.description)}'" if flag.description else ""
-        lines.append(_line(executable, bare, f"-f -a '--{flag.name}'", description))
+        lines.append(_line(executable, bare, f"-f -a '{primary_form(flag)}'", description))
         negation = negated_name(flag)
         if negation is not None:
             lines.append(_line(executable, bare, f"-f -a '--{negation}'", _disable(flag)))

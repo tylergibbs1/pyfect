@@ -11,13 +11,16 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 from _subprocess import SUBPROCESS_TIMEOUT, run_program
 
 import pyfect as fx
-from pyfect.cli import Argument, Config, Flag, command
+from pyfect import testing
+from pyfect.cli import Argument, Config, Flag, cli_config, command, global_flag
 from pyfect.cli import completions as Completions
+from pyfect.cli._settings import Setting
 from pyfect.cli.completions import bash as Bash
 from pyfect.cli.completions import fish as Fish
 from pyfect.cli.completions import powershell as PowerShell
@@ -29,7 +32,9 @@ from pyfect.cli.completions._descriptor import (
     FlagDescriptor,
     from_command,
 )
+from pyfect.testing import Services
 
+from ._cli_env import test_layer
 from ._comprehensive_cli import comprehensive_cli
 
 # --- shared fixtures -----------------------------------------------------------------
@@ -1227,3 +1232,94 @@ def test_power_shell_replay_offers_a_repeatable_flag_again():
     completions = _replay_power_shell(repeatable_descriptor, "app --tag x --label y -")
     assert "--tag" in completions
     assert "--label" not in completions
+
+
+# --- global flags (4.2) --------------------------------------------------------------
+
+
+env = testing.layer_fixture(test_layer, scope="function")
+
+
+@testing.effect
+def test_completions_offers_the_active_cli_config_built_ins_on_every_command(
+    env: Services[Any],
+):
+    """--completions offers the active CliConfig.builtIns on every command"""
+    app = command.make("demo").with_subcommands(command.make("sub"))
+    yield from command.run_with(app, version="0.0.0")(["--completions", "bash"]).pipe(
+        fx.provide(cli_config.layer(built_ins=[global_flag.Help, global_flag.Completions]))
+    )
+    script = "\n".join(map(str, (yield from testing.log_lines)))
+    root = script.index("_demo()")
+    sub = script.index("_demo_sub()")
+    for section in (script[root:sub], script[sub:]):
+        assert "--help" in section
+        assert "--completions" in section
+        assert "--version" not in section
+
+
+_tag = Flag.string("tag").optional()
+
+
+class _CacheSetting(Setting[bool]):
+    flag = Flag.boolean("cache").with_negation("x").with_default(True)
+
+
+class _SourceSetting(Setting[str | None]):
+    flag = Flag.string("file").or_else(lambda: Flag.string("url")).optional()
+
+
+class _TagSetting(Setting[str | None]):
+    flag = _tag
+
+
+class _Release(Config):
+    version = Flag.string("version")
+    cache = Flag.string("cache")
+    tag = _tag
+
+
+class _App(Config):
+    verbose = Flag.boolean("verbose").with_alias("v")
+    debug = Flag.boolean("debug").with_hidden()
+
+
+def test_offers_a_global_flag_spelling_only_where_the_parser_resolves_it_to_that_flag():
+    """offers a global flag spelling only where the parser resolves it to that flag"""
+    release = command.make("release", _Release).pipe(
+        command.with_global_flags(_CacheSetting, _SourceSetting, _TagSetting)
+    )
+    app = command.make("app", _App).with_subcommands(release)
+
+    root = Completions.from_command(app, built_ins=[global_flag.Help, global_flag.Version])
+
+    def forms(descriptor: CommandDescriptor):
+        return [(f.name, f.aliases, f.negation, f.short) for f in descriptor.flags]
+
+    # --verbose takes -v from the built-in --version flag at the root.
+    assert forms(root) == [
+        ("verbose", ("v",), None, False),
+        ("help", ("h",), None, False),
+        ("version", (), None, False),
+    ]
+    # Local --version leaves the built-in -v and --no-version available.
+    # Local --cache leaves only the global flag's negation, --x.
+    release_descriptor = root.subcommands[0]
+    assert forms(release_descriptor) == [
+        ("version", (), None, False),
+        ("cache", (), None, False),
+        ("tag", (), None, False),
+        ("help", ("h",), None, False),
+        ("v", (), "no-version", True),
+        ("x", (), False, False),
+        ("file", (), None, False),
+        ("url", (), None, False),
+    ]
+    for shell in ("bash", "zsh", "fish", "powershell"):
+        script = Completions.generate("release", shell, release_descriptor)
+        if shell == "fish":
+            assert re.search(r"-s v\b", script), shell
+            assert not re.search(r"-l v\b", script), shell
+        else:
+            assert re.search(r"(?<![-\w])-v\b", script), shell
+            assert not re.search(r"--v\b", script), shell

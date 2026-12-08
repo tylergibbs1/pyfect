@@ -14,6 +14,7 @@ from pyfect.cli.completions._descriptor import (
     FlagType,
     PathKind,
     long_forms,
+    name_forms,
     negated_name,
 )
 
@@ -78,10 +79,7 @@ def _flag_specs(flag: FlagDescriptor) -> list[str]:
     suffix = "=-" if optional else ""
     action = f":{_value_action(flag.type)}" if optional else _value_action(flag.type)
     exclusion = "*" if flag.repeatable else f"({' '.join(long_forms(flag))})"
-    specs = [f"'{exclusion}--{flag.name}{suffix}{desc}{action}'"]
-    for alias in flag.aliases:
-        prefix = "-" if len(alias) == 1 else "--"
-        specs.append(f"'{exclusion}{prefix}{alias}{suffix}{desc}{action}'")
+    specs = [f"'{exclusion}{form}{suffix}{desc}{action}'" for form in name_forms(flag)]
     negation = negated_name(flag)
     if negation is not None:
         negated = f"[{_escape_explanation(f'Disable {flag.name}')}]" if flag.description else ""

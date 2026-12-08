@@ -40,7 +40,7 @@ def _show_version(_: bool, context: HandlerContext) -> Effect[None]:
 def _print_completions(shell: completions.Shell | None, context: HandlerContext) -> Effect[None]:
     if shell is None:
         return succeed(None)
-    descriptor = completions.from_command(context.command)
+    descriptor = completions.from_command(context.command, built_ins=context.built_ins)
     return console.log(completions.generate(context.command.name, shell, descriptor))
 
 

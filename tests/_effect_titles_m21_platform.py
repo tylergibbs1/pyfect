@@ -52,8 +52,4 @@ TITLES: dict[str, tuple[str, ...]] = {
         "falls back to a cancellable setTimeout (%o)",
         "rethrows a task error from a timer, so it is reported as uncaught",
     ),
-    "effect/test/cli/completions/completions.test.ts": (
-        "--completions offers the active CliConfig.builtIns on every command",
-        "offers a global flag spelling only where the parser resolves it to that flag",
-    ),
 }
