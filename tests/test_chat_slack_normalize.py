@@ -184,9 +184,9 @@ def test_a_d_or_mpim_channel_is_a_direct() -> None:
     assert normalize(message, channel="C0GROUP", channel_type="mpim").kind == "direct"
 
 
-def test_a_bot_messages_author_is_its_bot_id() -> None:
-    """normalize / a bot_message's author is its bot_id"""
-    event = normalize(
+def test_a_bot_messages_author_is_its_bot_id_or_the_bot_user_when_bot_id_is_its_own() -> None:
+    """normalize / a bot_message's author is its bot_id, or the bot user when bot_id is its own"""
+    external = normalize(
         {
             "ts": "1794509003.000004",
             "subtype": "bot_message",
@@ -195,9 +195,27 @@ def test_a_bot_messages_author_is_its_bot_id() -> None:
             "text": "deploy done <@U0CCLMD4S1L>",
         }
     )
-    assert event.message.author == Author(
+    assert external.message.author == Author(
         id="B0WEBHOOK", name="incoming-webhook", is_bot=True, is_self=False
     )
+
+    own = created(
+        slack_chat.normalize(
+            message_envelope(
+                {
+                    "ts": "1794509003.000007",
+                    "subtype": "bot_message",
+                    "bot_id": "B0SELF",
+                    "username": "Relay",
+                    "text": "Answer",
+                }
+            ),
+            team_id=TEAM,
+            bot_user_id=BOT_USER_ID,
+            bot_id="B0SELF",
+        )
+    )
+    assert own.message.author == Author(id=BOT_USER_ID, name="Relay", is_bot=True, is_self=True)
 
 
 def test_drops_other_subtypes_and_other_workspaces() -> None:

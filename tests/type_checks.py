@@ -12781,6 +12781,7 @@ del _chat
 
 def _chat_slack(effect: fx.Effect[int, ValueError, ChatService]) -> None:
     from pyfect.chat.chat_handler import ChatHandler
+    from pyfect.chat.chat_message import ChatMessage
     from pyfect.chat.chat_test import MentionToken
     from pyfect.crypto.mac import Mac
     from pyfect.encoding import Json
@@ -12817,6 +12818,17 @@ def _chat_slack(effect: fx.Effect[int, ValueError, ChatService]) -> None:
         fx.Effect[Json, ChatError, slack_web_api.SlackWebApi],
     )
     assert_type(slack_chat.parts(slack_chat.thread(team="T", channel="C")), slack_chat.Parts | None)
+    # A stamp, found again by find_posts and read back by metadata.
+    stamp = slack_chat.SlackMetadata("outbox_post", {"id": "1", "part": 2})
+    found = slack_chat.SlackChat().flat_map(
+        lambda slack: slack.find_posts(slack_chat.thread(team="T", channel="C"), stamp)
+    )
+    assert_type(found, fx.Effect[list[ChatMessage], ChatError, slack_chat.SlackChat])
+    assert_type(
+        found.map(lambda posts: [slack_chat.metadata(post) for post in posts]),
+        fx.Effect[list[slack_chat.SlackMetadata | None], ChatError, slack_chat.SlackChat],
+    )
+    slack_chat.SlackMetadata("e", {"at": object()})  # pyright: ignore[reportArgumentType]
 
 
 del _chat_slack

@@ -81,7 +81,7 @@ _NOT_FOUND = frozenset(
 )
 
 
-_TOO_LARGE = frozenset({"msg_too_long", "msg_blocks_too_long"})
+_TOO_LARGE = frozenset({"msg_too_long", "msg_blocks_too_long", "msg_blocks_too_many"})
 _SERVER_ERRORS = frozenset(
     {
         "internal_error",
@@ -105,6 +105,8 @@ def reason_for_code(code: str, *, write: bool, retry_after: Duration | None = No
         return NotFound(detail=code)
     if code in _TOO_LARGE:
         return TooLarge(subject="text", detail=code)
+    if code == "metadata_too_large":
+        return TooLarge(detail=code)
     if code in ("file_too_large", "too_many_files"):
         return TooLarge(subject="files", detail=code)
     if code in _SERVER_ERRORS:

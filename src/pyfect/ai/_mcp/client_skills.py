@@ -14,6 +14,7 @@ from typing import Any, NotRequired, TypedDict, cast
 from pyfect import schema as S
 from pyfect._core import Effect
 from pyfect._js import text_encode
+from pyfect._json_value import json_equal
 from pyfect.ai._mcp.client_discovery import (
     DiscoveryLimits,
     DiscoveryLimitsOptions,
@@ -29,7 +30,6 @@ from pyfect.ai._mcp.skill_rules import (
     entry_problem,
     is_direct_child,
     is_skill_file,
-    json_equal,
     parse_frontmatter,
 )
 from pyfect.ai._mcp.skill_schema import SKILL, Skill, SkillResource

@@ -34,6 +34,7 @@ from pyfect.chat.chat_error import CHAT_ERROR_REASON, AnyReason, ChatError
 from pyfect.chat.chat_event import ChatEvent
 from pyfect.chat.chat_handler import ChatHandler
 from pyfect.chat.chat_interaction import Handler, Interaction
+from pyfect.chat.chat_message import ChatMessage
 from pyfect.chat.chat_test import MentionToken
 from pyfect.chat.chat_thread import ChatThread
 from pyfect.chat.slack import (
@@ -50,7 +51,13 @@ from pyfect.chat.slack import (
 from pyfect.chat.slack._adapter import SlackAdapter, SlackUser
 from pyfect.chat.slack._address import Parts
 from pyfect.chat.slack._interactions import Body
-from pyfect.chat.slack._options import CurrentPostOptions, SessionStatus, SlackPostOptions
+from pyfect.chat.slack._options import (
+    CurrentPostOptions,
+    SessionStatus,
+    SlackAuthor,
+    SlackMetadata,
+    SlackPostOptions,
+)
 from pyfect.chat.slack.slack_web_api import DEFAULT_BASE_URL, SlackWebApi
 from pyfect.chat.slack.slack_web_api import layer as _web_api_layer
 from pyfect.context import Tag
@@ -66,13 +73,20 @@ from pyfect.layer import effect as _layer_effect
 from pyfect.layer import provide_merge as _provide_merge
 from pyfect.redacted import Redacted
 
+_NO_BOT_ID: Effect[str | None, ChatError] = fx.succeed(None)
+
 
 class SlackChatService:
     """The Slack side of the adapter, for what the core has no op for.
 
-    - ``bot_user_id`` comes from ``auth.test``, read once. A failed read is
-      tried again next time.
+    - ``bot_user_id`` and ``bot_id`` come from ``auth.test``, read once. A
+      failed read is tried again next time. ``bot_id`` is ``None`` when the
+      answer has none.
     - ``user`` calls ``users.info`` each time.
+    - ``find_posts`` returns the app's own messages in ``thread`` whose
+      metadata equals ``stamp``, oldest first, from one history request
+      with no retry: the replies after ``after`` in a thread, or the newest
+      messages in a channel. See ``metadata``.
     - ``interaction`` is the entry for a decoded Interactivity payload
       (``block_actions`` or ``view_submission``) and for a slash command's
       fields. It normalises with ``normalize_interaction``, calls the
@@ -92,9 +106,11 @@ class SlackChatService:
         bot_user_id: Effect[str, ChatError],
         adapter: SlackAdapter,
         interaction: Callable[[object, Duration], Effect[Body, Never, Handler]],
+        bot_id: Effect[str | None, ChatError] = _NO_BOT_ID,
     ) -> None:
         self._team_id = team_id
         self._bot_user_id = bot_user_id
+        self._bot_id = bot_id
         self._adapter = adapter
         self._interaction = interaction
 
@@ -107,6 +123,17 @@ class SlackChatService:
     def bot_user_id(self) -> Effect[str, ChatError]:
         """The bot's user id, from ``auth.test``."""
         return self._bot_user_id
+
+    @property
+    def bot_id(self) -> Effect[str | None, ChatError]:
+        """The app's bot id, from ``auth.test``."""
+        return self._bot_id
+
+    def find_posts(
+        self, thread: ChatThread, stamp: SlackMetadata, *, after: str | None = None
+    ) -> Effect[list[ChatMessage], ChatError]:
+        """The app's own posts in ``thread`` stamped with ``stamp``; see the class."""
+        return self._adapter.find_posts(thread, stamp, after=after)
 
     def user(self, id: str) -> Effect[SlackUser, ChatError]:
         """A user from ``users.info``, with team, guest and Slack Connect status."""
@@ -190,13 +217,13 @@ def layer(
         api = yield from SlackWebApi()
         http = yield from HttpClient()
         registry = yield from Registry()
-        cached: list[str] = []
+        cached: list[tuple[str, str | None]] = []
 
-        def read_bot_user_id() -> Effect[str, ChatError]:
+        def read_identity() -> Effect[tuple[str, str | None], ChatError]:
             if cached:
                 return fx.succeed(cached[0])
 
-            def found(answer: object) -> Effect[str, ChatError]:
+            def found(answer: object) -> Effect[tuple[str, str | None], ChatError]:
                 id = _json.string(answer, "user_id")
                 if id is None:
                     return fx.fail(
@@ -204,8 +231,9 @@ def layer(
                             "botUserId", _errors.invalid_response(False, "missing_user_id")
                         )
                     )
-                cached.append(id)
-                return fx.succeed(id)
+                identity = (id, _json.string(answer, "bot_id"))
+                cached.append(identity)
+                return fx.succeed(identity)
 
             return (
                 api.call("auth.test", {})
@@ -213,13 +241,16 @@ def layer(
                 .flat_map(found)
             )
 
-        bot_user_id = fx.suspend(read_bot_user_id)
+        identity = fx.suspend(read_identity)
+        bot_user_id = identity.map(lambda found: found[0])
+        bot_id = identity.map(lambda found: found[1])
         adapter = SlackAdapter(
             api=api,
             http=http,
             bot_token=bot_token,
             team_id=team_id,
             bot_user_id=bot_user_id,
+            bot_id=bot_id,
             attach_failed=lambda thread, message_id, file_ids, reason: SlackAttachFailed(
                 thread=thread, message_id=message_id, file_ids=file_ids, reason=reason
             ),
@@ -232,7 +263,11 @@ def layer(
             answer=adapter.answer,
         )
         return SlackChatService(
-            team_id=team_id, bot_user_id=bot_user_id, adapter=adapter, interaction=interaction
+            team_id=team_id,
+            bot_user_id=bot_user_id,
+            bot_id=bot_id,
+            adapter=adapter,
+            interaction=interaction,
         )
 
     return _layer_effect(SlackChat, build).pipe(
@@ -372,7 +407,9 @@ def normalize_interaction(payload: object, *, team_id: str) -> Interaction | Non
     return _interactions.normalize(payload, team_id=team_id)
 
 
-def normalize(envelope: object, *, team_id: str, bot_user_id: str) -> list[ChatEvent]:
+def normalize(
+    envelope: object, *, team_id: str, bot_user_id: str, bot_id: str | None = None
+) -> list[ChatEvent]:
     """The normaliser, for Socket Mode or a consumer's own transport: pure,
     an ``event_callback`` envelope to zero or more events.
 
@@ -387,8 +424,11 @@ def normalize(envelope: object, *, team_id: str, bot_user_id: str) -> list[ChatE
       ``text`` rendered from the blocks as Markdown.
     - ``agent_session_stopped`` gives a ``StopRequested``.
     - ``raw`` is the envelope without its verification ``token``.
+    - With ``bot_id`` (``SlackChatService.bot_id``), a message with that
+      ``bot_id`` and no ``user``, such as a post with a custom ``author``,
+      is the bot's own: ``is_self``, its author the bot user.
     """
-    return _normalize.normalize(envelope, team_id=team_id, bot_user_id=bot_user_id)
+    return _normalize.normalize(envelope, team_id=team_id, bot_user_id=bot_user_id, bot_id=bot_id)
 
 
 def with_post_options[A, E, R](
@@ -406,6 +446,21 @@ def with_post_options[A, E, R](
         )
 
     return apply
+
+
+def metadata(message: ChatMessage) -> SlackMetadata | None:
+    """The metadata Slack stores on a message, or ``None`` when it has no
+    event type or no payload.
+
+    Stamp a post with ``with_post_options`` metadata that identifies it, and
+    after a ``retry == "uncertain"`` failure look for the stamp with
+    ``SlackChatService.find_posts``. ``fetch_message`` and ``history`` ask
+    for ``include_all_metadata``; an event's message has metadata only when
+    Slack sent it. Every part of a ``chat_markdown`` reply carries the same
+    stamp. A miss does not make a resend safe: the write may still be in
+    flight or past the page. Never put a secret in metadata."""
+    found = _normalize.metadata_of(message.raw)
+    return None if found is None else SlackMetadata(event_type=found[0], payload=found[1])
 
 
 _CONTROL = str.maketrans({"&": "&amp;", "<": "&lt;", ">": "&gt;"})
@@ -444,8 +499,10 @@ __all__ = [
     "Parts",
     "SessionStatus",
     "SlackAttachFailed",
+    "SlackAuthor",
     "SlackChat",
     "SlackChatService",
+    "SlackMetadata",
     "SlackPostOptions",
     "SlackUser",
     "emoji_from_name",
@@ -454,6 +511,7 @@ __all__ = [
     "layer",
     "layer_interactivity",
     "layer_webhook",
+    "metadata",
     "normalize",
     "normalize_interaction",
     "parse_mention",

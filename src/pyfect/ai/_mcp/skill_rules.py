@@ -72,25 +72,6 @@ def parse_frontmatter(markdown: str) -> SkillFrontmatter | None:
     return None if split is None else split[0]
 
 
-def json_equal(a: object, b: object) -> bool:
-    """Structural equality of JSON values, where ``True`` is not ``1``."""
-    if isinstance(a, bool) or isinstance(b, bool):
-        return a is b
-    if isinstance(a, dict) and isinstance(b, dict):
-        left = cast("dict[str, object]", a)
-        right = cast("dict[str, object]", b)
-        return left.keys() == right.keys() and all(json_equal(left[k], right[k]) for k in left)
-    if isinstance(a, list) and isinstance(b, list):
-        left_items = cast("list[object]", a)
-        right_items = cast("list[object]", b)
-        return len(left_items) == len(right_items) and all(
-            json_equal(x, y) for x, y in zip(left_items, right_items, strict=True)
-        )
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return a == b
-    return type(cast("object", a)) is type(b) and a == b
-
-
 def js_order(text: str) -> bytes:
     """``text`` 's UTF-16 code units: a sort key ordering strings as
     JavaScript's ``<`` does, two bytes per unit of JavaScript's ``length``."""

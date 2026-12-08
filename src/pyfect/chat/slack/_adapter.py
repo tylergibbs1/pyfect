@@ -3,6 +3,7 @@ users and command answers, over ``SlackWebApi``."""
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -15,7 +16,7 @@ from pyfect import clock as _clock
 from pyfect import stream as _stream
 from pyfect._core import Effect
 from pyfect._json_text import parse as _parse_json
-from pyfect._json_value import JsonValue
+from pyfect._json_value import JsonValue, json_equal
 from pyfect.chat.chat_adapter import (
     AppendResult,
     Descriptor,
@@ -54,7 +55,12 @@ from pyfect.chat.slack import (
 )
 from pyfect.chat.slack._address import Parts
 from pyfect.chat.slack._escape import Notify
-from pyfect.chat.slack._options import CurrentPostOptions, SessionStatus
+from pyfect.chat.slack._options import (
+    CurrentPostOptions,
+    SessionStatus,
+    SlackMetadata,
+    SlackPostOptions,
+)
 from pyfect.chat.slack.slack_web_api import SlackWebApiService
 from pyfect.duration import Duration, millis, minutes, seconds
 from pyfect.http import request as http_request
@@ -109,6 +115,8 @@ DESCRIPTOR = Descriptor(
 )
 
 _PAGE_SIZE = 200
+
+_MAX_BLOCKS = 50
 
 
 def _is_slack_host(host: str) -> bool:
@@ -221,6 +229,25 @@ def _next_cursor(answer: object) -> str | None:
     return _json.string(_json.object_(answer, "response_metadata"), "next_cursor")
 
 
+_NO_BOT_ID: Effect[str | None, ChatError] = fx.succeed(None)
+_NO_OPTIONS = SlackPostOptions()
+
+
+def _sender(options: SlackPostOptions) -> dict[str, object]:
+    """The custom sender's ``username`` and ``icon_url``, on a post or a
+    stream's start; ``chat.update`` keeps the sender."""
+    author = options.author
+    if author is None:
+        return {}
+    return {"username": author.name, "icon_url": author.icon_url}
+
+
+def _post_fields(options: SlackPostOptions) -> dict[str, object]:
+    """The fields ``chat.postMessage`` adds to a message's body."""
+    unfurl = options.unfurl is True
+    return {"unfurl_links": unfurl, "unfurl_media": unfurl, **_sender(options)}
+
+
 class SlackAdapter:
     """The adapter for one workspace (``slack_chat.layer`` builds it)."""
 
@@ -233,6 +260,7 @@ class SlackAdapter:
         team_id: str,
         bot_user_id: Effect[str, ChatError],
         attach_failed: AttachFailed,
+        bot_id: Effect[str | None, ChatError] = _NO_BOT_ID,
         max_retry_after: Duration | None = None,
     ) -> None:
         self._api = api
@@ -240,6 +268,7 @@ class SlackAdapter:
         self._bot_token = bot_token
         self._team_id = team_id
         self._bot_user_id = bot_user_id
+        self._bot_id = bot_id
         self._attach_failed = attach_failed
         self._max_retry_after = max_retry_after
         self._streams: dict[str, _StreamState] = {}
@@ -374,19 +403,31 @@ class SlackAdapter:
             return self._fail(op, TooLarge(subject="text", detail="msg_too_long"))
         return fx.void
 
-    def _message_content(self, op: str, body: _text.Body) -> Effect[dict[str, object], ChatError]:
-        """The body of a post or an update: the blocks and a ``text`` the
-        adapter builds, cut to the call's budget. ``markdown_text`` is never
-        used on these two calls, since Slack decides mentions from ``text``."""
+    def _message_content(
+        self, op: str, body: _text.Body, options: SlackPostOptions
+    ) -> Effect[dict[str, object], ChatError]:
+        """The body of a post or an update: the blocks (the options' after
+        the adapter's), a ``text`` the adapter builds, cut to the call's
+        budget, and the options' metadata. ``markdown_text`` is never used
+        on these two calls, since Slack decides mentions from ``text``."""
 
         @fx.gen
         def run() -> Gen[dict[str, object]]:
             yield from self._check_sent(op, body.sent)
             if body.text == "" and not _text.has_actions(body):
                 yield from self._fail(op, InvalidRequest(detail="no_text"))
+            blocks: list[object] = [*body.blocks, *(options.blocks or ())]
+            if len(blocks) > _MAX_BLOCKS:
+                yield from self._fail(op, TooLarge(subject="text", detail="msg_blocks_too_many"))
             if body.dropped > 0:
                 yield from annotate_current_span("slack.text.dropped_tokens", body.dropped)
-            return {"blocks": list(body.blocks), "text": body.text}
+            content: dict[str, object] = {"blocks": blocks, "text": body.text}
+            if options.metadata is not None:
+                content["metadata"] = {
+                    "event_type": options.metadata.event_type,
+                    "event_payload": options.metadata.payload,
+                }
+            return content
 
         return run
 
@@ -409,6 +450,7 @@ class SlackAdapter:
                 "oldest": ts,
                 "inclusive": True,
                 "limit": 2,
+                "include_all_metadata": True,
             },
         ).flat_map(find)
 
@@ -502,8 +544,7 @@ class SlackAdapter:
         markdown: str,
         files: Sequence[File],
         actions: Sequence[Action],
-        notify: Notify,
-        unfurl: bool,
+        options: SlackPostOptions,
     ) -> Effect[Posted, ChatError]:
         """Upload, post, then attach. The files are completed with no
         channel, so nothing is visible until ``chat.postMessage``, and
@@ -523,17 +564,19 @@ class SlackAdapter:
                 len(file.content) > limits.upload_bytes for file in files
             ):
                 yield from self._fail("post", TooLarge(subject="files", detail=FILE_REFUSED))
-            content = _text.body(markdown, notify, _text.UPDATE_BUDGET)
+            content = _text.body(markdown, options.notify, _text.UPDATE_BUDGET)
             if content.text == "":
                 content = _text.placeholder([file.name for file in files], _text.UPDATE_BUDGET)
-            body = yield from self._message_content("post", _text.with_actions(content, actions))
+            body = yield from self._message_content(
+                "post", _text.with_actions(content, actions), options
+            )
             staged: list[dict[str, str]] = yield from fx.for_each(files, self._stage)
             yield from self._call(
                 "post", "files.completeUploadExternal", {"files": staged}
             ).map_error(self._refused)
             file_ids = tuple(file["id"] for file in staged)
             return (
-                yield from self._attach(thread, parts, body, file_ids, unfurl).uninterruptible()
+                yield from self._attach(thread, parts, body, file_ids, options).uninterruptible()
             )
 
         return run
@@ -544,7 +587,7 @@ class SlackAdapter:
         parts: Parts,
         body: dict[str, object],
         file_ids: tuple[str, ...],
-        unfurl: bool,
+        options: SlackPostOptions,
     ) -> Effect[Posted, ChatError]:
         channel = parts.channel
         remove_files = self._bounded(
@@ -569,8 +612,7 @@ class SlackAdapter:
                         "channel": channel,
                         "thread_ts": parts.thread_ts,
                         **body,
-                        "unfurl_links": unfurl,
-                        "unfurl_media": unfurl,
+                        **_post_fields(options),
                     },
                     write=True,
                 ),
@@ -646,16 +688,12 @@ class SlackAdapter:
                 yield from self._fail("post", Unsupported(capability="replyTo"))
             yield from self._check_actions("post", actions)
             options = yield from CurrentPostOptions()
-            notify = options.notify
-            unfurl = options.unfurl is True
             if files:
                 return (
-                    yield from self._post_files(
-                        thread, parts, markdown, files, actions, notify, unfurl
-                    )
+                    yield from self._post_files(thread, parts, markdown, files, actions, options)
                 )
             body = yield from self._message_content(
-                "post", _text.body(markdown, notify, _text.POST_BUDGET, actions)
+                "post", _text.body(markdown, options.notify, _text.POST_BUDGET, actions), options
             )
             answer = yield from self._call(
                 "post",
@@ -664,8 +702,7 @@ class SlackAdapter:
                     "channel": parts.channel,
                     "thread_ts": parts.thread_ts,
                     **body,
-                    "unfurl_links": unfurl,
-                    "unfurl_media": unfurl,
+                    **_post_fields(options),
                 },
                 write=True,
             )
@@ -685,7 +722,7 @@ class SlackAdapter:
             yield from self._check_actions("edit", actions)
             options = yield from CurrentPostOptions()
             body = yield from self._message_content(
-                "edit", _text.body(markdown, options.notify, _text.UPDATE_BUDGET, actions)
+                "edit", _text.body(markdown, options.notify, _text.UPDATE_BUDGET, actions), options
             )
             yield from retry_safe(
                 self._paced(
@@ -723,6 +760,61 @@ class SlackAdapter:
 
             yield from self._call("delete", "chat.delete", body, write=True).catch_if(
                 _has_detail("cant_delete_message"), stop_then_delete
+            )
+
+        return run
+
+    def find_posts(
+        self, thread: ChatThread, stamp: SlackMetadata, *, after: str | None = None
+    ) -> Effect[list[ChatMessage], ChatError]:
+        """The app's own messages in ``thread`` stamped with ``stamp``, from
+        one page of history with no retry, oldest first."""
+        op = "findPosts"
+
+        @fx.gen
+        def run() -> Gen[list[ChatMessage]]:
+            parts = yield from self._resolve(op, thread)
+            bot_user_id = yield from self._bot_user_id
+            bot_id = yield from self._bot_id
+            body: dict[str, object] = {
+                "channel": parts.channel,
+                "limit": _PAGE_SIZE,
+                "include_all_metadata": True,
+                **({} if after is None else {"oldest": after}),
+            }
+            # One request: no cursor and no retry.
+            answer = yield from (
+                self._call(op, "conversations.history", body, retry=False)
+                if parts.thread_ts is None
+                else self._call(
+                    op, "conversations.replies", {**body, "ts": parts.thread_ts}, retry=False
+                )
+            )
+            found: list[ChatMessage] = []
+            for raw in _messages(answer):
+                message = _normalize.message(
+                    raw,
+                    team=self._team_id,
+                    channel=parts.channel,
+                    bot_user_id=bot_user_id,
+                    bot_id=bot_id,
+                )
+                if (
+                    message is None
+                    or not message.author.is_self
+                    or message.thread.id != thread.id
+                    or (after is not None and _address.compare_ts(message.id, after) <= 0)
+                ):
+                    continue
+                metadata = _normalize.metadata_of(raw)
+                if (
+                    metadata is not None
+                    and metadata[0] == stamp.event_type
+                    and json_equal(metadata[1], stamp.payload)
+                ):
+                    found.append(message)
+            return sorted(
+                found, key=functools.cmp_to_key(lambda x, y: _address.compare_ts(x.id, y.id))
             )
 
         return run
@@ -784,7 +876,9 @@ class SlackAdapter:
                         following = _next_cursor(answer)
                         return found, None if following is None else Some(following)
 
-                    return self._call("history", method, {**body, "cursor": cursor}).map(read)
+                    return self._call(
+                        "history", method, {**body, "include_all_metadata": True, "cursor": cursor}
+                    ).map(read)
 
                 return _stream.paginate(None, page)
 
@@ -983,7 +1077,7 @@ class SlackAdapter:
         def run() -> Gen[Mapping[str, object]]:
             yield from self._check_actions(op, actions)
             body = yield from self._message_content(
-                op, _text.body(markdown, _escape.NOBODY, _text.POST_BUDGET, actions)
+                op, _text.body(markdown, _escape.NOBODY, _text.POST_BUDGET, actions), _NO_OPTIONS
             )
             return {
                 "response_type": response_type(visibility),
@@ -1137,6 +1231,11 @@ class SlackAdapter:
             options = yield from CurrentPostOptions()
             if options.native_stream is False:
                 yield from self._fail(op, Unsupported(capability="nativeStream", detail="disabled"))
+            # Lets chat_markdown fall back to posts and edits, which carry them.
+            if options.metadata is not None or options.blocks:
+                yield from self._fail(
+                    op, Unsupported(capability="nativeStream", detail="post_options")
+                )
             parts = yield from self._resolve(op, thread)
             if parts.thread_ts is None or recipient is None or reply_to is not None:
                 yield from self._fail(op, Unsupported(capability="nativeStream"))
@@ -1160,6 +1259,7 @@ class SlackAdapter:
                     "recipient_user_id": recipient,
                     "recipient_team_id": options.recipient_team_id or parts.team,
                     "markdown_text": sent or None,
+                    **_sender(options),
                 },
                 write=True,
                 retry=False,

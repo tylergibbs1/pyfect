@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
@@ -76,15 +77,18 @@ def _attachments(message: JsonObject) -> tuple[Attachment, ...]:
     return tuple(out)
 
 
-def message(raw: object, *, team: str, channel: str, bot_user_id: str) -> ChatMessage | None:
+def message(
+    raw: object, *, team: str, channel: str, bot_user_id: str, bot_id: str | None = None
+) -> ChatMessage | None:
     """A Slack message payload as a ``ChatMessage``, from an event or any
     read path. ``None`` when it is not a message: a subtype off the list, or
     no author.
 
     - The address is the channel when ``thread_ts`` is missing or equal to
       ``ts``, and the thread otherwise.
-    - A ``bot_message`` has ``bot_id`` and no ``user``: ``author.id`` is the
-      ``bot_id``, with ``is_bot`` true.
+    - Without a ``user``, a message's ``bot_id`` is ``author.id``, with
+      ``is_bot`` true. When it is the app's own ``bot_id`` (given), the
+      message is ``is_self`` and ``author.id`` is the bot user.
     - ``text`` is Slack's field as stored, except for a message the bot
       itself wrote that has a ``rich_text`` block: its ``text`` is rendered
       from the blocks as Markdown, and its mentions are the mention elements
@@ -101,12 +105,15 @@ def message(raw: object, *, team: str, channel: str, bot_user_id: str) -> ChatMe
     if ts is None or sent is None:
         return None
     user = _json.string(obj, "user")
-    bot_id = _json.string(obj, "bot_id")
-    author_id = user or bot_id
+    message_bot_id = _json.string(obj, "bot_id")
+    if user is None:
+        is_self = message_bot_id is not None and message_bot_id == bot_id
+    else:
+        is_self = user == bot_user_id
+    author_id = bot_user_id if is_self else user or message_bot_id
     if author_id is None:
         return None
     thread_ts = _json.string(obj, "thread_ts")
-    is_self = user is not None and user == bot_user_id
     blocks = obj.get("blocks")
     rendered = (
         _rich_text.render(_json.as_list(blocks), bot_user_id)
@@ -121,7 +128,7 @@ def message(raw: object, *, team: str, channel: str, bot_user_id: str) -> ChatMe
         author=Author(
             id=author_id,
             name=_author_name(obj),
-            is_bot=bot_id is not None or subtype == "bot_message" or user == bot_user_id,
+            is_bot=message_bot_id is not None or subtype == "bot_message" or is_self,
             is_self=is_self,
         ),
         text=text,
@@ -132,6 +139,18 @@ def message(raw: object, *, team: str, channel: str, bot_user_id: str) -> ChatMe
         timestamp=sent,
         raw=cast("JsonValue", raw),
     )
+
+
+def metadata_of(raw: object) -> tuple[str, Mapping[str, JsonValue]] | None:
+    """The event type and payload of the ``metadata`` Slack stores on a
+    message, when a read asked for ``include_all_metadata``."""
+    found = _json.object_(raw, "metadata")
+    event_type = _json.string(found, "event_type")
+    payload = _json.object_(found, "event_payload")
+    if event_type is None or payload is None:
+        return None
+    # Slack's answer is parsed JSON, so the payload's values are JSON values.
+    return event_type, cast("Mapping[str, JsonValue]", payload)
 
 
 def _kind_of(address: ChatThread, channel: str, channel_type: str | None) -> ThreadKind:
@@ -162,7 +181,9 @@ def emoji(name: str) -> str:
     return _emoji.from_name(name) or f"custom:{name}"
 
 
-def normalize(envelope: object, *, team_id: str, bot_user_id: str) -> list[ChatEvent]:  # noqa: PLR0911
+def normalize(  # noqa: PLR0911
+    envelope: object, *, team_id: str, bot_user_id: str, bot_id: str | None = None
+) -> list[ChatEvent]:
     """The events in an ``event_callback`` envelope."""
     obj = _json.as_object(envelope)
     if obj is None or obj.get("type") != "event_callback" or not _for_workspace(obj, team_id):
@@ -179,7 +200,9 @@ def normalize(envelope: object, *, team_id: str, bot_user_id: str) -> list[ChatE
         channel = _json.string(event, "channel")
         if channel is None:
             return []
-        normalized = message(event, team=team, channel=channel, bot_user_id=bot_user_id)
+        normalized = message(
+            event, team=team, channel=channel, bot_user_id=bot_user_id, bot_id=bot_id
+        )
         if normalized is None:
             return []
         return [

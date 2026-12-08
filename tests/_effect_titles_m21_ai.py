@@ -7,15 +7,4 @@ Only this area's packages edit this file: each deletes the titles it ports.
 
 from __future__ import annotations
 
-TITLES: dict[str, tuple[str, ...]] = {
-    "chat/slack/test/SlackChat.test.ts": (
-        "withPostOptions sends metadata, author, and extra blocks on post and edit",
-        "refuses more than 50 blocks with TooLarge before calling Slack",
-        "fetchMessage and history read back the metadata the app stamped",
-        "findPosts reads one page and keeps the app's own posts with the whole stamp",
-        "falls back from native streaming with metadata, and sends author on chat.startStream",
-    ),
-    "chat/slack/test/normalize.test.ts": (
-        "a bot_message's author is its bot_id, or the bot user when bot_id is its own",
-    ),
-}
+TITLES: dict[str, tuple[str, ...]] = {}

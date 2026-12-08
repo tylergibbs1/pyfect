@@ -22,9 +22,10 @@ from _slack_fake import (
 )
 
 import pyfect as fx
-from pyfect import layer, testing
+from pyfect import duration as D
+from pyfect import layer, stream, testing
 from pyfect._core import Effect
-from pyfect.chat import chat, chat_ui
+from pyfect.chat import chat, chat_markdown, chat_ui
 from pyfect.chat.chat_adapter import AppendResult, ChatAdapter, File, NativeStream
 from pyfect.chat.chat_error import PlatformUnavailable
 from pyfect.chat.chat_event import ChatEvent
@@ -171,6 +172,73 @@ def test_leaves_the_emoji_count_to_slack():
 
 
 BUTTON = chat_ui.Button(id="go", label="Go <!channel>", value="v")
+
+
+@testing.effect
+def test_with_post_options_sends_metadata_author_and_extra_blocks_on_post_and_edit():
+    """post / withPostOptions sends metadata, author, and extra blocks on post and edit"""
+    fake = Fake({"chat.postMessage": posted("1794509200.000102")})
+    footer = {"type": "context", "elements": [{"type": "plain_text", "text": "Source: Support"}]}
+    button = chat_ui.Button(id="go", label="Go", value="v")
+    options = slack_chat.with_post_options(
+        SlackPostOptions(
+            metadata=slack_chat.SlackMetadata("answer_posted", {"id": "42"}),
+            author=slack_chat.SlackAuthor("Relay", "https://example.com/avatar.png"),
+            blocks=[footer],
+        )
+    )
+
+    @fx.gen
+    def program() -> Gen[None]:
+        slack = yield from adapter
+        yield from slack.post(CHANNEL_THREAD, markdown="Answer", actions=[button]).pipe(options)
+        post = fake.called("chat.postMessage")[0].params
+        assert json.loads(post["metadata"]) == {
+            "event_type": "answer_posted",
+            "event_payload": {"id": "42"},
+        }
+        assert post["username"] == "Relay"
+        assert post["icon_url"] == "https://example.com/avatar.png"
+        post_blocks = json.loads(post["blocks"])
+        assert [block["type"] for block in post_blocks] == ["markdown", "actions", "context"]
+        assert post_blocks[2] == footer
+
+        yield from slack.edit(CHANNEL_THREAD, "1794509200.000102", markdown="Updated").pipe(options)
+        edit = fake.called("chat.update")[0].params
+        assert json.loads(edit["metadata"]) == {
+            "event_type": "answer_posted",
+            "event_payload": {"id": "42"},
+        }
+        assert json.loads(edit["blocks"]) == [{"type": "markdown", "text": "Updated"}, footer]
+        assert "username" not in edit
+        assert "icon_url" not in edit
+
+    return run(fake, program)
+
+
+@testing.effect
+def test_refuses_more_than_50_blocks_with_too_large_before_calling_slack():
+    """post / refuses more than 50 blocks with TooLarge before calling Slack"""
+    fake = Fake({})
+    extra = [{"type": "divider"} for _ in range(50)]
+
+    @fx.gen
+    def program() -> Gen[None]:
+        slack = yield from adapter
+        failure = yield from reason(
+            slack.post(CHANNEL_THREAD, markdown="Answer").pipe(
+                slack_chat.with_post_options(SlackPostOptions(blocks=extra))
+            )
+        )
+        assert failure == {
+            "op": "post",
+            "tag": "TooLarge",
+            "detail": "msg_blocks_too_many",
+            "retry": "denied",
+        }
+        assert len(fake.calls) == 0
+
+    return run(fake, program)
 
 
 @testing.effect
@@ -410,6 +478,109 @@ def test_fetch_message_normalises_what_slack_stored():
 
 
 @testing.effect
+def test_fetch_message_and_history_read_back_the_metadata_the_app_stamped():
+    """reads / fetchMessage and history read back the metadata the app stamped"""
+    ts = "1794509111.000001"
+    stamped = {
+        "ts": ts,
+        "user": BOT_USER_ID,
+        "text": "Done",
+        "metadata": {"event_type": "outbox_post", "event_payload": {"outboxId": "o-1"}},
+    }
+    fake = Fake(
+        {
+            "auth.test": AUTH_TEST,
+            "conversations.replies": {"ok": True, "messages": [stamped]},
+            "conversations.history": {
+                "ok": True,
+                "messages": [
+                    stamped,
+                    {
+                        "ts": "1794509110.000002",
+                        "user": BOT_USER_ID,
+                        "text": "hi",
+                        "metadata": {"event_type": "outbox_post"},
+                    },
+                ],
+            },
+        }
+    )
+    expected = slack_chat.SlackMetadata("outbox_post", {"outboxId": "o-1"})
+
+    @fx.gen
+    def program() -> Gen[None]:
+        slack = yield from adapter
+        fetched = yield from slack.fetch_message(CHANNEL_THREAD, ts)
+        history = yield from slack.history(CHANNEL_THREAD, direction="backward").run_collect()
+        assert slack_chat.metadata(fetched) == expected
+        assert [slack_chat.metadata(message) for message in history] == [expected, None]
+        for call in fake.calls:
+            if call.method.startswith("conversations."):
+                assert call.params["include_all_metadata"] == "true"
+
+    return run(fake, program)
+
+
+@testing.effect
+def test_find_posts_reads_one_page_and_keeps_the_apps_own_posts_with_the_whole_stamp():
+    """reads / findPosts reads one page and keeps the app's own posts with the whole stamp"""
+    metadata = {"event_type": "outbox_post", "event_payload": {"outboxId": "o-1"}}
+
+    def message(ts: str, **fields: Any) -> dict[str, Any]:
+        return {"ts": ts, "user": BOT_USER_ID, "text": ts, "metadata": metadata, **fields}
+
+    more = {"next_cursor": "page2"}
+    fake = Fake(
+        {
+            "auth.test": AUTH_TEST,
+            "conversations.replies": {
+                "ok": True,
+                "messages": [
+                    message(ROOT),
+                    message("1794509111.000001", thread_ts=ROOT),
+                    message("1794509112.000001", thread_ts=ROOT, user="U1"),
+                    message(
+                        "1794509113.000001",
+                        thread_ts=ROOT,
+                        metadata={**metadata, "event_type": "other"},
+                    ),
+                    message(
+                        "1794509114.000001",
+                        thread_ts=ROOT,
+                        metadata={**metadata, "event_payload": {"outboxId": "o-1", "part": 2}},
+                    ),
+                ],
+                "response_metadata": more,
+            },
+            "conversations.history": [
+                {
+                    "ok": True,
+                    "messages": [message("1794509116.000001"), message("1794509110.000005")],
+                    "response_metadata": more,
+                },
+                Status(429, headers={"retry-after": "1"}),
+            ],
+        }
+    )
+    stamp = slack_chat.SlackMetadata("outbox_post", {"outboxId": "o-1"})
+
+    @fx.gen
+    def program() -> Gen[None]:
+        slack = yield from slack_chat.SlackChat()
+        in_thread = yield from slack.find_posts(REPLY_THREAD, stamp, after=ROOT)
+        in_channel = yield from slack.find_posts(CHANNEL_THREAD, stamp)
+        assert [m.id for m in in_thread] == ["1794509111.000001"]
+        assert [m.id for m in in_channel] == ["1794509110.000005", "1794509116.000001"]
+        assert len(fake.called("conversations.replies")) == 1
+        assert fake.called("conversations.replies")[0].params["oldest"] == ROOT
+        assert len(fake.called("conversations.history")) == 1
+        assert (yield from reason(slack.find_posts(CHANNEL_THREAD, stamp)))["tag"] == "RateLimited"
+        assert len(fake.called("conversations.history")) == 2
+
+    return run(fake, program)
+
+
+@testing.effect
 def test_thread_history_pages_in_both_directions_from_exclusive():
     """reads / thread history pages in both directions, from exclusive"""
 
@@ -538,6 +709,50 @@ def test_is_unsupported_off_a_thread_without_a_recipient_or_when_turned_off():
             assert (yield from reason(start))["tag"] == "Unsupported"
 
     return run(Fake({}), program)
+
+
+@testing.effect
+def test_falls_back_from_native_streaming_with_metadata_and_sends_author_on_chat_start_stream():
+    """nativeStream / falls back from native streaming with metadata, and sends author on chat.startStream"""  # noqa: E501
+    fake = Fake(
+        {
+            "chat.postMessage": posted("1794509200.000201"),
+            "chat.startStream": posted("1794509200.000202"),
+        }
+    )
+
+    @fx.gen
+    def program() -> Gen[None]:
+        with_metadata = yield from chat_markdown.stream(
+            REPLY_THREAD, stream.make("Answer"), recipient="U1", min_write_interval=D.zero
+        ).pipe(
+            slack_chat.with_post_options(
+                SlackPostOptions(metadata=slack_chat.SlackMetadata("answer_posted", {"id": "42"}))
+            )
+        )
+        assert len(fake.called("chat.startStream")) == 0
+        assert with_metadata.parts[0].transport == "edit"
+        assert json.loads(fake.called("chat.postMessage")[0].params["metadata"]) == {
+            "event_type": "answer_posted",
+            "event_payload": {"id": "42"},
+        }
+
+        with_author = yield from chat_markdown.stream(
+            REPLY_THREAD, stream.make("Answer"), recipient="U1", min_write_interval=D.zero
+        ).pipe(
+            slack_chat.with_post_options(
+                SlackPostOptions(
+                    author=slack_chat.SlackAuthor("Relay", "https://example.com/avatar.png"),
+                    blocks=[],
+                )
+            )
+        )
+        assert with_author.parts[0].transport == "native"
+        start = fake.called("chat.startStream")[0].params
+        assert start["username"] == "Relay"
+        assert start["icon_url"] == "https://example.com/avatar.png"
+
+    return run(fake, program)
 
 
 @testing.effect
