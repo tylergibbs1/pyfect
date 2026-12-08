@@ -17,6 +17,7 @@ from typing import Any, Literal, Never, cast
 from pyfect._catch import catch_tag
 from pyfect._core import Effect, _WithFiber
 from pyfect._fiber import Fiber
+from pyfect._js import power as js_power
 from pyfect._json_text import stringify
 from pyfect.cause import Cause, Interrupt
 from pyfect.cluster import _cluster_abandon as cluster_abandon
@@ -562,7 +563,7 @@ class ClusterEngine:
                     return False
                 attempt += 1
             at = yield from now()
-            delay = builtins.min(ceil(200 * 1.5 ** (attempt - 1)), 60_000)
+            delay = builtins.min(ceil(200 * js_power(1.5, attempt - 1)), 60_000)
             millis_at = (at - _EPOCH) / timedelta(milliseconds=1) + delay
             yield from self.send_discard(
                 ResumeRpc,

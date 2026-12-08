@@ -199,20 +199,19 @@ class EntityManager:
             if draining is not None and message.envelope.request_id in draining.active_requests:
                 return self._send_envelope(draining, message)
 
+        return suspend(lambda: self._admit(message)).pipe(_without_log_annotations)
+
+    def _admit(self, message: IncomingLocal) -> Effect[None, LocalSendError]:
+        # Admit in the same step that finds the attached entity, so the
+        # reaper cannot detach it in between.
         entities = self._entities
         address = message.envelope.address
-
-        def deliver() -> Effect[None, LocalSendError]:
-            # Admit in the same step that finds the attached entity, so the
-            # reaper cannot detach it in between.
-            server = entities.get_unsafe(address)
-            if server is None:
-                return entities.get(address).flat_map(lambda _: suspend(deliver))
-            if isinstance(message, IncomingRequestLocal):
-                return self._send_request(server, message)
-            return self._send_envelope(server, message)
-
-        return suspend(deliver).pipe(_without_log_annotations)
+        server = entities.get_unsafe(address)
+        if server is None:
+            return entities.get(address).flat_map(lambda _: suspend(lambda: self._admit(message)))
+        if isinstance(message, IncomingRequestLocal):
+            return self._send_request(server, message)
+        return self._send_envelope(server, message)
 
     def send(self, message: Incoming) -> Effect[None, LocalSendError]:
         """Decode a message read from storage or another runner, then

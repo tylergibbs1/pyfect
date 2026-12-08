@@ -25,6 +25,7 @@ EXPECTED: dict[str, str] = {
     "ClusterEngine._load_activation": "register: orDie(requestReply(InterruptSignal))",
     "ClusterEngine.execute": "execute: parent ? retryPersistence : orDie (top-level calls)",
     "ClusterEngine.poll": "poll: Effect.orDie",
+    "ClusterEngine.child_result_ready": "childResultReady: Effect.retry(retryPolicy), Effect.orDie",
 }
 
 

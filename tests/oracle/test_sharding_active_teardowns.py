@@ -329,7 +329,7 @@ def _send_as_reaper_wakes(budget: int):
     )
 
 
-@testing.effect(timeout="20 seconds")
+@testing.effect
 def test_completes_a_request_sent_as_the_idle_reaper_wakes_at_every_interleaving():
     """completes a request sent as the idle reaper wakes at every interleaving"""
 
