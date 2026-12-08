@@ -348,38 +348,34 @@ def test_should_create_fd_names_from_numbers():
 def test_should_accept_additional_fds_option_with_output_fd():
     """should accept additionalFds option with output fd"""
     cmd = make("my-program", [], additional_fds={3: OutputFd()})
-    assert isinstance(cmd.options.additional_fds[3], OutputFd)
+    assert cmd.options.additional_fds[3] == OutputFd()
 
 
 def test_should_accept_additional_fds_option_with_input_fd():
     """should accept additionalFds option with input fd"""
     cmd = make("my-program", [], additional_fds={3: InputFd()})
-    assert isinstance(cmd.options.additional_fds[3], InputFd)
+    assert cmd.options.additional_fds[3] == InputFd()
 
 
 def test_should_accept_multiple_additional_fds():
     """should accept multiple additional fds"""
     cmd = make("my-program", [], additional_fds={3: OutputFd(), 4: InputFd(), 5: OutputFd()})
     fds = cmd.options.additional_fds
-    assert [type(fds[3]), type(fds[4]), type(fds[5])] == [OutputFd, InputFd, OutputFd]
+    assert (fds[3], fds[4], fds[5]) == (OutputFd(), InputFd(), OutputFd())
 
 
 def test_should_accept_additional_fds_with_streams():
     """should accept additionalFds with streams"""
     input_stream = stream.from_iterable([b"test"])
     cmd = make("my-program", [], additional_fds={3: InputFd(input_stream)})
-    config = cmd.options.additional_fds[3]
-    assert isinstance(config, InputFd)
-    assert config.stream is input_stream
+    assert cmd.options.additional_fds[3] == InputFd(input_stream)
 
 
 def test_should_accept_additional_fds_with_sinks():
     """should accept additionalFds with sinks"""
     output_sink: fx.Sink[bytes, bytes, Never, PlatformError] = sink.succeed(b"")
     cmd = make("my-program", [], additional_fds={3: OutputFd(output_sink)})
-    config = cmd.options.additional_fds[3]
-    assert isinstance(config, OutputFd)
-    assert config.sink is output_sink
+    assert cmd.options.additional_fds[3] == OutputFd(output_sink)
 
 
 @testing.effect
