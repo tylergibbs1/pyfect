@@ -1329,15 +1329,19 @@ def test_pg_client_make_reports_the_occupancy_of_its_pool(pg_server: PgServer):
 
     def body():
         sql = yield from pg.make(_config(pg_server, max_connections=3))
-        assert (yield from sql.pool_stats) == PoolStats(idle=0, used=0, pending=0, min=0, max=3)
+        assert (yield from sql.pool_stats) == PoolStats(
+            idle=0, used=0, acquiring=0, pending=0, min=0, max=3
+        )
 
         def reserved():
             yield from sql.reserve
             stats = yield from sql.pool_stats
-            assert stats == PoolStats(idle=0, used=1, pending=0, min=0, max=3)
+            assert stats == PoolStats(idle=0, used=1, acquiring=0, pending=0, min=0, max=3)
 
         yield from fx.scoped(fx.gen(reserved))
-        assert (yield from sql.pool_stats) == PoolStats(idle=1, used=0, pending=0, min=0, max=3)
+        assert (yield from sql.pool_stats) == PoolStats(
+            idle=1, used=0, acquiring=0, pending=0, min=0, max=3
+        )
 
     yield from fx.scoped(fx.gen(body)).pipe(fx.provide(fx.reactivity.layer))
 
@@ -1352,7 +1356,7 @@ def test_pg_client_make_client_reports_its_one_session_as_permanently_leased(
         sql = yield from pg.make_client(pg.PgClientConfig(url=pg_server.url))
         # The snapshot describes the session, not statement activity, so it does
         # not change while work runs on it.
-        leased = PoolStats(idle=0, used=1, pending=0, min=1, max=1)
+        leased = PoolStats(idle=0, used=1, acquiring=0, pending=0, min=1, max=1)
         assert (yield from sql.pool_stats) == leased
 
         def reserved():
