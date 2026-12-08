@@ -1,6 +1,7 @@
 """AI services (Effect's ``effect/ai``): prompts, responses, tools and
 toolkits, the provider-neutral ``LanguageModel`` and ``EmbeddingModel``
-services, ``decision`` and the ``DecisionModel`` service (``decision_model``),
+services, the ``TranscriptionModel`` service (``transcription_model``),
+``decision`` and the ``DecisionModel`` service (``decision_model``),
 the Model Context Protocol (``mcp_server``, ``mcp_client``, ``mcp_test``), the
 Agent User Interaction protocol (``ag_ui_schema``, ``ag_ui``, ``ag_ui_server``),
 Agent Skills as values (``skill``),
@@ -40,6 +41,7 @@ from pyfect.ai import (
     tokenizer,
     tool,
     toolkit,
+    transcription_model,
     workload_identity,
 )
 from pyfect.ai.ai_error import AiError
@@ -49,6 +51,7 @@ from pyfect.ai.language_model import LanguageModel
 from pyfect.ai.mcp_client import McpClient
 from pyfect.ai.mcp_client_error import McpClientError
 from pyfect.ai.mcp_server import McpServer
+from pyfect.ai.transcription_model import TranscriptionModel
 
 __all__ = [
     "AiError",
@@ -58,6 +61,7 @@ __all__ = [
     "McpClient",
     "McpClientError",
     "McpServer",
+    "TranscriptionModel",
     "ag_ui",
     "ag_ui_schema",
     "ag_ui_server",
@@ -84,5 +88,6 @@ __all__ = [
     "tokenizer",
     "tool",
     "toolkit",
+    "transcription_model",
     "workload_identity",
 ]

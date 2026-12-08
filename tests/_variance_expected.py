@@ -102,6 +102,7 @@ EXPECTED: dict[str, tuple[Variance, ...]] = {
     "pyfect.ai.toolkit.ToolResultSuccess": ("out", "out"),
     "pyfect.ai.toolkit.Toolkit": ("out", "out", "out", "out"),
     "pyfect.ai.toolkit.WithHandler": ("out", "out", "out", "out"),
+    "pyfect.ai.transcription_model.TranscribeLiveOptions": ("inv", "inv"),
     "pyfect.batching.Entry": ("out",),
     "pyfect.batching.TypedRequest": ("out", "out", "out", "out"),
     "pyfect.brand.Brand": ("inv", "out"),

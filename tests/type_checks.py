@@ -73,6 +73,7 @@ from pyfect.ai import skill as ai_skill
 from pyfect.ai import tool as ai_tool
 from pyfect.ai import tool_ledger as ai_tool_ledger
 from pyfect.ai import toolkit as ai_toolkit
+from pyfect.ai import transcription_model as ai_tm
 from pyfect.ai.ai_error import AiError
 from pyfect.ai.amazon_bedrock import client as bedrock_client
 from pyfect.ai.amazon_bedrock import language_model as bedrock_lm
@@ -8668,6 +8669,49 @@ def check_ai_response_covariant(
 
     assert_type(wider(weather).tool_calls[0].name, Literal["Weather", "Clock"])
     assert_type(either(obj).value, int | str)
+
+
+def check_ai_transcription_model(audio: fx.Stream[bytes, KeyError, HttpClient]) -> None:
+    """Only the sliding strategy emits ``AudioDiscarded``; the audio's error
+    and requirements reach the stream."""
+    fmt = ai_tm.AudioFormat("pcm16", sample_rate=24000, channels=1)
+    assert_type(
+        ai_tm.transcribe_live(audio, format=fmt),
+        fx.Stream[
+            ai_tm.SegmentUpdate,
+            ai_error_module.AiError | KeyError,
+            HttpClient | ai_tm.TranscriptionModel,
+        ],
+    )
+    assert_type(
+        ai_tm.transcribe_live_buffered(
+            audio,
+            format=fmt,
+            max_duration="1 second",
+            strategy="sliding",
+            schedule=schedule.recurs(1),
+        ),
+        fx.Stream[
+            ai_tm.SegmentUpdate | ai_tm.AudioDiscarded,
+            ai_error_module.AiError | KeyError,
+            HttpClient | ai_tm.TranscriptionModel,
+        ],
+    )
+    assert_type(
+        ai_tm.transcribe_live_buffered(
+            audio,
+            format=fmt,
+            max_duration="1 second",
+            strategy="error",
+            schedule=schedule.recurs(1),
+        ),
+        fx.Stream[
+            ai_tm.SegmentUpdate,
+            ai_error_module.AiError | KeyError,
+            HttpClient | ai_tm.TranscriptionModel,
+        ],
+    )
+    ai_tm.transcribe(ai_tm.Recording(media_type="audio/wav", data=1))  # pyright: ignore[reportArgumentType]
 
 
 def check_protobuf() -> None:

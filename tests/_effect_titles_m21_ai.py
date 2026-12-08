@@ -40,13 +40,4 @@ TITLES: dict[str, tuple[str, ...]] = {
         "advertises tools capability, runs middleware and allowlist visibility, and maps errors",
         "wrapped services share server state and intercept tool sources",
     ),
-    "effect/test/ai/TranscriptionModel.test.ts": (
-        "transcribe defaults usage and metadata",
-        "transcribeLive fails when the provider only transcribes recordings",
-        "resends the audio received since the last final segment",
-        "sliding keeps a trailing partial frame when the buffer holds less than one frame",
-        "waits for a provider that has stopped taking audio",
-        "error fails when the buffer is full",
-        "does not restore the reconnect budget once the audio has ended",
-    ),
 }
