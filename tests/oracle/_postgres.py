@@ -184,6 +184,38 @@ def closing_listener():
     listener.close()
 
 
+class FlakyStartup:
+    """A TCP port whose first connection closes at once and whose later ones
+    answer the startup with a FATAL ``28P01``; counts the connections.
+    Stands in for Effect's scripted ``stream`` factory."""
+
+    def __init__(self) -> None:
+        self.connections = 0
+        self._stack = contextlib.ExitStack()
+        self.port: int = self._stack.enter_context(serving(self._handle)).port
+
+    def _handle(self, conn: socket.socket, stopping: threading.Event) -> None:
+        self.connections += 1
+        if self.connections == 1:
+            return
+        while True:
+            # An SSLRequest or GSSENCRequest is refused; then comes the startup.
+            length = int.from_bytes(_read_exactly(conn, 4))
+            body = _read_exactly(conn, length - 4)
+            if length == 8 and int.from_bytes(body) in _ENCRYPTION_REQUESTS:
+                conn.sendall(b"N")
+                continue
+            break
+        fields = b"SFATAL\0C28P01\0Mpassword authentication failed\0\0"
+        conn.sendall(b"E" + (len(fields) + 4).to_bytes(4) + fields)
+
+    def close(self) -> None:
+        self._stack.close()
+
+
+_ENCRYPTION_REQUESTS = (80877103, 80877104)
+
+
 def refused_port() -> int:
     """A local port that refuses connections."""
     return _ports.refused_tcp_port()

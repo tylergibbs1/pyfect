@@ -28,6 +28,9 @@ from pyfect.redacted import Redacted
 if TYPE_CHECKING:
     from psycopg.adapt import AdaptersMap
 
+    from pyfect.schedule import Schedule
+    from pyfect.sql.error import SqlError
+
 type Password = Redacted[str] | Effect[Redacted[str]]
 """A static password, or an effect run for each connection attempt."""
 
@@ -123,6 +126,11 @@ class PgPoolConfig(PgClientConfig):
       (each is used at least once, so 0 means never reuse)
     - ``acquire_timeout``: bound waiting for a connection, opening one
       included (unbounded)
+    - ``connect_retry_schedule``: retry a checkout whose connect failed
+      while the error ``is_retryable`` (a socket error, ``connect_timeout``,
+      SQLSTATE class ``08``; not authentication), on this schedule.
+      Statements are never replayed; ``acquire_timeout`` bounds the retries
+      and their delays
     """
 
     min_connections: int = 0
@@ -130,6 +138,7 @@ class PgPoolConfig(PgClientConfig):
     idle_timeout: DurationInput = "60 seconds"
     connection_ttl: DurationInput | None = None
     acquire_timeout: DurationInput | None = None
+    connect_retry_schedule: Schedule[object, SqlError, Never, Never] | None = None
 
     def __post_init__(self) -> None:
         super(PgPoolConfig, self).__post_init__()

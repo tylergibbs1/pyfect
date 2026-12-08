@@ -1,7 +1,9 @@
 """Pools of PostgreSQL sessions (Effect's ``@effect/sql-pg`` ``PgPool``).
 
 Sessions open as they are needed, up to ``max_connections``, and close
-again down to ``min_connections`` after ``idle_timeout`` unused. A
+again down to ``min_connections`` after ``idle_timeout`` unused; with
+``connect_retry_schedule``, a checkout whose connect failed retryably
+tries again. A
 checkout skips (and replaces) a session that died, outlived its
 ``connection_ttl``, or had a cancel PostgreSQL did not confirm. Every
 checkout is exclusive.
@@ -267,12 +269,23 @@ def _make(config: PgPoolConfig, connects: _Connects) -> Effect[PgPoolService, Sq
             return False
         return now - opened_at.get(connection, now) >= ttl.to_seconds()
 
+    retry = config.connect_retry_schedule
+
     def slow_use() -> bool:
-        return ttl is not None or timeout is not None or any(c.needs_retire for c in opened_at)
+        return (
+            ttl is not None
+            or timeout is not None
+            or retry is not None
+            or any(c.needs_retire for c in opened_at)
+        )
 
     def build(pool: Pool[PgConnection, SqlError]) -> PgPoolService:
         holder.append(pool)
-        check_out = _Suspend(lambda: _check_out(pool, expired, connects))
+        check_out: Effect[PgConnection, SqlError, Scope] = _Suspend(
+            lambda: _check_out(pool, expired, connects)
+        )
+        if retry is not None:
+            check_out = check_out.retry(schedule=retry, while_=lambda error: error.is_retryable)
         return PgPoolService(
             config, pool, _with_timeout(check_out, timeout), slow_use, connects.hand_out
         )

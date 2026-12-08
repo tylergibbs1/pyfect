@@ -11,9 +11,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     "sql/pg/test/Persistence.integration.test.ts": (
         "starts from a table migrated by an owner connection",
     ),
-    "sql/pg/test/PgPool.in-process.test.ts": (
-        "connectRetrySchedule retries connect failures until one is not retryable",
-    ),
     "sql/pg/test/SqlEventJournal.integration.test.ts": (
         "a write waits for the journal lock held on another connection",
     ),

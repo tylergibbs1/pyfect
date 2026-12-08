@@ -49,7 +49,7 @@ pytest.importorskip("psycopg")
 from _gc_census import tracked_of
 
 import pyfect as fx
-from pyfect import redacted, scope, testing
+from pyfect import redacted, schedule, scope, testing
 from pyfect.cause import Interrupted
 from pyfect.exit import Failure
 from pyfect.pool import PoolStats
@@ -63,6 +63,7 @@ from pyfect.sql.statement import SpanPropagationEnabled
 from ._postgres import (
     CancelGate,
     ClosingListener,
+    FlakyStartup,
     PgServer,
     wait_until_active,
     wait_until_advisory_lock,
@@ -730,6 +731,29 @@ def test_reports_a_caller_owned_connect_failure_instead_of_retrying_indefinitely
     assert error.reason._tag == "ConnectionError"
     assert error.reason.operation == "connect"
     assert closing_listener.connections == 1
+
+
+@testing.live
+def test_connect_retry_schedule_retries_connect_failures_until_one_is_not_retryable():
+    """connectRetrySchedule retries connect failures until one is not retryable"""
+    server = FlakyStartup()
+
+    def body():
+        pool = yield from pg.pool.make(
+            pg.PgPoolConfig(
+                username="test",
+                host="127.0.0.1",
+                port=server.port,
+                ssl=False,
+                max_connections=1,
+                connect_retry_schedule=schedule.recurs(5),
+            )
+        )
+        error = yield from pool.get.flip()
+        assert error.reason._tag == "AuthenticationError"
+        assert server.connections == 2
+
+    yield from fx.gen(body).ensuring(fx.sync(server.close))
 
 
 @testing.effect
