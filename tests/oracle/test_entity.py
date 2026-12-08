@@ -20,8 +20,10 @@ from pyfect.cluster.entity import CurrentAddress, Entity, Replier, Request, make
 from pyfect.deferred import Deferred
 from pyfect.errors import Done
 from pyfect.queue import Dequeue, Queue
+from pyfect.rpc import TracingEnabled
 from pyfect.rpc import make as make_rpc
 from pyfect.scope import CloseableScope, Scope, add_finalizer, scoped
+from pyfect.tracer import NativeSpan, SpanRequest, Tracer
 
 from ._cluster_entities import (
     CallerId,
@@ -282,3 +284,114 @@ def test_replies_to_a_streaming_rpc_with_a_dequeue():
         assert (yield from _take_three(client)) == [1, 2, 3]
 
     yield from body.pipe(fx.provide(test_sharding_config))
+
+
+# --- Effect 4.2.1: replier.with_parent_span ------------------------------------------------
+# Effect 4.2.1 names entity server spans ``Type/Rpc`` (#11375), a rename that waits for 0.8.0;
+# these find the server span by its kind and RPC name instead.
+
+
+def _captured() -> tuple[list[NativeSpan], Tracer]:
+    spans: list[NativeSpan] = []
+
+    def make(request: SpanRequest) -> NativeSpan:
+        span = NativeSpan(request)
+        spans.append(span)
+        return span
+
+    return spans, Tracer(make)
+
+
+def _find(spans: list[NativeSpan], name: str, kind: str | None = None) -> NativeSpan:
+    found = [s for s in spans if name in s.name and (kind is None or s.kind == kind)]
+    assert found, f"no span {name!r} among {[s.name for s in spans]}"
+    return found[0]
+
+
+def _parent_id(span: NativeSpan) -> str | None:
+    return None if span.parent is None else span.parent.span_id
+
+
+class UnaryEntity(Entity, type="UnaryEntity"):
+    add_item = make_rpc("AddItem", success=S.String)
+
+
+class UntracedEntity(Entity, type="UntracedEntity"):
+    untraced = make_rpc("Untraced", success=S.String).annotate(TracingEnabled, "none")
+
+
+@testing.effect
+def test_runs_mailbox_work_under_the_request_server_span_via_replier_with_parent_span():
+    """runs mailbox work under the request server span via replier.withParentSpan"""
+    spans, tracer = _captured()
+
+    def unary(mailbox: Dequeue[Request[Any], Never], replier: Replier) -> fx.Effect[Never]:
+        @fx.gen
+        def loop():
+            while True:
+                request = yield from mailbox.take()
+                yield from fx.void.with_span("check stock").pipe(replier.with_parent_span(request))
+                yield from replier.succeed(request, "ok")
+
+        return loop
+
+    def streaming(mailbox: Dequeue[Request[Any], Never], replier: Replier) -> fx.Effect[Never]:
+        @fx.gen
+        def loop():
+            while True:
+                request = yield from mailbox.take()
+                queue = yield from Queue[int, Done].unbounded()
+                yield from replier.succeed(request, queue)
+                yield from (
+                    queue.offer(1).with_span("emit chunk").pipe(replier.with_parent_span(request))
+                )
+                yield from queue.end()
+
+        return loop
+
+    @fx.gen
+    def body():
+        unary_client = yield from (
+            yield from make_test_client(UnaryEntity, UnaryEntity.to_layer_queue(unary))
+        )("cart-1")
+        assert (yield from unary_client.add_item()) == "ok"
+        stream_client = yield from (
+            yield from make_test_client(StreamEntity, StreamEntity.to_layer_queue(streaming))
+        )("cart-1")
+        results: list[int] = []
+        yield from stream_client.watch().run_for_each(lambda n: fx.sync(lambda: results.append(n)))
+        assert results == [1]
+
+    yield from body.pipe(fx.provide(test_sharding_config)).with_tracer(tracer)
+    assert _parent_id(_find(spans, "check stock")) == _find(spans, "AddItem", "server").span_id
+    assert _parent_id(_find(spans, "emit chunk")) == _find(spans, "Watch", "server").span_id
+
+
+@testing.effect
+def test_leaves_the_effect_unchanged_when_request_tracing_is_disabled():
+    """leaves the effect unchanged when request tracing is disabled"""
+    spans, tracer = _captured()
+
+    def behaviour(mailbox: Dequeue[Request[Any], Never], replier: Replier) -> fx.Effect[Never]:
+        @fx.gen
+        def loop():
+            while True:
+                request = yield from mailbox.take()
+                yield from (
+                    fx.void.with_span("untraced work")
+                    .pipe(replier.with_parent_span(request))
+                    .with_span("mailbox")
+                )
+                yield from replier.succeed(request, "done")
+
+        return loop
+
+    @fx.gen
+    def body():
+        layer = UntracedEntity.to_layer_queue(behaviour)
+        client = yield from (yield from make_test_client(UntracedEntity, layer))("entity-1")
+        assert (yield from client.untraced()) == "done"
+
+    yield from body.pipe(fx.provide(test_sharding_config)).with_tracer(tracer)
+    assert not [s for s in spans if s.kind == "server"]
+    assert _parent_id(_find(spans, "untraced work")) == _find(spans, "mailbox").span_id

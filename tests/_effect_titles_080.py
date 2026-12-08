@@ -200,6 +200,15 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "does not pin a legacy HTTP session from a stateless subscription carrying its session header",  # noqa: E501
         ),
     },
+    # Cluster entity RPC spans are renamed from ``Cart.client.get`` / ``Cart.get`` to ``Cart/get``,
+    # ``rpc.method`` becomes ``Cart/get``, and ``entity.type`` / ``entity.id`` become
+    # ``effect.cluster.entity.type`` / ``effect.cluster.entity.id``: dashboards and alerts that
+    # filter on today's names would go blank.
+    11375: {
+        "effect/test/cluster/Sharding.test.ts": (
+            "qualifies client and server RPC spans with the entity type",
+        ),
+    },
     # An invalid primary value fails the parse instead of falling back to the alternate or its
     # default, so input a CLI accepted before is rejected.
     11527: {

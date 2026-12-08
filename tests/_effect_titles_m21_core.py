@@ -14,12 +14,7 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/cluster/ClusterWorkflowEngine.test.ts": (
         "wakes a polling parent only after a discarded child's result is saved",
     ),
-    "effect/test/cluster/Entity.test.ts": (
-        "runs mailbox work under the request server span via replier.withParentSpan",
-        "leaves the effect unchanged when request tracing is disabled",
-    ),
     "effect/test/cluster/Sharding.test.ts": (
-        "qualifies client and server RPC spans with the entity type",
         "completes a request sent as the idle reaper wakes at every interleaving",
         "does not schedule reaper sleeps while idle and resumes eviction when an entity activates",
     ),
