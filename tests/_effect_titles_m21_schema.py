@@ -61,11 +61,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "fails with the document index of an unsupported value",
         "fails for a stream that is not iterable",
     ),
-    "effect/test/schema/Schema.test.ts": (
-        "key decoding defaults only evaluate the default for an absent key",
-        "preserves an encoded undefined when the key is present",
-        "preserves undefined when the inner schema decodes a present value to undefined",
-    ),
     "effect/test/schema/SchemaAOTCompiler.test.ts": (
         "preserves registered dependencies in both directions without initializing them",
         "replaces dependencies only when explicitly targeted: \u0000",

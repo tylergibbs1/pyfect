@@ -24,6 +24,11 @@ Omitted:
   ``optional``.
 - "decodeTo as composition", "encodeTo as composition": ported without the
   ``UndefinedOr(Number)`` field's ``undefined`` cases.
+
+Effect 4.2.1 (#11356) applies key decoding defaults only to an absent key, as
+pyfect always has; its three titles are ported with ``None`` for ``undefined``
+(``UndefinedOr(String)`` is ``Union(String, Undefined)``, ``OptionFromUndefinedOr``
+is ``OptionFromNullOr``).
 """
 
 from __future__ import annotations
@@ -341,6 +346,77 @@ class _ANumber(TypedDict):
 
 class _Nested(TypedDict):
     a: _ANumber
+
+
+class _Name(TypedDict):
+    name: str | None
+
+
+class _OptionalName(TypedDict):
+    name: Option[str]
+
+
+class _MaybeA(TypedDict):
+    a: str | None
+
+
+def test_key_decoding_defaults_only_evaluate_the_default_for_an_absent_key():
+    """key decoding defaults only evaluate the default for an absent key"""
+    field = S.Union(S.String, S.Undefined)
+    for with_default in (S.with_decoding_default_key, S.with_decoding_default_type_key):
+        defaults = 0
+
+        def guest() -> str:
+            nonlocal defaults
+            defaults += 1
+            return "guest"
+
+        schema = S.Struct(_Name, name=field.pipe(with_default(fx.sync(guest))))
+        decode = S.decode_unknown_sync(schema)
+        value: _Name = {"name": None}
+        encoded = S.encode_sync(schema)(value)
+
+        assert "name" in encoded
+        assert encoded == value
+        assert decode(encoded) == value
+        assert decode({"name": "Alice"}) == {"name": "Alice"}
+        assert defaults == 0
+        assert decode({}) == {"name": "guest"}
+        assert defaults == 1
+
+
+def test_with_decoding_default_key_preserves_an_encoded_undefined_when_the_key_is_present():
+    """withDecodingDefaultKey / preserves an encoded undefined when the key is present"""
+    schema = S.Struct(
+        _OptionalName,
+        name=S.OptionFromNullOr(S.String).pipe(S.with_decoding_default_key(fx.succeed("guest"))),
+    )
+    decode = S.decode_unknown_sync(schema)
+    value: _OptionalName = {"name": None}
+    encoded = S.encode_sync(schema)(value)
+
+    assert decode({}) == {"name": Some("guest")}
+    assert "name" in encoded
+    assert encoded["name"] is None
+    assert decode(encoded) == value
+
+
+def test_with_decoding_default_type_key_preserves_undefined_when_the_inner_schema_decodes_a_present_value_to_undefined():  # noqa: E501
+    """withDecodingDefaultTypeKey / preserves undefined when the inner schema decodes a present value to undefined"""  # noqa: E501
+    field = S.String.pipe(
+        S.decode_to(
+            S.Union(S.String, S.Undefined),
+            T.Transformation(
+                G.transform(lambda value: None if value == "" else value),
+                G.transform(lambda value: "" if value is None else value.upper()),
+            ),
+        )
+    ).pipe(S.with_decoding_default_type_key(fx.succeed("guest")))
+    asserts = SchemaAsserts(S.Struct(_MaybeA, a=field))
+    asserts.decoding().succeed({}, {"a": "guest"})
+    asserts.decoding().succeed({"a": ""}, {"a": None})
+    asserts.encoding().succeed({"a": None}, {"a": ""})
+    asserts.encoding().succeed({"a": "guest"}, {"a": "GUEST"})
 
 
 def _one() -> S.DecodeToSchema[float, str]:
