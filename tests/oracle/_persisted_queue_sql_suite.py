@@ -4,9 +4,10 @@ driver runs, as a class a test module subclasses with ``make_client``.
 
 They measure with the test process's clock, which the database clock can
 trail by a few milliseconds (SQL Server's ``SYSDATETIME()`` advances in
-coarse ticks), so the delay checks allow ``CLOCK_TOLERANCE``; the claim
-titles keep the stores' lock refreshes on the TestClock (Effect's
-``TestClock.withLive`` around the waits only). Durations are seconds.
+coarse ticks), so the delay checks allow ``CLOCK_TOLERANCE``. The claim
+titles expire a lock by backdating it, never by waiting for the database's
+clock, and renew locks only when they adjust the TestClock (Effect's
+``TestClock.withLive`` around the waits only).
 """
 
 from __future__ import annotations
@@ -21,10 +22,8 @@ from pyfect import schedule, testing
 from pyfect import schema as S
 from pyfect.clock import now_nanos
 from pyfect.duration import Input as DurationInput
-from pyfect.duration import seconds
 from pyfect.latch import Latch
 from pyfect.persistence import persisted_queue as pq
-from pyfect.persistence.persisted_queue._sql_statements import Dialect
 from pyfect.sql import SqlClient
 
 type Body = Any
@@ -75,27 +74,6 @@ def make_ownership_queue(table_name: str) -> Generator[Any, Any, pq.PersistedQue
     return (
         yield from factory.make(name=table_name, schema=S.String, retry_schedule=schedule.spaced(0))
     )
-
-
-def claims_expired(table_name: str) -> fx.Effect[None, Any, Any]:
-    """Waits, on the live clock, until the database's own clock has expired a
-    claim of ``table_name`` (``make_ownership_queue``'s 1 s lock, by the
-    predicate a take claims with): at most 2 s, as timestamps may be whole
-    seconds."""
-
-    def body():
-        sql = yield from SqlClient()
-        expired = Dialect(sql).seconds_ago(seconds(1))
-        while not (
-            yield from sql(
-                "SELECT sequence FROM {} WHERE acquired_at < {}",
-                sql.identifier(table_name),
-                expired,
-            )
-        ):
-            yield from fx.sleep("20 millis")
-
-    return testing.with_live(fx.gen(body).timeout("3 seconds"))
 
 
 def _succeed[A](value: A, _meta: pq.Metadata) -> fx.Effect[A]:
@@ -260,9 +238,13 @@ class PersistedQueueSqlSuite:
         ${sameStore ? "the same" : "another"} store"""
 
         def body():
+            sql = (yield from SqlClient()).without_transforms()
             table_name = f"effect_queue_stale_{settlement}_{'same' if same_store else 'other'}"
+            table = sql.identifier(table_name)
             stale = yield from make_ownership_queue(table_name)
             queue = stale if same_store else (yield from make_ownership_queue(table_name))
+            expire_lock = sql("UPDATE {} SET acquired_at = '2000-01-01 00:00:00'", table)
+            live_locks = sql("SELECT id FROM {} WHERE acquired_at > '2000-01-01 00:00:00'", table)
             yield from stale.offer("job", id="job-1")
 
             a_taken = Latch()
@@ -274,10 +256,7 @@ class PersistedQueueSqlSuite:
 
             a_fiber = yield from stale.take(a).fork_scoped()
             yield from testing.with_live(a_taken.wait().timeout("5 seconds"))
-
-            # refreshes stay paused on the TestClock while the live database
-            # clock expires the lock, whole-second timestamps included
-            yield from claims_expired(table_name)
+            yield from expire_lock
 
             b_taken = Latch()
 
@@ -289,26 +268,28 @@ class PersistedQueueSqlSuite:
             replacement = yield from queue.take(b).fork_scoped()
             yield from testing.with_live(b_taken.wait().timeout("5 seconds"))
 
-            # resume refreshes for the replacement before the stale settlement
-            yield from (
-                testing.with_live(fx.sleep("100 millis"))
-                .and_then(testing.adjust("100 millis"))
-                .forever()
-                .fork_scoped()
-            )
             yield from a_release.open()
             yield from a_fiber.await_exit()
 
-            duplicate = yield from queue.take(
-                lambda value, meta: fx.succeed((value, meta.id, meta.attempts))
-            ).fork_scoped()
-            # longer than lock_expiration: the stale settlement must neither
-            # release the replacement nor unregister its lock refresh
-            yield from testing.with_live(fx.sleep("1500 millis"))
-            assert duplicate.poll_unsafe() is None
+            # A cleared acquired_at would allow another take despite acquired_by.
+            assert len((yield from live_locks)) == 1
 
+            # Refreshing the backdated lock proves the replacement is still registered.
+            yield from expire_lock
+            rounds = 0
+            while not (yield from live_locks):
+                assert rounds < 100, "the replacement's lock was not refreshed"
+                rounds += 1
+                yield from testing.adjust("100 millis")
+                yield from testing.with_live(fx.sleep("50 millis"))
+
+            # Interrupting the replacement must return the job without consuming an attempt.
             yield from replacement.interrupt()
-            redelivered = yield from testing.with_live(duplicate.join().timeout("5 seconds"))
+            redelivered = yield from testing.with_live(
+                queue.take(lambda value, meta: fx.succeed((value, meta.id, meta.attempts))).timeout(
+                    "5 seconds"
+                )
+            )
             assert redelivered == ("job", "job-1", 2)
 
         self.run(body, live=False)
