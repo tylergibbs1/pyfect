@@ -39,7 +39,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "rejects a plain scalar continuing after a comment on a document start line",
             "rejects %s with parse and parseAll",
             "resolves plain scalars with the core schema",
-            "rejects a tab before a %s",
             "rejects a sequence on the %s",
             "rejects a document whose merges copy more than 100,000 keys",
             "rejects content that does not match %s in %j",

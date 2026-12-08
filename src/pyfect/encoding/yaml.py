@@ -17,9 +17,9 @@ collection's closing bracket may sit at its parent's indentation. ``parse``
 reads one document, ``parse_all`` a stream of them separated by ``---`` and
 ``...``, each with its own anchors.
 
-Not supported: multiline quoted scalars in flow collections, explicit keys,
-recursive aliases, and (until pyfect 0.8.0, which follows Effect 4.2 there) tags,
-which stay text, and directives, which are skipped. Mapping keys are strings.
+Not supported: explicit keys, recursive aliases, and (until pyfect 0.8.0,
+which follows Effect 4.2 there) tags, which stay text, and directives, which
+are skipped. Mapping keys are strings.
 Malformed or unsupported text raises ``ValueError`` (``parse``) or is an
 ``EncodingError`` (``parse_all``).
 """
@@ -81,6 +81,7 @@ _ESCAPES = {
     "a": "\x07",
     "b": "\b",
     "t": "\t",
+    "\t": "\t",
     "n": "\n",
     "v": "\v",
     "f": "\f",
@@ -125,10 +126,13 @@ def _closing_quote(text: str, quote: str, start: int) -> int:
     return -1
 
 
-def _find_indicator(text: str, indicator: str, depth: int = 0) -> int:  # noqa: PLR0912
+def _find_indicator(  # noqa: PLR0912
+    text: str, indicator: str, depth: int = 0, *, token_start: bool = True
+) -> int:
     """Where ``indicator`` (``:`` or ``#``) is outside quotes and, for
-    ``:``, outside flow collections; ``depth`` collections are already open."""
-    token_start = True
+    ``:``, outside flow collections; ``depth`` collections are already open.
+    Without ``token_start``, ``text`` continues a plain scalar, so a quote
+    at its start is text."""
     index = 0
     while index < len(text):
         character = text[index]
@@ -162,8 +166,8 @@ def _find_indicator(text: str, indicator: str, depth: int = 0) -> int:  # noqa: 
     return -1
 
 
-def _strip_comment(text: str, depth: int = 0) -> str:
-    index = _find_indicator(text, "#", depth)
+def _strip_comment(text: str, depth: int = 0, *, token_start: bool = True) -> str:
+    index = _find_indicator(text, "#", depth, token_start=token_start)
     return text if index == -1 else trim_end(text[:index])
 
 
@@ -172,7 +176,8 @@ def _mapping_separator(text: str) -> int:
 
 
 def _is_sequence_entry(text: str) -> bool:
-    return text == "-" or text.startswith("- ")
+    """A ``-`` that a space, a tab or the end of the line follows (YAML 1.2.2 §§6.2, 8.2.1)."""
+    return text == "-" or text.startswith(("- ", "-\t"))
 
 
 def _fold_line_break(blank_lines: int) -> str:
@@ -208,6 +213,27 @@ def _trim_folded_end(line: str, quote: str) -> str:
         return line
     escaped = quote == '"' and _ends_with_escape(line[:end])
     return line[: end + (1 if escaped else 0)]
+
+
+def _fold_quoted(lines: list[str], quote: str) -> str:
+    """A quoted scalar's source from its lines, the first from its opening quote and the
+    last through its closing one, with each line break folded as a block value's are."""
+    output: list[str] = []
+    current = lines[0]
+    index = 1
+    while index < len(lines):
+        if quote == '"' and _ends_with_escape(current):
+            output.append(current[:-1])
+        else:
+            blank_lines = 0
+            while index < len(lines) - 1 and not trim(lines[index]):
+                blank_lines += 1
+                index += 1
+            output.append(_trim_folded_end(current, quote) + _fold_line_break(blank_lines))
+        current = trim_start(lines[index])
+        index += 1
+    output.append(current)
+    return "".join(output)
 
 
 def _parse_double_quoted(text: str) -> str:
@@ -351,6 +377,17 @@ def _fold_block(content: list[str]) -> str:
     return output
 
 
+class _Continuation(Enum):
+    """What the next line of a flow collection continues, which decides how it is read."""
+
+    TOKEN = "token"
+    """Anything but the two below: its comment is stripped."""
+    PLAIN = "plain"
+    """A plain scalar: a quote at its start is text, so a comment after it still ends it."""
+    QUOTED = "quoted"
+    """A quoted scalar: the line is read raw, and must be more indented than the parent."""
+
+
 class _PlainEnd(Enum):
     """Where a plain scalar in a flow collection ends, besides a ``:`` that separates a pair:
     the characters that end it."""
@@ -361,7 +398,10 @@ class _PlainEnd(Enum):
 
 class _FlowParser:
     def __init__(
-        self, text: str, anchors: dict[str, object], next_line: Callable[[int], str | None]
+        self,
+        text: str,
+        anchors: dict[str, object],
+        next_line: Callable[[int, _Continuation], str | None],
     ) -> None:
         # The line being read: lines already read are dropped (``_dropped`` counts their
         # characters), so a collection over many lines is not copied once per line.
@@ -374,6 +414,8 @@ class _FlowParser:
         # The pieces of the token ``_read_until`` is reading, from lines already dropped
         self._token: list[str] | None = None
         self._token_start = 0
+        # Whether the token being read is a plain scalar
+        self._plain = False
 
     @property
     def held(self) -> int:
@@ -414,7 +456,7 @@ class _FlowParser:
             value = self._value()
             self._anchors[name] = value
             return value
-        return _parse_scalar(trim(_fold_flow_lines(self._read_until(_FLOW_SCALAR_END))))
+        return _parse_scalar(trim(_fold_flow_lines(self._read_until(_FLOW_SCALAR_END, plain=True))))
 
     def _close(self, bracket: str) -> bool:
         self._skip_whitespace()
@@ -507,6 +549,7 @@ class _FlowParser:
         before a flow collection or a quote, or with no ending ``:`` after it on its line."""
         pieces: list[str] = []
         self._token, self._token_start = pieces, self._index
+        self._plain = True
         at_colon = False
         first_colon = end is _PlainEnd.KEY
         while True:
@@ -521,7 +564,7 @@ class _FlowParser:
                     break
                 first_colon = False
             self._index += 1
-        self._token = None
+        self._token, self._plain = None, False
         pieces.append(self._input[self._token_start : self._index])
         return trim(_fold_flow_lines("".join(pieces))), at_colon
 
@@ -539,19 +582,39 @@ class _FlowParser:
         return True
 
     def _read_quoted(self, quote: str) -> str:
+        """A quoted scalar's source, its line breaks folded (YAML 1.2.2 §7.3), one line at a
+        time: the rest of its closing line becomes the line being read, comment stripped."""
         start = self._index
         end = _closing_quote(self._input, quote, start + 1)
-        if end == -1:
-            self._fail("Unterminated quoted scalar")
+        if end != -1:
+            self._index = end + 1
+            return self._input[start : self._index]
+        lines = [self._input[start:]]
+        while True:
+            line = self._next_line(self._depth, _Continuation.QUOTED) if self._depth else None
+            if line is None:
+                self._fail("Unterminated quoted scalar")
+            self._dropped += len(self._input) + 1
+            end = _closing_quote(line, quote, 0)
+            if end != -1:
+                break
+            self._input = line
+            lines.append(line)
+        lines.append(line[: end + 1])
+        rest = line[end + 1 :]
+        self._input = line[: end + 1] + (
+            rest if rest.startswith("#") else _strip_comment(rest, self._depth)
+        )
         self._index = end + 1
-        return self._input[start : self._index]
+        return _fold_quoted(lines, quote)
 
-    def _read_until(self, stop: re.Pattern[str]) -> str:
+    def _read_until(self, stop: re.Pattern[str], *, plain: bool = False) -> str:
         pieces: list[str] = []
         self._token, self._token_start = pieces, self._index
+        self._plain = plain
         while not stop.match(self._peek()) and self._index < len(self._input):
             self._index += 1
-        self._token = None
+        self._token, self._plain = None, False
         pieces.append(self._input[self._token_start : self._index])
         return "".join(pieces)
 
@@ -567,7 +630,8 @@ class _FlowParser:
     def _peek(self) -> str:
         # Inside a collection, the end of the line continues on the next line.
         if self._index == len(self._input) and self._depth > 0:
-            line = self._next_line(self._depth)
+            continuation = _Continuation.PLAIN if self._plain else _Continuation.TOKEN
+            line = self._next_line(self._depth, continuation)
             if line is not None:
                 if self._token is not None:
                     self._token.append(self._input[self._token_start :])
@@ -675,7 +739,7 @@ class _Parser:
         while _is_space(text[start : start + 1]):
             start += 1
         offset = start - dash
-        if text.startswith("-", start) and text[start + 1 : start + 2] in ("", " "):
+        if _is_sequence_entry(text[start : start + 2]):
             if "\t" in text[dash + 1 : start]:
                 self._fail(line, "Tabs cannot be used for YAML indentation")
             output.append(with_fresh_stack(lambda: self._sequence(indent + offset, (line, start))))
@@ -728,29 +792,35 @@ class _Parser:
                 raise ValueError(f"Unknown YAML alias '*{name}'")
             return self._anchors[name]
         if text.startswith(("[", "{")):
-            return self._flow_value(text, parent_indent)
+            # Untrimmed: an escaped space may end a quoted scalar's first line.
+            return self._flow_value(value, parent_indent)
         return self._plain_value(text, parent_indent)
 
     def _flow_value(self, text: str, parent_indent: int) -> object:
-        def next_line(depth: int) -> str | None:
+        def next_line(depth: int, continuation: _Continuation) -> str | None:
             following = self._line(self._index)
             if following is None:
                 return None
             # Continuation lines are more indented than the parent; a closing
-            # bracket may sit at its indentation.
-            content = len(trim(following.text)) > 0
+            # bracket may sit at its indentation, but not inside a quoted scalar.
+            quoted = continuation is _Continuation.QUOTED
+            content = len(trim(following.raw if quoted else following.text)) > 0
             if content and following.indent < parent_indent:
                 return None
             if (
                 content
                 and following.indent == parent_indent
-                and not _CLOSE_BRACKET.match(following.text)
+                and (quoted or not _CLOSE_BRACKET.match(following.text))
             ):
                 return None
             self._index += 1
+            line = following.raw[following.indent :]
+            if quoted:
+                return line
             # Strip comments again knowing the open collections, so a quoted
             # ``#`` after a comma is kept.
-            return _strip_comment(following.raw[following.indent :], depth)
+            plain = continuation is _Continuation.PLAIN
+            return _strip_comment(line, depth, token_start=not plain)
 
         return _FlowParser(text, self._anchors, next_line).parse()
 

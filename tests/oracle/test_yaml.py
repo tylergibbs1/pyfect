@@ -360,6 +360,11 @@ _FLOW_SCALARS = [
         "Deploy  it",
     ),
     (
+        "escaped literal tab before a folded break",
+        'description: "Deploy\\\t\n  it"\n',
+        "Deploy\t it",
+    ),
+    (
         "escaped break followed by multiple blank lines",
         'description: "Deploy\\\n\n\n  it"\n',
         "Deploy\nit",
@@ -448,6 +453,44 @@ def test_folds_plain_sequence_items():
             {"a": [1, "a # b"]},
         ),
         ("multiline plain values", "a: [b\n  c, d\n\n  e]\n", {"a": ["b c", "d\ne"]}),
+        (
+            "multiline quoted items",
+            "a: [\"x\n  y\", 'p\n\n  q']\nb: 1\n",
+            {"a": ["x y", "p\nq"], "b": 1},
+        ),
+        (
+            "multiline quoted keys and values",
+            "a: {k: \"v\n  w\", 'k2\n  x': 1}\n",
+            {"a": {"k": "v w", "k2 x": 1}},
+        ),
+        ("escaped line break in a quoted item", 'a: ["x\\\n  y"]\n', {"a": ["xy"]}),
+        (
+            "escaped trailing space before a quoted line break",
+            'a: ["x\\ \n  y"]\n',
+            {"a": ["x  y"]},
+        ),
+        (
+            "escaped literal tab before a quoted line break",
+            'a: ["x\\\t\n  y"]\n',
+            {"a": ["x\t y"]},
+        ),
+        ("hash on a quoted continuation line", 'a: ["x\n  # y"]\n', {"a": ["x # y"]}),
+        ("escaped single quote across lines", "a: ['it''s\n  ok']\n", {"a": ["it's ok"]}),
+        ("white space around a quoted line break", 'a: ["x  \n  \ty"]\n', {"a": ["x y"]}),
+        (
+            "quoted continuation at the collection's indentation",
+            'a:\n  ["x\n  y"]\n',
+            {"a": ["x y"]},
+        ),
+        ("single quote starting a plain continuation", "a: [b\n  'c # end\n  ]\n", {"a": ["b 'c"]}),
+        (
+            "double quote starting a plain continuation",
+            'a: [b\n  "c # end\n  ]\n',
+            {"a": ['b "c']},
+        ),
+        ("comma on the line after a comment", "a: [b # end\n  , c]\n", {"a": ["b", "c"]}),
+        ("quoted item on the line after a comma", "a: [b,\n  'c # d']\n", {"a": ["b", "c # d"]}),
+        ("quoted value on the line after its key", "a: {k:\n  'v # x'}\n", {"a": {"k": "v # x"}}),
     ],
 )
 def test_multiline_flow_collections_parses(name: str, source: str, expected: object):
@@ -461,6 +504,10 @@ def test_multiline_flow_collections_parses(name: str, source: str, expected: obj
         ("continuation at the parent indentation", "a: {\nb: 1 }\n"),
         ("unterminated collection before a sibling key", "a: [1,\n  2\nb: 3\n"),
         ("content after the closing bracket", "a: [1,\n  2] extra\n"),
+        ("quoted continuation at the parent indentation", 'a: ["x\ny"]\n'),
+        ("unterminated multiline quoted item", 'a: ["x\n  y]\n'),
+        ("quoted hash at the parent indentation", 'a: ["x\n# y"]\n'),
+        ("quoted bracket at the parent indentation", 'a: ["x\n]y"]\n'),
     ],
 )
 def test_multiline_flow_collections_rejects(name: str, source: str):
@@ -956,3 +1003,37 @@ def test_reads_before_an_adjacent_colon_as_a_plain_key_in(source: str, expected:
     """reads ? before an adjacent colon as a plain key in %j"""
     assert yaml.parse(source) == expected
     assert _parse_all(source) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "expected"),
+    [
+        ("a root entry", "-\t1\n", [1]),
+        ("a later entry", "- 1\n-\t2\n", [1, 2]),
+        ("an empty entry", "-\t\n- 2\n", [None, 2]),
+        ("an indentless mapping value", "a:\n-\t1\n", {"a": [1]}),
+        ("a compact nested entry", "- -\t1\n", [[1]]),
+    ],
+)
+def test_tab_after_a_sequence_dash_parses(name: str, source: str, expected: object):
+    """tab after a sequence dash parses %s"""
+    assert yaml.parse(source) == expected, name
+
+
+@pytest.mark.parametrize(
+    ("name", "source"), [("compact nested sequence", "-\t- 1\n"), ("compact mapping", "-\tk: v\n")]
+)
+def test_rejects_a_tab_before_a(name: str, source: str):
+    """rejects a tab before a %s"""
+    with pytest.raises(ValueError, match="Tabs cannot be used for YAML indentation"):
+        yaml.parse(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["a: [b # end\n  c]\n", "a: [b\n  # end\n  c]\n", "a: {b # end\n  c: 1}\n", "a: [- 1]\n"],
+)
+def test_keeps_pyfect_0_7_flow_continuations_and_dashes(source: str):
+    """(pyfect) until 0.8.0 a plain flow scalar may continue after a comment and start with
+    ``- ``, which Effect 4.2 refuses"""
+    yaml.parse(source)
