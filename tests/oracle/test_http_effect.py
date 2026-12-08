@@ -129,6 +129,42 @@ def test_propagates_a_handler_failure_through_middleware_to_request_and_forked_s
         assert cause.squash() is error
 
 
+@pytest.mark.parametrize("outcome", ["app fails", "middleware skips the app"])
+def test_runs_a_failing_pre_response_handler_once_and_sends_a_500(outcome: str) -> None:
+    """runs a failing pre-response handler once and sends a 500 when the %s"""
+    calls: list[int] = []
+    sent: list[int] = []
+
+    def failing(_request: object, _response: HttpServerResponse) -> fx.Effect[HttpServerResponse]:
+        calls.append(1)
+        raise RuntimeError("hook failed")
+
+    hook = http_effect.append_pre_response_handler(failing)
+
+    def write(_request: object, response: HttpServerResponse) -> fx.Effect[None]:
+        return effect.sync(lambda: sent.append(response.status))
+
+    app: fx.Effect[HttpServerResponse, str, Any] = (
+        hook.and_then(effect.fail("app failed"))
+        if outcome == "app fails"
+        else effect.succeed(server_response.empty())
+    )
+
+    def skip_app(
+        _app: fx.Effect[HttpServerResponse, Any, Any],
+    ) -> fx.Effect[HttpServerResponse, Never, Any]:
+        return hook.map(lambda _: server_response.empty(status=429))
+
+    _in_request(
+        http_effect.to_handled(
+            app,
+            write,
+            skip_app if outcome == "middleware skips the app" else lambda handler: handler,
+        )
+    )
+    assert (len(calls), sent) == (1, [500])
+
+
 # --- toWebHandler -------------------------------------------------------------
 
 

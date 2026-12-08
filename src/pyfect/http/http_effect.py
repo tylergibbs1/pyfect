@@ -17,6 +17,7 @@ from typing import Any, Never
 
 from pyfect._core import Effect, _WithFiber
 from pyfect._effect_args import require_effect
+from pyfect._effect_resources import _call_user
 from pyfect._fiber import Fiber
 from pyfect._primitives import _Locally
 from pyfect.cause import Cause
@@ -54,8 +55,10 @@ def _send[EH, RH](
     handle_response: ResponseHandler[EH, RH],
 ) -> Effect[HttpServerResponse, EH | HttpServerError, RH]:
     """Apply the pre-response handlers, then write; the result is what was
-    sent."""
+    sent. The handlers are taken off the request first, so recovering from
+    their failure can't run them again."""
     handler = state.pre_response_handler
+    state.pre_response_handler = None
 
     def write(changed: HttpServerResponse) -> Effect[HttpServerResponse, EH, RH]:
         state.handled = True
@@ -65,7 +68,41 @@ def _send[EH, RH](
 
     if handler is None:
         return write(response)
-    return handler(request, response).flat_map(write)
+    return _call_user(handler, request, response).flat_map(write)
+
+
+def _send_unhandled(
+    fiber: Fiber[Any, Any],
+    state: RequestState,
+    request: ServerRequest,
+    response: HttpServerResponse,
+    handle_response: ResponseHandler[Any, Any],
+) -> Effect[object, Any, Any]:
+    """Send a response the middleware gave; a failed pre-response handler becomes an error
+    response, and a failed write is never retried. (Module level, with ``_send_cause``, so
+    the two don't hold each other through closure cells.)"""
+
+    def recover(cause: Cause[Any]) -> Effect[object, Any, Any]:
+        if state.handled:
+            return fail_cause(cause)
+        report_unsafe(fiber, cause)
+        return _send_cause(fiber, state, request, cause, handle_response)
+
+    return _send(state, request, response, handle_response).catch_cause(recover)
+
+
+def _send_cause(
+    fiber: Fiber[Any, Any],
+    state: RequestState,
+    request: ServerRequest,
+    cause: Cause[Any],
+    handle_response: ResponseHandler[Any, Any],
+) -> Effect[object, Any, Any]:
+    """Send the response ``cause`` renders, or an empty 500 if rendering fails."""
+    return cause_response(cause).match_cause_effect(
+        on_failure=lambda _: handle_response(request, empty(status=500)),
+        on_success=lambda pair: _send_unhandled(fiber, state, request, pair[0], handle_response),
+    )
 
 
 def to_handled[E, R, EH = Never, RH = Never](
@@ -107,23 +144,22 @@ def to_handled[E, R, EH = Never, RH = Never](
             handled = responded if skip_tracer else tracer(responded)
         else:
 
-            def middleware_failed(cause: Cause[Any]) -> Effect[None, Any, Any]:
+            def middleware_failed(cause: Cause[Any]) -> Effect[object, Any, Any]:
                 report_unsafe(fiber, cause)
-                if state.handled:
-                    return void
-
-                def write(pair: tuple[HttpServerResponse, Cause[Any]]) -> Effect[None, Any, Any]:
-                    return handle_response(request, pair[0]).as_void()
-
-                return cause_response(cause).match_cause_effect(
-                    on_failure=lambda _: handle_response(request, empty(status=500)).as_void(),
-                    on_success=write,
+                return (
+                    void
+                    if state.handled
+                    else _send_cause(fiber, state, request, cause, handle_response)
                 )
 
-            def middleware_succeeded(response: HttpServerResponse) -> Effect[None, Any, Any]:
-                if state.handled:
-                    return void
-                return handle_response(request, response).as_void()
+            def middleware_succeeded(response: HttpServerResponse) -> Effect[object, Any, Any]:
+                # The middleware may answer without running the app: its response gets the
+                # pre-response handlers too.
+                return (
+                    void
+                    if state.handled
+                    else _send_unhandled(fiber, state, request, response, handle_response)
+                )
 
             handled = tracer(middleware(responded)).match_cause_effect(
                 on_failure=middleware_failed, on_success=middleware_succeeded

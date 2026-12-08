@@ -11,9 +11,7 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/http/HttpClient.test.ts": (
         "carries the request and the original store failure in a TransportError",
     ),
-    "effect/test/http/HttpEffect.test.ts": (
-        "runs a failing pre-response handler once and sends a 500 when the %s",
-    ),
+    "effect/test/http/HttpEffect.test.ts": (),
     "effect/test/http/HttpMiddleware.test.ts": (
         "admits requests within the quota and rejects the rest without running the app",
         "omits time headers when the window never resets",
