@@ -552,3 +552,29 @@ def test_rejects_an_upgrade(make: Any, message: str) -> None:
     """HttpApiEndpoint WithHeaders schemas / Upgrade / rejects an upgrade $name"""
     with pytest.raises(ValueError, match=message):
         make()
+
+
+def test_path_params_allow_omitted_params_regex_slashes_suffixes_and_open_schemas() -> None:
+    """HttpApiEndpoint path parameter validation / allows omitted params, regex slashes, literal suffixes, mid-segment placeholders, and open schemas"""  # noqa: E501
+    id_ = struct({"id": S.String})
+    empty = struct({})
+    ep.get("raw", "/users/:id").prefix("/tenants/:tenantId")
+    ep.get("regexSlash", "/:id([^/:x.]+)", params=id_)
+    ep.post("resolve", "/offers:resolve", params=empty)
+    ep.post("wait", "/operations/:id:wait", params=id_)
+    ep.get("ext", "/file.:ext", params=empty)
+    ep.get("compound", "/:a-:b", params=struct({"a": S.String}))
+    ep.get("escaped", "/users/::literal", params=empty)
+    ep.get("nonWord", "/x/:a$b", params=empty)
+    ep.get("wildcard", "/*", params=empty)
+    ep.get("record", "/users/:id", params=S.Record(S.String, S.String))
+    ep.get(
+        "patternedRecord",
+        "/users/:id",
+        params=S.Record(S.TemplateLiteral("x", S.String), S.String),
+    )
+    ep.get(
+        "union",
+        "/users/:a",
+        params=S.Union(struct({"a": S.String}), struct({"b": S.String})),
+    )

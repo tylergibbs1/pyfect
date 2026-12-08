@@ -22,14 +22,10 @@ TITLES: dict[str, tuple[str, ...]] = {
         "propagates store failures",
     ),
     "effect/test/httpapi/HttpApiBuilder.test.ts": (
-        "preserves omitted params for raw HttpRouter.RouteContext handlers",
         "adds Retry-After to a declared 429 from HttpMiddleware.rateLimit",
     ),
     "effect/test/httpapi/HttpApiClient.test.ts": (
         "keeps an outer endpoint's path redaction for an endpoint called from its middleware",
-    ),
-    "effect/test/httpapi/HttpApiEndpoint.test.ts": (
-        "allows omitted params, regex slashes, literal suffixes, mid-segment placeholders, and open schemas",  # noqa: E501
     ),
     "effect/test/rpc/RpcClient.test.ts": (
         "communicates with a plain JSON-RPC 2.0 peer over socket with strict serialization",

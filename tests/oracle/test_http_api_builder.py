@@ -521,6 +521,22 @@ def test_does_not_bind_a_non_word_schema_key_in_a_literal_client_path() -> None:
     assert r == {}
 
 
+def test_preserves_omitted_params_for_raw_route_context_handlers() -> None:
+    """HttpApiBuilder.handler / preserves omitted params for raw HttpRouter.RouteContext handlers"""
+    g = HttpApiGroup.make("users").add(ep.get("get", "/users/:id", success=S.String))
+    api = HttpApi.make("Api").add(g)
+    live = builder.group(
+        api,
+        g,
+        lambda h: h.handle(g.endpoints["get"])(
+            lambda _: router.RouteContext().map(lambda route: route.params.get("id") or "")
+        ),
+    )
+    exit_ = respond(api, live, WebRequest("http://localhost/users/42"))
+    assert isinstance(exit_, Success)
+    assert bytes(exit_.value.body.body) == b'"42"'
+
+
 def test_round_trips_a_query_request_body() -> None:
     """HttpApiBuilder.handler / round trips a QUERY request body"""
     p = struct({"query": S.String})
