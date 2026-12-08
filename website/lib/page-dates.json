@@ -4,8 +4,8 @@
     "sha256": "be5d178b2d98159813c0217c99ce1d9c9c6bf1e604f972be46722ef1e41deb68"
   },
   "ai": {
-    "date": "2026-11-26",
-    "sha256": "a58ac2703f83b30ce8ad0fb23dee416f2357368b1e1e3f4aad45bf242b24b93b"
+    "date": "2026-12-08",
+    "sha256": "070b4e97435e58a06802a1fbabad540b32a157a6ade4ac636289c5e775d2f12f"
   },
   "ai-budgets": {
     "date": "2026-11-25",
@@ -36,8 +36,8 @@
     "sha256": "ebec4c0842bb18a377860e7d08882d231e5af7c490b009907c96b34327e6c4f7"
   },
   "atoms": {
-    "date": "2026-11-25",
-    "sha256": "2ecaa84ccf14c2ab3c076a5b250f20ae48c7555892b27ec49c2a238545d62a64"
+    "date": "2026-12-08",
+    "sha256": "b9555ae373d3dcb00bb015bcd66829296f3c8785eb0a0988c2693f376cf3fee4"
   },
   "batching": {
     "date": "2026-11-25",
@@ -52,8 +52,8 @@
     "sha256": "99d8cc3a7e3a5e9b5751c2bf3cf88894e9fa7591827820e4a2cbfe8fd7357b76"
   },
   "chat-slack": {
-    "date": "2026-11-24",
-    "sha256": "a826d5bf78eea8afadca231c016a41a7ccffdd5bee00c7e34d23e384e7483bbe"
+    "date": "2026-12-08",
+    "sha256": "8429dc96ee7d1dca05b24a76e69a18e1d6565fd1bd494f4d552b757dd5489eff"
   },
   "chat-teams": {
     "date": "2026-11-24",
@@ -69,39 +69,39 @@
   },
   "cli": {
     "date": "2026-12-08",
-    "sha256": "bbdfcc97e353b9e51aee76a8e9c558a1f7312bb5dfba396a59afd8a3e025b677"
+    "sha256": "508662feb25a2bc4fe9d6490cb8540817fc5633b74d72e7f73b5f5d5007521b2"
   },
   "clickhouse": {
     "date": "2026-11-10",
     "sha256": "feca842cec5ad6063ad0134a43d9b97919541ceb0ca95ddee97365f978e20ecd"
   },
   "cluster": {
-    "date": "2026-11-25",
-    "sha256": "ce91a501e6716947e2912343745883e1be6e135efc8f4e57445f4a421bac3e88"
+    "date": "2026-12-08",
+    "sha256": "66402e50c11aff88640ca30b1877cc80661887dc4d2c7d8705c144650db4688e"
   },
   "concurrency": {
-    "date": "2026-11-30",
-    "sha256": "be5c0122f01c2d873f099ec12f72bb1065ecba9d878786f47c9eec8b71a1bf37"
+    "date": "2026-12-08",
+    "sha256": "f7a8a15c3079d5b5e6d248a6c4311dbe058702132964282328457ee84c32cdf0"
   },
   "config": {
     "date": "2026-11-25",
     "sha256": "bc043c437ceafddb832f22c602497192e5851f67efed5774bc77cbdc1f650de8"
   },
   "crypto": {
-    "date": "2026-11-24",
-    "sha256": "e5fb1d7a9cde09229e1441497197154a1377b9b1416f286d6772cb937fa03e9c"
+    "date": "2026-12-08",
+    "sha256": "89cee7b60a8fe648e18fcf9b09bee63d74f609c9be2f1628f39e924769e286e0"
   },
   "data-formats": {
-    "date": "2026-11-24",
-    "sha256": "5df80c378bb6570dcdedc4635e9fbc77549ebdaced1f7def098cf3b5e49a381f"
+    "date": "2026-12-08",
+    "sha256": "c31582e97c6bfe2f0730172753f296dc0426ea72cae3eb171ad5753f389aba65"
   },
   "devtools": {
     "date": "2026-11-25",
     "sha256": "13c97400a7cda8d1b72af4a1af90433ae8f25c7a040d8aa2b8043eff742289f6"
   },
   "effects": {
-    "date": "2026-11-30",
-    "sha256": "45f2b0ef5c0d8926929071e87fc06183c31d104dc0ed0fe3297a3eb3e7337d45"
+    "date": "2026-12-08",
+    "sha256": "80048ffb7cb66232494d0abb736d45ce6c96443b6f3531025adb2d70051c415d"
   },
   "errors": {
     "date": "2026-11-25",
@@ -124,24 +124,24 @@
     "sha256": "f68d94e118b16b4814daf23aab944ef7573e1d70edd7ade5766d50f901478dde"
   },
   "http-api": {
-    "date": "2026-11-26",
-    "sha256": "d05e6e29bd78a7a9f5b870f58e01d49299c06aa4f5245940b4f35e497508f609"
+    "date": "2026-12-08",
+    "sha256": "c20330fd1964d046cdb63ed8e454b7e51a0dd1795f7cbfc7b92d223b9ffde5f0"
   },
   "http-server": {
-    "date": "2026-11-27",
-    "sha256": "954c317e581b0bb31be0c1cb64b4c9a1048b20bd7856c14e29270a9d91325c63"
+    "date": "2026-12-08",
+    "sha256": "4c6c9c4f203904808f64ae3fd569139a0fb0be9a79a8260c109a762730936e0e"
   },
   "installation": {
     "date": "2026-11-25",
     "sha256": "54691b5e9b9594e182971aab9fcb2219a789993a39da060978795d5c9e705ed5"
   },
   "libsql": {
-    "date": "2026-11-25",
-    "sha256": "3e850a1c6e2d8e20dd485d1086b76bb60ce6c0e02ae053bce376c00b0be8d69c"
+    "date": "2026-12-08",
+    "sha256": "46d9a05b6061b0250c062e9de19b93e3a35aef36b54c04832986e220d5f90469"
   },
   "mcp": {
-    "date": "2026-12-01",
-    "sha256": "9c93031238209fa388bb3ca20365dd0019a67d406867e68a5968b40537926dd7"
+    "date": "2026-12-08",
+    "sha256": "8ae7616f68e38b43dd48839c0f2880b6618da4def5b6add064bfdfdf1e4cdfb5"
   },
   "models": {
     "date": "2026-11-14",
@@ -156,8 +156,8 @@
     "sha256": "6e774db7a47b539fb43e896e9c7183c73d7424c1419e598a00ab30120588c312"
   },
   "observability": {
-    "date": "2026-12-01",
-    "sha256": "9654195f7fc42ff4d3657e2fcba6db112a455bbec690f6fbb56d1bd2859dfbec"
+    "date": "2026-12-08",
+    "sha256": "6e7719444e912e3619647775819d0102515ff13cda25c1bebcdb02e39241f760"
   },
   "optics": {
     "date": "2026-11-25",
@@ -168,60 +168,60 @@
     "sha256": "b8b31e3f60d1433260b755fd5fca8997877715eb3da0835221faa5f9a67079f4"
   },
   "persistence": {
-    "date": "2026-11-26",
-    "sha256": "69b762fcd074af6acfed87692517e3cf3e7cfe8635816a699d9dedc2c02efc1b"
+    "date": "2026-12-08",
+    "sha256": "576dc576113c80942d25d33dacba4b2a9f7ee3ae9e32646eb5168d8beb8aca61"
   },
   "platform": {
-    "date": "2026-12-01",
-    "sha256": "d9e1732120f11646ed49eb3931b92f8236678698933eb8993e21b569388db927"
+    "date": "2026-12-08",
+    "sha256": "64d8d0b04deb1e59d74078a3a177dc7334d6912ede55f555fce834853ed1d9a9"
   },
   "postgres": {
-    "date": "2026-11-26",
-    "sha256": "5b7ffacf032f874c00caef7bbc385ee4962307dcaf9a8eb9a9bb8a78a278e1d6"
+    "date": "2026-12-08",
+    "sha256": "2ece79454b25bb7af190b9e2ab77e7971904508f2c45ef0e6bd75d7f2503f701"
   },
   "pydantic-msgspec": {
     "date": "2026-11-25",
     "sha256": "c681a987e91542b2f9073671dafc3af434b419f8649f7fb783e023406ac17a13"
   },
   "rate-limiting": {
-    "date": "2026-11-25",
-    "sha256": "a419e918ec4761c01301929d93331c1dff75ac745a4e1f20cf3afb3b5fef06a7"
+    "date": "2026-12-08",
+    "sha256": "e3b28f620146b662fcd54f848fe7d1d032615a5db83df3a7ac04d89b46b2fcd3"
   },
   "resources": {
-    "date": "2026-11-25",
-    "sha256": "689c8400a45481f6938ac3c03395f01ddf3355fe30d3766cfc74c5ffece9ab6b"
+    "date": "2026-12-08",
+    "sha256": "95ed3d6518d29ec9be780be5ec634d171ec0c71bb5703d3d719a87a81f7717ad"
   },
   "rpc": {
-    "date": "2026-11-25",
-    "sha256": "026518d084d1e1164961f1df581e033a480d1846d41ae0aa068f4cafefcaaae7"
+    "date": "2026-12-08",
+    "sha256": "2b4cf1a2aa415f1d2b76a9d0588647f2aa8637e47a1d7a93c1b232eeb71d566e"
   },
   "schedules": {
     "date": "2026-11-25",
     "sha256": "66ef95661eb5479766a4be07bfbc86145d3b019ea3d9bd22af90194ea748af61"
   },
   "schema": {
-    "date": "2026-11-26",
-    "sha256": "14e4d37daa79bbf6629d35ad8cab67c138c35cc437cb75cc4b70539e8d822735"
+    "date": "2026-12-08",
+    "sha256": "376757c25ff32a81d67afe9a83c413e96850d78b8e450d7e9f5951035cd62267"
   },
   "services": {
     "date": "2026-11-26",
     "sha256": "55fb2dca55298790f3caf3ecc349fe96b1636da4b30f64cef23b67088008fbf2"
   },
   "sql": {
-    "date": "2026-11-25",
-    "sha256": "22f36549ac361d0c24bc85e7f32568b855ae5a5e656f2425e23ff7ecf408bd43"
+    "date": "2026-12-08",
+    "sha256": "b3fe43de8213258fdf62c4117ed42a5eec5ff7f87f3eeca1ff4d82ae70a83f5d"
   },
   "streams": {
-    "date": "2026-12-01",
-    "sha256": "55cd86ea71b4ddfc77f02c93bff4418b2e156ffab189d512ecc50b21b512260e"
+    "date": "2026-12-08",
+    "sha256": "e75ea5d9afe06fd222d1d3654941a792b4eba838ff67ab2b47210938a6b6a5a2"
   },
   "subinterpreters": {
     "date": "2026-11-20",
     "sha256": "abe1102aae70cc812706cbd5ad1e884ee0acf54952bfe0360bdba9d9939fe6ec"
   },
   "testing": {
-    "date": "2026-11-25",
-    "sha256": "92367ad88ce3c21427a4be1ab23a012c5cccbfbaabf43dc0c37538ae06463df1"
+    "date": "2026-12-08",
+    "sha256": "edc189940588b4d7982342f680d804fd5cbe1774375c4aef26d5db0e440cbeac"
   },
   "testing-explore": {
     "date": "2026-11-25",
@@ -240,7 +240,7 @@
     "sha256": "d48e44bf7d1e021e8b9abcb175bb4b5cf34ad1fcc0b611601874c9e594bb6c6c"
   },
   "workflows": {
-    "date": "2026-11-18",
-    "sha256": "05740f3de716d257eb675d9f00bcfd90ed4c26c4017274993d3a986382ce9dd4"
+    "date": "2026-12-08",
+    "sha256": "9bbea7d62c75c217b05636d9681244fc765511e9e11199d00dafafd9c82854d3"
   }
 }
