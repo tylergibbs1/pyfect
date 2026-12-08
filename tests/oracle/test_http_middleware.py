@@ -16,12 +16,12 @@ Changed, with the reason:
 # pyright: reportPrivateUsage=false
 
 import asyncio
-from typing import Any
+from typing import Any, Never
 
 import pytest
 
 import pyfect as fx
-from pyfect import effect, logger
+from pyfect import duration, effect, logger, testing
 from pyfect._core import _WithFiber
 from pyfect.cause import Cause, Fail
 from pyfect.cause import die as die_cause
@@ -30,10 +30,10 @@ from pyfect.cause import interrupt as interrupt_cause
 from pyfect.context import Context
 from pyfect.exit import Failure, Success
 from pyfect.http import headers as headers_
-from pyfect.http import server_response
+from pyfect.http import http_effect, server_response
 from pyfect.http.abort import AbortController
 from pyfect.http.body import Bytes
-from pyfect.http.middleware import baggage, cors, tracer, x_forwarded_headers
+from pyfect.http.middleware import baggage, cors, rate_limit, tracer, x_forwarded_headers
 from pyfect.http.middleware import logger as http_logger
 from pyfect.http.server_error import ClientAbort, HttpServerError, ResponseError
 from pyfect.http.server_request import HttpServerRequest, ServerRequest, to_url
@@ -43,6 +43,7 @@ from pyfect.http.web import WebRequest, WebResponse
 from pyfect.http.web_handler import request_from_web, response_to_web, to_web_handler
 from pyfect.logger import CurrentLogAnnotations, CurrentLogSpans, Logger, LogLevel
 from pyfect.net import ip_network
+from pyfect.persistence import rate_limiter as rl
 from pyfect.tracer import (
     CurrentTracer,
     Ended,
@@ -672,3 +673,131 @@ def test_exposes_the_request_baggage_to_the_handler() -> None:
     """exposes the request baggage to the handler"""
     assert _tenant({"baggage": "tenant=acme"}) == "acme"
     assert _tenant({}) == "outer"
+
+
+# --- rateLimit --------------------------------------------------------------------------
+
+
+def _rate_limited(
+    app: fx.Effect[HttpServerResponse, Any, Any],
+    peer: str,
+    middleware: Any = None,
+) -> fx.Effect[HttpServerResponse, Never, Any]:
+    """``app`` handled (with ``middleware``) for a POST from ``peer``; the response sent."""
+    sent: list[HttpServerResponse] = []
+    request = _request("http://app.test/login", method="POST").modify(remote_address=peer)
+
+    def write(_request: ServerRequest, response: HttpServerResponse) -> fx.Effect[None]:
+        return effect.sync(lambda: sent.append(response))
+
+    return (
+        http_effect.to_handled(app, write, middleware)
+        .pipe(effect.provide_service(HttpServerRequest, request))
+        .map(lambda _: sent[0])
+    )
+
+
+def _quota_headers(response: HttpServerResponse) -> list[object]:
+    return [
+        response.status,
+        response.headers.get("ratelimit-limit"),
+        response.headers.get("ratelimit-remaining"),
+        response.headers.get("ratelimit-reset"),
+        response.headers.get("retry-after"),
+    ]
+
+
+def _with_limiter(body: Any) -> None:
+    testing.run_test(fx.gen(body).pipe(fx.provide(rl.layer_store_memory)))
+
+
+def test_admits_requests_within_the_quota_and_rejects_the_rest_without_running_the_app() -> None:
+    """admits requests within the quota and rejects the rest without running the app"""
+    handled: list[int] = []
+
+    def ok() -> HttpServerResponse:
+        handled.append(1)
+        return server_response.text("ok")
+
+    app = effect.sync(ok)
+
+    def body():
+        limiter = yield from rl.make
+        middleware = rate_limit(
+            limiter=limiter,
+            limit=1,
+            window="1 minute",
+            key=lambda request: effect.succeed(f"login:{request.peer_address or 'unknown'}"),
+            exceeded_response=lambda _exceeded, _request: server_response.text(
+                "slow down", status=429
+            ),
+        )
+        allowed = yield from _rate_limited(app, "203.0.113.9", middleware)
+        # 59.4 seconds remain, which rounds up to 60.
+        yield from testing.adjust("600 millis")
+        rejected = yield from _rate_limited(app, "203.0.113.9", middleware)
+        assert [_quota_headers(allowed), _quota_headers(rejected)] == [
+            [200, "1", "0", "60", None],
+            [429, "1", "0", "60", "60"],
+        ]
+        assert len(handled) == 1
+        sent.append(rejected)
+
+    sent: list[HttpServerResponse] = []
+    _with_limiter(body)
+
+    async def text() -> str:
+        return await response_to_web(sent[0]).text()
+
+    assert asyncio.run(text()) == "slow down"
+
+
+def test_omits_time_headers_when_the_window_never_resets() -> None:
+    """omits time headers when the window never resets"""
+
+    def body():
+        # The app's own Retry-After is kept on an admitted request.
+        app = rate_limit(
+            limiter=(yield from rl.make),
+            limit=1,
+            window=duration.infinity,
+            key=lambda _request: "login",
+        )(effect.succeed(server_response.empty(status=503, headers={"retry-after": "120"})))
+        responses = [
+            (yield from _rate_limited(app, "203.0.113.9")),
+            (yield from _rate_limited(app, "203.0.113.9")),
+        ]
+        assert [_quota_headers(response) for response in responses] == [
+            [503, "1", "0", None, "120"],
+            [429, "1", "0", None, None],
+        ]
+
+    _with_limiter(body)
+
+
+class _FailingStore(rl.MemoryRateLimiterStore):
+    def __init__(self, error: rl.RateLimiterError) -> None:
+        super().__init__()
+        self.error = error
+
+    def fixed_window(
+        self, *, key: str, tokens: float, refill_rate_millis: float, limit: float | None
+    ) -> fx.Effect[tuple[float, float], rl.RateLimiterError]:
+        return effect.fail(self.error)
+
+
+def test_propagates_store_failures() -> None:
+    """propagates store failures"""
+    store_error = rl.RateLimiterError(reason=rl.RateLimitStoreError(message="store unavailable"))
+    app = rate_limit(
+        limiter=rl.RateLimiterService(_FailingStore(store_error)),
+        limit=20,
+        window="1 minute",
+        key=lambda _request: "login",
+    )(effect.succeed(server_response.text("ok")))
+    error = fx.run_blocking(
+        app.pipe(effect.provide_service(HttpServerRequest, _request("http://app.test/login")))
+        .flip()
+        .or_die()
+    )
+    assert error is store_error

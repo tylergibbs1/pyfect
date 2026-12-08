@@ -28,7 +28,7 @@ from pyfect.exit import Failure, Success
 from pyfect.http import http_effect, router, server
 from pyfect.http import response as client_response
 from pyfect.http.client import TracerDisabledWhen
-from pyfect.http.middleware import TracerHeaderFilter
+from pyfect.http.middleware import TracerHeaderFilter, rate_limit
 from pyfect.http.server_error import HttpServerError
 from pyfect.http.server_request import HttpServerRequest
 from pyfect.http.web import WebRequest
@@ -51,6 +51,7 @@ from pyfect.http_api.api import (
 from pyfect.http_api.error import HttpApiSchemaError
 from pyfect.http_api.group import HttpApiGroup
 from pyfect.http_api.middleware import HttpApiMiddleware
+from pyfect.persistence import rate_limiter as rl
 from pyfect.scope import scoped
 from pyfect.testing import TestClock, adjust
 from pyfect.tracer import CurrentTracer, Ended, NativeSpan, SpanRequest, Tracer
@@ -694,6 +695,53 @@ def test_encodes_a_middleware_error_through_the_response_codec() -> None:
         m_live,
     )
     assert r == {"retryAfter": 30}
+
+
+class TooManyRequests(S.TaggedError, annotations={"http_api_status": 429}):
+    pass
+
+
+def test_adds_retry_after_to_a_declared_429_from_http_middleware_rate_limit() -> None:
+    """HttpApiBuilder middleware error responses / adds Retry-After to a declared 429 from HttpMiddleware.rateLimit"""  # noqa: E501
+
+    class LoginLimit(HttpApiMiddleware[Never, Any], key="LoginLimit"):
+        error = TooManyRequests
+
+    g = HttpApiGroup.make("test").add(
+        ep.post("login", "/login", success=S.String).middleware(LoginLimit)
+    )
+    api = HttpApi.make("Api").add(g)
+
+    def make_login_limit() -> Any:
+        limited = rate_limit(
+            limiter=(yield from rl.make),
+            limit=1,
+            window="1 minute",
+            key=lambda _request: "login",
+            exceeded_response=lambda _exceeded, _request: effect.fail(TooManyRequests()),
+        )
+        return lambda e, _o: limited(e).pipe(fx.catch_tag(rl.RateLimiterError, effect.die))
+
+    login_limit = layer.effect(LoginLimit, effect.gen(make_login_limit)).pipe(
+        layer.provide(rl.layer_store_memory)
+    )
+
+    def use(c: Any) -> Any:
+        def run() -> Any:
+            yield from c.method("login")()
+            r = yield from c.method("login").response_only()
+            return r.status, r.headers.get("retry-after")
+
+        return effect.gen(run)
+
+    r = call_group(
+        api,
+        g,
+        lambda h: h.handle(g.endpoints["login"])(lambda _: effect.succeed("ok")),
+        use,
+        login_limit,
+    )
+    assert r == (429, "60")
 
 
 def test_maps_payload_errors_the_handler_lets_through_to_400_and_413() -> None:

@@ -8,6 +8,7 @@ an app.
 - ``search_params_parser``: provides ``ParsedSearchParams``
 - ``baggage``: sets ``trace_context.CurrentBaggage`` from the request
 - ``cors``, ``compression``, ``decompression``
+- ``rate_limit``: a ``RateLimiter`` quota per request, 429 over it
 """
 
 from pyfect.http._vary import vary_with
@@ -26,6 +27,7 @@ from pyfect.http.middleware._decompression import (
 )
 from pyfect.http.middleware._forwarded import TrustedProxies, x_forwarded_headers
 from pyfect.http.middleware._logger import logger, strip_search_and_hash, with_logger_disabled
+from pyfect.http.middleware._rate_limit import ExceededResponse, RateLimitMiddleware, rate_limit
 from pyfect.http.middleware._search_params import search_params_parser
 from pyfect.http.middleware._tracer import (
     SpanNameGenerator,
@@ -40,6 +42,8 @@ from pyfect.http.middleware._types import AppMiddleware
 __all__ = [
     "AppMiddleware",
     "DecompressedRequest",
+    "ExceededResponse",
+    "RateLimitMiddleware",
     "SpanNameGenerator",
     "TracerDisabledWhen",
     "TracerHeaderFilter",
@@ -55,6 +59,7 @@ __all__ = [
     "negotiate",
     "parse_accept_encoding",
     "parse_content_encoding",
+    "rate_limit",
     "search_params_parser",
     "strip_search_and_hash",
     "tracer",

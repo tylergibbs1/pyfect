@@ -234,6 +234,7 @@ EXPECTED: dict[str, tuple[Variance, ...]] = {
     "pyfect.http.incoming_message.HttpIncomingMessage": ("out",),
     "pyfect.http.incoming_message.MessageDecoder": ("out", "out"),
     "pyfect.http.middleware.AppMiddleware": ("out",),
+    "pyfect.http.middleware.RateLimitMiddleware": ("out", "out"),
     "pyfect.http.router.GlobalRaises": ("out",),
     "pyfect.http.router.GlobalRequires": ("out",),
     "pyfect.http.router.Middleware": ("out", "out", "out", "out"),

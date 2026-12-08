@@ -8,14 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/http/HttpMiddleware.test.ts": (
-        "admits requests within the quota and rejects the rest without running the app",
-        "omits time headers when the window never resets",
-        "propagates store failures",
-    ),
-    "effect/test/httpapi/HttpApiBuilder.test.ts": (
-        "adds Retry-After to a declared 429 from HttpMiddleware.rateLimit",
-    ),
     "effect/test/httpapi/HttpApiClient.test.ts": (
         "keeps an outer endpoint's path redaction for an endpoint called from its middleware",
     ),
