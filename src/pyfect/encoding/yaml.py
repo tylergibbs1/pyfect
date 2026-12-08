@@ -1,5 +1,9 @@
-"""YAML text to Python values (Effect's ``encoding/Yaml``, based on the
-``yaml`` 2.9.0 package).
+"""YAML text to Python values and back (Effect's ``encoding/Yaml``, based on
+the ``yaml`` 2.9.0 package).
+
+``stringify`` and ``stringify_all`` print values as block-style YAML that
+``parse`` reads back as the same values; the rest of this note is about
+``parse``.
 
 One document: block and flow collections, indentless sequence values,
 multiline plain and quoted scalars, block scalars, anchors and aliases, YAML
@@ -20,13 +24,16 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Never, cast
 
+from pyfect._binary_codecs import EncodingError
 from pyfect._js import LINE_END, SPACE, js_number, trim, trim_end, trim_start
 from pyfect._nesting import parse_nested
 from pyfect._stack import with_fresh_stack
+from pyfect.encoding import _yaml_print
+from pyfect.result import Err, Ok, Result
 
 type _Record = dict[str, object]
 
@@ -823,4 +830,47 @@ def parse(text: str) -> object:
     return parse_nested(_Parser(lines).parse)
 
 
-__all__ = ["MAX_INTEGER_DIGITS", "parse"]
+def _printed(value: object, print: Callable[[], str]) -> Result[str, EncodingError]:
+    try:
+        return Ok(print())
+    except _yaml_print.PrintError as error:
+        return Err(EncodingError(kind="Encode", module="Yaml", input=value, message=str(error)))
+
+
+def stringify(value: object, /, *, indent: int = 2) -> Result[str, EncodingError]:
+    """``value`` as one YAML document, or an ``EncodingError`` naming the path
+    of what cannot be printed.
+
+    ``None``, booleans, numbers, strings, lists, tuples and dicts with string
+    keys print, collections in block style with keys in insertion order (empty
+    ones as ``{}`` and ``[]``), each nested ``indent`` spaces. A string prints
+    plain when ``parse`` reads it back unchanged, double-quoted otherwise, so
+    ``"true"``, ``"1"``, ``"a: b"`` and the merge key ``"<<"`` stay strings; a
+    fixed list of spellings YAML 1.1 parsers read as other types (any case of
+    ``yes``, ``no``, ``on``, ``off``, ``y``, ``n``, numbers such as ``1_000``,
+    dates such as ``2024-01-01``) and strings starting with ``---`` or ``...``
+    are quoted too. Non-printable characters are escaped. A multiline string
+    whose lines have no surrounding whitespace prints as a literal block
+    scalar. Non-finite floats print as ``.inf``, ``-.inf`` and ``.nan``.
+
+    A value whose class has ``to_json`` prints as what it gives, as
+    ``JSON.stringify``'s ``toJSON``. Any other value, a cycle, nesting past
+    1000 collections (counting empty ones, as ``parse`` does) and a key longer
+    than 1024 characters once printed fail. Shared values print in full,
+    without anchors. The output ends with a line break."""
+    return _printed(
+        value,
+        lambda: _yaml_print.print_document(value, "value", _yaml_print.indent_step(indent)),
+    )
+
+
+def stringify_all(values: Iterable[object], /, *, indent: int = 2) -> Result[str, EncodingError]:
+    """``values`` as a stream of YAML documents separated by ``---``, each
+    printed as ``stringify`` prints it; an empty iterable is ``""``. A failure
+    names its path from the document's index, such as ``value[1].id``."""
+    return _printed(
+        values, lambda: _yaml_print.print_stream(values, _yaml_print.indent_step(indent))
+    )
+
+
+__all__ = ["MAX_INTEGER_DIGITS", "parse", "stringify", "stringify_all"]

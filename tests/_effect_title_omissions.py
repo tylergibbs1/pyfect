@@ -386,6 +386,13 @@ OMISSIONS: tuple[Omission, ...] = (
         r"^(compare|hash) nested values structurally when \[(Equal|Hash)\.symbol\] is called",
     ),
     _some(
+        "effect/test/encoding/Yaml.test.ts",
+        _JS_RUNTIME + ": a `toJSON` getter that gives another function on a second read, "
+        "called with its key and without its own `call` property; pyfect's `to_json` is a "
+        "method of the value's class, called without a key, as `JSON.stringify`'s port calls it",
+        r"^reads toJSON once and calls it with its receiver and key$",
+    ),
+    _some(
         "effect/test/encoding/Base64Url.test.ts",
         _JS_RUNTIME + ": it counts calls of Node's `Buffer.from`",
         r"^encodes and decodes padded input with Buffer$",
