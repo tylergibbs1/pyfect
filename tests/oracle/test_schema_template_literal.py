@@ -13,6 +13,10 @@ Omitted:
   construction" counts property reads through a JavaScript ``Proxy``; the
   shared-subtemplate case is pinned below by timing-free construction of a
   deep template instead.
+
+Effect's matching titles count ``matchPart`` calls through a ``Number``
+subclass; here they count the part matches of one node, and use pyfect's
+private ``_flat_template`` for Effect's internal ``templateLiteral`` module.
 """
 
 from __future__ import annotations
@@ -28,9 +32,11 @@ from pyfect import schema as S
 from pyfect.brand import Brand
 from pyfect.context import Tag
 from pyfect.exit import Failure, Success
-from pyfect.schema import ParseOptions
+from pyfect.schema import ParseOptions, representation
 from pyfect.schema import getter as G
 from pyfect.schema import transformation as T
+from pyfect.schema.ast import _flat_template as flat_template
+from pyfect.schema.ast import _template_literal as template_ast
 from pyfect.schema.issue import Issue
 from pyfect.testing import SchemaAsserts
 
@@ -53,6 +59,100 @@ def _fails(result: object) -> bool:
 
 
 # ------------------------------------------------------- TemplateLiteral.test
+
+
+def test_uses_the_same_snapshot_after_the_source_parts_change():
+    """TemplateLiteral.test.ts / uses the same snapshot for decoding and representation after the source parts change"""  # noqa: E501
+    parts: list[S.ast.AST] = [S.ast.Literal("A")]
+    schema: S.Bottom[str, str] = S.Bottom(S.ast.TemplateLiteral(parts))  # pyright: ignore[reportArgumentType]
+    parts[0] = S.ast.Literal("B")
+    parts.append(S.ast.Number())
+
+    assert representation.to_representation(schema) == representation.to_representation(
+        S.TemplateLiteral("A")
+    )
+    assert S.decode_unknown_sync(schema)("A") == "A"
+    assert not S.is_(schema)("B1")
+
+
+class _CountedMatches:
+    """Counts the part matches ``segment`` makes for one node (Effect's
+    ``matchPart`` override on a ``SchemaAST.Number`` subclass)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, node: S.ast.AST) -> None:
+        self.count = 0
+        original = template_ast._match_span
+
+        def counted(part: S.ast.AST, *args: Any) -> bool:
+            if part is node:
+                self.count += 1
+            return original(part, *args)
+
+        monkeypatch.setattr(template_ast, "_match_span", counted)
+
+
+def test_bounds_the_number_of_whole_prefix_checks_independently_of_the_input_length(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """TemplateLiteral.test.ts / bounds the number of whole-prefix checks independently of the input length"""  # noqa: E501
+    number = S.ast.Number()
+    template = S.ast.TemplateLiteral((number, S.ast.String()))
+    checks = _CountedMatches(monkeypatch, number)
+    for length in (8, 64, 512):
+        checks.count = 0
+        input = "12" + " units" * length
+        assert template_ast.match_part(template, input, {})
+        assert checks.count <= len(template.parts) * 2
+
+
+def test_visits_each_matching_state_at_most_once_per_character():
+    """TemplateLiteral.test.ts / visits each matching state at most once per character"""
+    template = S.TemplateLiteral(S.String, "::", S.Number, S.Number).ast
+    numbers = [isinstance(part, S.ast.Number) for part in template.parts]
+    for length in (8, 64, 512):
+        prefix = "section::" * length
+        input = prefix + "::123"
+        visits = 0
+
+        def counted(step: flat_template.Step) -> flat_template.Step:
+            def visit(*args: Any) -> flat_template.Match:
+                nonlocal visits
+                visits += 1
+                return step(*args)
+
+            return visit
+
+        steps = [counted(step) for step in flat_template.make_steps(template.literals, numbers)]
+        assert flat_template.segment(steps, input) == [prefix, "::", "12", "3"]
+        assert visits <= len(steps) * (len(input) + 1)
+
+
+def test_bounds_whole_suffix_checks_when_the_final_number_does_not_match(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """TemplateLiteral.test.ts / bounds whole-suffix checks when the final number does not match"""
+    number = S.ast.Number()
+    template = S.ast.TemplateLiteral((S.ast.String(), number))
+    checks = _CountedMatches(monkeypatch, number)
+    for length in (8, 32, 64):
+        checks.count = 0
+        assert not template_ast.match_part(template, "section " * length + "label", {})
+        assert checks.count <= 16
+
+
+def test_keeps_numeric_captures_when_a_number_node_has_no_prefix_matcher():
+    """TemplateLiteral.test.ts / keeps numeric captures when a number node has no prefix matcher"""
+    # Every pyfect number part has the prefix bound; the captures are the same either way.
+    parse = S.decode_unknown_sync(S.TemplateLiteralParser(S.Number, S.Number, S.String))
+    assert parse("12.34 kilograms per shipment") == (12.3, 4, " kilograms per shipment")
+
+
+def test_uses_the_same_numeric_splits_when_selecting_record_keys():
+    """TemplateLiteral.test.ts / uses the same numeric splits when selecting record keys"""
+    key = S.TemplateLiteral("v", S.Number, S.Number)
+    decode = S.decode_unknown_sync(S.Record(key, S.String))
+    selected = {"v12": "first", "v.3-4e+02": "second"}
+    assert decode({**selected, "v1": False}) == selected
 
 
 def test_shared_subtemplates_construct_once():
@@ -215,6 +315,66 @@ def _scale_up(value: float, _: ParseOptions) -> Effect[float, Issue, _DecodeScal
 
 def _scale_down(value: float, _: ParseOptions) -> Effect[float, Issue, _EncodeScale]:
     return _EncodeScale().map(lambda scale: value / scale)
+
+
+def test_parser_keeps_every_fixed_prefix_part_when_a_longer_unit_requires_the_fallback():
+    """TemplateLiteral.test.ts / TemplateLiteralParser / keeps every fixed prefix part when a longer unit requires the fallback"""  # noqa: E501
+    parse = S.decode_unknown_sync(
+        S.TemplateLiteralParser("\U0001f4e6", "", "weight/", S.Number, S.String)
+    )
+    assert parse("\U0001f4e6weight/12.5 kilograms per shipment") == (
+        "\U0001f4e6",
+        "",
+        "weight/",
+        12.5,
+        " kilograms per shipment",
+    )
+
+
+def test_parser_keeps_the_longest_string_capture_that_leaves_room_for_every_separator():
+    """TemplateLiteral.test.ts / TemplateLiteralParser / keeps the longest string capture that leaves room for every separator"""  # noqa: E501
+    parse = S.decode_unknown_sync(
+        S.TemplateLiteralParser(S.String, "::", S.String, "", "::end", S.String)
+    )
+    assert parse("notes:::draft:::end::archive") == (
+        "notes:",
+        "::",
+        "draft:",
+        "",
+        "::end",
+        "::archive",
+    )
+    assert parse("::::end") == ("", "::", "", "", "::end", "")
+
+
+def test_parser_keeps_the_longest_valid_split_at_each_part():
+    """TemplateLiteral.test.ts / TemplateLiteralParser / keeps the longest valid split at each part"""  # noqa: E501
+    parse = S.decode_unknown_sync(S.TemplateLiteralParser(S.String, "", "::", S.Number, S.Number))
+    assert parse("\U0001f310::label\n::12.34") == ("\U0001f310::label\n", "", "::", 12.3, 4)
+    assert parse("::+.5-2E+03") == ("", "", "::", 0.5, -2000)
+
+
+def test_parser_agrees_with_checked_parts_on_numeric_spellings_and_ambiguous_splits():
+    """TemplateLiteral.test.ts / TemplateLiteralParser / agrees with checked parts on numeric spellings and ambiguous splits"""  # noqa: E501
+    # An always-passing check gives the same language through the general matcher.
+    checked_number = S.Number.check(S.make_filter(lambda _: True))
+
+    def parse(number: Any) -> Any:
+        return S.decode_unknown_option(S.TemplateLiteralParser(number, number, S.String))
+
+    flat = parse(S.Number)
+    general = parse(checked_number)
+    single = S.TemplateLiteral(S.Number).ast
+    numbers = ["0", "12", "-0", "+.5", "1.25", "2e3", "2E-3", "1e+2", "1e309"]
+    other_spellings = ["", "1.", "1e", "0x1", "Infinity", "NaN", "\u221e", "\n"]
+    spellings = numbers + other_spellings
+    for first in spellings:
+        for second in spellings:
+            input = first + second
+            matched = template_ast.match_part(S.Number.ast, input, {})
+            steps = flat_template.make_steps(single.literals, [True])
+            assert flat_template.segment(steps, input) == ([input] if matched else None), input
+            assert flat(input) == general(input), input
 
 
 def test_parser_uses_separate_decoding_and_encoding_services():

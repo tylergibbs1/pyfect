@@ -61,16 +61,4 @@ TITLES: dict[str, tuple[str, ...]] = {
         "fails with the document index of an unsupported value",
         "fails for a stream that is not iterable",
     ),
-    "effect/test/schema/TemplateLiteral.test.ts": (
-        "uses the same snapshot for decoding and representation after the source parts change",
-        "bounds the number of whole-prefix checks independently of the input length",
-        "visits each matching state at most once per character",
-        "bounds whole-suffix checks when the final number does not match",
-        "keeps numeric captures when a number node has no prefix matcher",
-        "uses the same numeric splits when selecting record keys",
-        "keeps every fixed prefix part when a longer unit requires the fallback",
-        "keeps the longest string capture that leaves room for every separator",
-        "keeps the longest valid split at each part",
-        "agrees with checked parts on numeric spellings and ambiguous splits",
-    ),
 }

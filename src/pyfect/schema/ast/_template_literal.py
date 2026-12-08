@@ -15,6 +15,7 @@ such a string (Effect's ``templateLiteralParser``).
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -24,6 +25,7 @@ from pyfect._digits import to_int
 from pyfect.exit import Exit, Success
 from pyfect.exit import fail as fail_exit
 from pyfect.schema._options import ParseOptions
+from pyfect.schema.ast import _flat_template as flat_template
 from pyfect.schema.ast._base import AST, SHARED_BY_COPY, invalid_type, issue_of
 from pyfect.schema.ast._check import collect_issues
 from pyfect.schema.ast._encoding import to_encoded
@@ -43,6 +45,7 @@ STRING_PATTERN = r"[\s\S]*?"
 """Any text, newlines included (Effect's ``STRING_PATTERN``)."""
 BIG_INT_PATTERN = r"-?\d+"
 _FINITE = re.compile(f"{FINITE_PATTERN}\\Z", re.ASCII)
+_FINITE_PREFIX = re.compile(FINITE_PATTERN, re.ASCII)
 _BIG_INT = re.compile(f"{BIG_INT_PATTERN}\\Z", re.ASCII)
 _SAFE_INTEGER = 2**53 - 1
 _MISMATCH = "a string matching template literal parts"
@@ -144,6 +147,8 @@ class TemplateLiteral(AST):
     tag = "TemplateLiteral"
 
     def __post_init__(self) -> None:
+        # A snapshot: changing the sequence given changes neither parsing nor derivations.
+        object.__setattr__(self, "parts", tuple(self.parts))
         validated: set[int] = set()
         for index, part in enumerate(self.parts):
             if not _validate(part, index, validated):
@@ -198,18 +203,38 @@ PART_KINDS: tuple[type[AST], ...] = (String, Number, BigInt, Literal, Enum, Temp
 
 def segment(node: TemplateLiteral, input: str, options: ParseOptions) -> list[str] | None:
     """``input`` split into one segment per part, or ``None`` when it does
-    not match (Effect's ``segmentTemplateLiteralParts``)."""
+    not match (Effect's ``segmentTemplateLiteralParts``).
+
+    The split backtracks, as Effect's, within a budget of two part matches per
+    part: a template of plain strings, numbers and literals that runs out of it
+    is split by one linear scan instead (``_flat_template``), which gives the
+    same segments, so a long input never takes quadratic time."""
     size = len(input)
     if any(literal and literal not in input for literal in node.literals):
         return None
     if node.suffix_lengths[0] > size:
         return None
     segmenter = _Segmenter(node, input, options)
-    return segmenter.out if segmenter.go(0, 0) else None
+    if segmenter.go(0, 0):
+        return segmenter.out
+    if segmenter.attempts_left < 0:
+        numbers = [isinstance(part, Number) for part in node.parts]
+        return flat_template.segment(flat_template.make_steps(node.literals, numbers), input)
+    return None
+
+
+def _plain(part: AST) -> bool:
+    return part.checks is None and isinstance(part, (String, Number, Literal))
+
+
+def _number_prefix_end(input: str, pos: int) -> int:
+    """Where the longest number text starting at ``pos`` ends, or ``pos - 1``."""
+    found = _FINITE_PREFIX.match(input, pos)
+    return pos - 1 if found is None else found.end()
 
 
 class _Segmenter:
-    __slots__ = ("failed", "input", "node", "options", "out")
+    __slots__ = ("attempts_left", "failed", "input", "node", "options", "out", "untried")
 
     def __init__(self, node: TemplateLiteral, input: str, options: ParseOptions) -> None:
         self.node = node
@@ -217,12 +242,24 @@ class _Segmenter:
         self.options = options
         self.out = [""] * len(node.parts)
         self.failed: set[int] = set()
+        # The end each unchecked string part goes on from: the suffix depends
+        # only on where the part ends, so an end that failed fails from any start.
+        self.untried: dict[int, int] = {}
+        self.attempts_left: float = 2 * len(node.parts)
+
+    def can_match(self) -> bool:
+        """Takes one attempt of the budget; a template with a part the linear
+        scan can't split has no budget."""
+        self.attempts_left -= 1
+        if self.attempts_left < 0 and not all(_plain(part) for part in self.node.parts):
+            self.attempts_left = math.inf
+        return self.attempts_left >= 0
 
     def last_index(self, anchor: str, start: int) -> int:
         # JavaScript's ``lastIndexOf(anchor, start)``.
         return self.input.rfind(anchor, 0, max(start, 0) + len(anchor))
 
-    def go(self, i: int, pos: int) -> bool:
+    def go(self, i: int, pos: int) -> bool:  # noqa: PLR0911, PLR0912 - one branch per part kind, as Effect's
         node, input, options, out = self.node, self.input, self.options, self.out
         parts, literals, size = node.parts, node.literals, len(input)
         if i == len(parts):
@@ -231,27 +268,36 @@ class _Segmenter:
         if key in self.failed:
             return False
         part = parts[i]
-        if i == len(parts) - 1:
-            if _match_span(part, input, pos, size, options):
-                out[i] = input[pos:]
-                return True
-        elif isinstance(part, Literal):
+        any_string = isinstance(part, String) and part.checks is None
+        if isinstance(part, Literal):
             text = literals[i] or ""
             if input.startswith(text, pos) and self.go(i + 1, pos + len(text)):
                 out[i] = text
                 return True
+        elif i == len(parts) - 1:
+            if any_string or (self.can_match() and _match_span(part, input, pos, size, options)):
+                out[i] = input[pos:]
+                return True
         else:
             maximum = size - node.suffix_lengths[i + 1]
+            if isinstance(part, Number) and isinstance(parts[i + 1], String):
+                if not self.can_match():
+                    return False
+                maximum = min(maximum, _number_prefix_end(input, pos))
             # A split before a literal need only try where that literal occurs.
             anchor = literals[i + 1]
-            end = maximum if anchor is None else self.last_index(anchor, maximum)
-            while end >= pos:
-                if _match_span(part, input, pos, end, options) and self.go(i + 1, end):
+            end = self.untried.get(i) if any_string else None
+            if end is None:
+                end = maximum if anchor is None else self.last_index(anchor, maximum)
+            while end >= pos and self.attempts_left >= 0:
+                if (
+                    any_string or (self.can_match() and _match_span(part, input, pos, end, options))
+                ) and self.go(i + 1, end):
                     out[i] = input[pos:end]
                     return True
-                if end == 0:
-                    break
-                end = end - 1 if anchor is None else self.last_index(anchor, end - 1)
+                end = end - 1 if end == 0 or anchor is None else self.last_index(anchor, end - 1)
+            if any_string:
+                self.untried[i] = end
         self.failed.add(key)
         return False
 
