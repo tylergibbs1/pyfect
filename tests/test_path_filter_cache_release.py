@@ -10,8 +10,10 @@ from __future__ import annotations
 import gc
 import weakref
 
+from pyfect import ignore_file
 from pyfect import path_filter as pf
 from pyfect.path_filter import PathMatcher
+from pyfect.result import Ok
 
 
 def test_a_dropped_filter_and_its_glob_matchers_are_freed() -> None:
@@ -23,6 +25,18 @@ def test_a_dropped_filter_and_its_glob_matchers_are_freed() -> None:
     gc.collect()
     assert filters() is None
     assert matcher() is None
+
+
+def test_a_dropped_ignore_file_filter_is_freed() -> None:
+    git = ignore_file.gitignore("*.log\n!keep.log\n")
+    docker = ignore_file.dockerignore("d\n!d/keep\n")
+    assert isinstance(docker, Ok)
+    assert pf.excludes(git, "x.log")
+    assert not pf.excludes(docker.value, "d/keep")
+    refs = [weakref.ref(git), weakref.ref(docker.value), weakref.ref(docker.value.rules[0].matcher)]
+    del git, docker
+    gc.collect()
+    assert [ref() for ref in refs] == [None, None, None]
 
 
 def test_a_dropped_custom_matcher_is_freed() -> None:

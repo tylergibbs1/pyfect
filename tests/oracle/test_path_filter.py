@@ -13,8 +13,10 @@ from typing import Literal, NamedTuple
 
 import pytest
 
+from pyfect import ignore_file
 from pyfect import path_filter as pf
-from pyfect.path_filter import ExcludeRule, IncludeRule, PathMatcher, Rule
+from pyfect.path_filter import ExcludeRule, IncludeRule, PathFilter, PathMatcher, Rule
+from pyfect.result import Ok
 
 type Tag = Literal["Exclude", "Include", "None"]
 
@@ -92,6 +94,23 @@ def test_accepts_rules_wherever_an_input_filter_is_expected() -> None:
     assert pf.concat([include], filter).rules == (include, exclude)
 
 
+def _dockerignore(source: str) -> PathFilter:
+    result = ignore_file.dockerignore(source)
+    assert isinstance(result, Ok), result
+    return result.value
+
+
+def test_keeps_the_subtree_semantics_of_each_format() -> None:
+    """keeps the subtree semantics of each format"""
+    docker = _dockerignore("d\n!d/keep\nd\n")
+    # the third line does not change the result at `d`, so `d/keep` does not inherit it
+    _assert_match(pf.match(docker, "d/keep"), "Include", docker.rules[1])
+    git = ignore_file.gitignore("d/x\n!/d\n")
+    # re-including `d` does not lift the earlier exclusion of `d/x`
+    _assert_match(pf.match(git, "d", directory=True), "Include", git.rules[1])
+    _assert_match(pf.match(git, "d/x"), "Exclude", git.rules[0])
+
+
 def test_applies_a_scoped_inclusion_below_an_inherited_exclusion() -> None:
     """applies a scoped inclusion below an inherited exclusion"""
     filter = pf.make([pf.exclude("d", subtree="inherit"), pf.include("keep", scope="d/sub")])
@@ -135,6 +154,20 @@ def test_dies_on_dot_dot_paths_bad_scopes_and_non_relative_patterns() -> None:
             pf.exclude(pattern)
         with pytest.raises(ValueError, match="relative"):
             pf.include(pattern)
+
+
+def test_decides_unmatched_paths_with_the_filters_default() -> None:
+    """decides unmatched paths with the filter's default"""
+    selection = pf.select("a")
+    assert selection.default == "exclude"
+    _assert_match(pf.match(selection, "b"), "None")
+    assert pf.excludes(selection, "b")
+    for filter in (pf.empty, pf.make([]), ignore_file.gitignore("")):
+        assert filter.default == "include"
+        _assert_match(pf.match(filter, "b"), "None")
+        assert not pf.excludes(filter, "b")
+    # the root is not a path, so a rule naming only the root never matches
+    _assert_match(pf.match(pf.make([pf.exclude(".")]), "a"), "None")
 
 
 def test_reads_strings_as_include_patterns_or_exclude_patterns_after_bang() -> None:
@@ -182,6 +215,24 @@ def test_concat_appends_rules_of_filters_with_the_same_default() -> None:
         pf.concat(pf.restrict(pf.select("a"), pf.empty), x)
     with pytest.raises(ValueError, match="restricted"):
         pf.concat(x, pf.restrict(pf.select("a"), pf.empty))
+
+
+def test_restrict_keeps_paths_both_operands_keep() -> None:
+    """restrict keeps paths both operands keep"""
+    # the blocking operand decides `match`, even through its default
+    blocked = pf.restrict(pf.select("a"), pf.select("b"))
+    assert pf.excludes(blocked, "a")
+    _assert_match(pf.match(blocked, "a"), "None")
+    kept = pf.restrict(pf.empty, pf.select("a"))
+    assert not pf.excludes(kept, "a")
+    _assert_match(pf.match(kept, "a"), "None")
+    # `!keep.log` restores the selection's verdict rather than selecting the file
+    gitignore = ignore_file.gitignore("*.log\n!keep.log\n")
+    sources = pf.restrict("**/*.ts", gitignore)
+    assert pf.excludes(sources, "keep.log")
+    _assert_match(pf.match(sources, "keep.log"), "None")
+    _assert_match(pf.match(sources, "x.log"), "Exclude", gitignore.rules[0])
+    assert not pf.excludes(sources, "a/x.ts")
 
 
 def test_the_type_system_and_constructors_refuse_invalid_rules() -> None:

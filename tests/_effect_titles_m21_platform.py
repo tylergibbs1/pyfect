@@ -20,17 +20,4 @@ TITLES: dict[str, tuple[str, ...]] = {
         "glob dies on a UNC path, a .. segment or an escaped separator",
         "glob filter reaches inclusions below inherited exclusions, with or without hints",
     ),
-    "effect/test/IgnoreFile.test.ts": (
-        "documented deviations",
-        "moby/patternmatcher fixtures",
-        "fails where the reference rejects the pattern or leaks regexp syntax",
-        "trims whitespace in linear time",
-        "matches repeated wildcards in linear time",
-        "rejects a scope with empty, . or .. segments",
-    ),
-    "effect/test/PathFilter.test.ts": (
-        "keeps the subtree semantics of each format",
-        "decides unmatched paths with the filter's default",
-        "restrict keeps paths both operands keep",
-    ),
 }

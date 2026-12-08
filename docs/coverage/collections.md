@@ -34,6 +34,7 @@ Coverage counts ported, renamed and §4 exports.
 | Trie | 28 | 27 | 0 | 1 | 0 | 100% |
 | Glob | 3 | 3 | 0 | 0 | 0 | 100% |
 | PathFilter | 11 | 11 | 0 | 0 | 0 | 100% |
+| IgnoreFile | 3 | 3 | 0 | 0 | 0 | 100% |
 | Graph | 93 | 93 | 0 | 0 | 0 | 100% |
 | HashRing | 8 | 6 | 1 | 1 | 0 | 100% |
 | SemVer | 41 | 28 | 0 | 13 | 0 | 100% |
@@ -43,7 +44,7 @@ Coverage counts ported, renamed and §4 exports.
 | Base64Url | 4 | 4 | 0 | 0 | 0 | 100% |
 | Hex | 4 | 4 | 0 | 0 | 0 | 100% |
 | EncodingError | 3 | 2 | 0 | 1 | 0 | 100% |
-| **All** | 1008 | | | | 1 | 99% |
+| **All** | 1011 | | | | 1 | 99% |
 
 ## Array
 
@@ -1010,6 +1011,14 @@ Coverage counts ported, renamed and §4 exports.
 | `restrict` | ported | `pyfect.path_filter.restrict` |
 | `match` | ported | `pyfect.path_filter.match` |
 | `excludes` | ported | `pyfect.path_filter.excludes` |
+
+## IgnoreFile
+
+| Effect | Status | pyfect |
+|---|---|---|
+| `ParseError` | ported | `pyfect.ignore_file.ParseError` |
+| `gitignore` | ported | `pyfect.ignore_file.gitignore` |
+| `dockerignore` | ported | `pyfect.ignore_file.dockerignore` |
 
 ## Graph
 

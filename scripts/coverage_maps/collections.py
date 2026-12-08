@@ -951,6 +951,8 @@ PATH_FILTER = Module(
     ("pyfect.path_filter", "pyfect.path_filter:PathFilter"),
 )
 
+IGNORE_FILE = Module("IgnoreFile", "effect/src/IgnoreFile.ts", ("pyfect.ignore_file",))
+
 GRAPH = Module(
     "Graph",
     "effect/src/Graph.ts",
@@ -1071,6 +1073,7 @@ CLUSTER = Cluster(
         TRIE,
         GLOB,
         PATH_FILTER,
+        IGNORE_FILE,
         GRAPH,
         HASH_RING,
         SEM_VER,
