@@ -307,8 +307,10 @@ def test_gates_a_modern_only_tool_by_revision(protocol: P.AnyProtocolAdapter):
 
 @pytest.mark.parametrize("protocol", ALL, ids=_id)
 @testing.effect
-def test_must_call_a_registered_tool_with_valid_arguments(protocol: P.AnyProtocolAdapter):
-    """Mcp Conformance / Tools / Calling Tools / MUST call a registered tool with valid arguments"""
+def test_a_registered_tool_answers_a_valid_call(protocol: P.AnyProtocolAdapter):
+    """A guard on 0.7.x: Effect 4.2.1's title for this reads the string result as plain text on
+    every revision (Effect #11179), which waits for 0.8.0; until then 2026-07-28 sends it as
+    JSON text."""
     result = (yield from _call(protocol, "TestTool", {"value": "called"}))["result"]
     assert result.get("isError", False) is False
     assert result["content"] == _string_content(protocol, "called")
@@ -327,8 +329,10 @@ def test_must_reject_an_unknown_tool_name_with_a_protocol_error(protocol: P.AnyP
 
 @pytest.mark.parametrize("protocol", ALL, ids=_id)
 @testing.effect
-def test_schema_returns_text_content(protocol: P.AnyProtocolAdapter):
-    """Mcp Conformance / Tools / Calling Tools / SCHEMA returns text content"""
+def test_a_string_result_is_sent_as_one_text_block(protocol: P.AnyProtocolAdapter):
+    """A guard on 0.7.x: Effect 4.2.1's title for this reads the string result as plain text on
+    every revision (Effect #11179), which waits for 0.8.0; until then 2026-07-28 sends it as
+    JSON text."""
     result = (yield from _call(protocol, "TestTool", {"value": "text"}))["result"]
     assert result["content"] == _string_content(protocol, "text")
 

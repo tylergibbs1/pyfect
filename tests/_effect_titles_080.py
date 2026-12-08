@@ -183,7 +183,12 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
         "effect/test/ai/McpServer/LayerHttpRequestScoped.test.ts": (
             "answers an asynchronous tools/call before a scheduler round runs",
         ),
+        "effect/test/ai/McpServer/McpConformance/LoggingTest.ts": (
+            "should apply every specified log level to the request that declares it",
+        ),
         "effect/test/ai/McpServer/McpConformance/ToolsTest.ts": (
+            "MUST call a registered tool with valid arguments",
+            "SCHEMA returns text content",
             "should list a non-object output schema except for string results",
             "should return primitive structured content except for string results",
         ),

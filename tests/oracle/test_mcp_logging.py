@@ -237,8 +237,9 @@ def test_should_advertise_logging_when_request_scoped_log_filtering_is_supported
 
 
 @testing.effect
-def test_should_apply_every_specified_log_level_to_the_request_that_declares_it():
-    """Mcp Conformance (2026-07-28) / Logging > Stateless modern / should apply every specified log level to the request that declares it"""  # noqa: E501
+def test_a_modern_request_logs_at_the_level_its_meta_names():
+    """A guard on 0.7.x: Effect 4.2.1's title for this reads each level, a string result, as
+    plain text (Effect #11179), which waits for 0.8.0; until then it is JSON text."""
     harness, _ = yield from _fixture(P.v2026_07_28)
     for level in LEVELS:
         response = yield from _modern_call(harness, level)

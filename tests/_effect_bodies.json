@@ -5186,7 +5186,6 @@
   "SHOULD send notifications at the selected level and higher": "671c74122a41",
   "SHOULD update the minimum level for subsequent operations": "2e286bc0657d",
   "should advertise logging when request-scoped log filtering is supported": "9a6ae0687ba7",
-  "should apply every specified log level to the request that declares it": "c16d6a7bc464",
   "should filter background HTTP logs when the destination session selects \u0000": "644b7fce550f",
   "should isolate background HTTP log levels when concurrent sessions select different thresholds": "ec9eb08dd313",
   "should reject a request when its request-scoped log level is unknown": "b0543a3bbb68"
@@ -5283,7 +5282,6 @@
  "effect/test/ai/McpServer/McpConformance/ToolsTest.ts": {
   "MUST NOT advertise the tools capability when tools are not supported": "51270f6e53ef",
   "MUST advertise the tools capability when tools are registered": "acc68c96c9df",
-  "MUST call a registered tool with valid arguments": "dfe2d00ab059",
   "MUST keep tool execution errors distinct from protocol errors": "e9005d5f44ab",
   "MUST reject an unknown tool name with a protocol error": "936c3bbb7ee9",
   "MUST return each tool input schema": "3f13432b95c1",
@@ -5292,7 +5290,6 @@
   "SCHEMA preserves tool names and descriptions": "e81de630b211",
   "SCHEMA returns embedded resources": "b051633bbd5b",
   "SCHEMA returns image content": "3ccb80589810",
-  "SCHEMA returns text content": "f15b2241ffd5",
   "SHOULD not expose defects or internal error details": "d34f892ba52d",
   "distinguishes malformed requests from tool validation errors by protocol revision": "f14f4c335450",
   "should accept omitted routing headers when optional parameters have prototype property names": "601d165d2fe8",
