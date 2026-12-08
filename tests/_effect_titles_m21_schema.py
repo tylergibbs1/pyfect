@@ -17,9 +17,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "validates encoding through the codec's type projection",
         "owns decoded bytes when a whole frame arrives in a Node Buffer",
     ),
-    "effect/test/encoding/Toml.test.ts": (
-        "parses TOML 1.1 inline tables, escapes, and times without seconds",
-    ),
     "effect/test/encoding/Xml.test.ts": ("resolves names against the namespaces in scope",),
     "effect/test/encoding/Yaml.test.ts": (
         "rejects block keys with content after their closing quote",

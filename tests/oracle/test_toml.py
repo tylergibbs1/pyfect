@@ -168,6 +168,38 @@ def test_rejects_raw_control_characters():
     assert _parse("key = '''\t\r\n'''\r\n# \t\r\n") == {"key": "\t\r\n"}
 
 
+def test_parses_toml_1_1_inline_tables_escapes_and_times_without_seconds():
+    """parses TOML 1.1 inline tables, escapes, and times without seconds"""
+    text = r'''
+point = {
+  x = 1,   # inline tables may span lines, with comments and a trailing comma
+  y = 2,
+  nested = {
+    z = 3, # comment
+  },
+}
+escape = "\e[0m \x41 \xE9"
+multiline = """\x41"""
+literal = '\x41'
+time = 13:37
+local = 1979-05-27T07:32
+space = 1979-05-27 07:32
+offset = 1979-05-27T07:32Z
+'''
+    assert _parse(text) == {
+        "point": {"x": 1, "y": 2, "nested": {"z": 3}},
+        "escape": "\x1b[0m A \u00e9",
+        "multiline": "A",
+        "literal": "\\x41",
+        "time": "13:37:00",
+        "local": "1979-05-27T07:32:00",
+        "space": "1979-05-27T07:32:00",
+        "offset": datetime(1979, 5, 27, 7, 32, tzinfo=UTC),
+    }
+    for invalid in [r'a = "\xZ1"', r'a = "\x4"', "a = { , }", "a = { a = 1,, }", "a = 24:00"]:
+        assert isinstance(toml.parse(invalid), Err), invalid
+
+
 @pytest.mark.parametrize(
     "text",
     [r'value = "\uD800"', r'value = "\uDFFF"', r'value = "\uD83D\uDE00"', r'value = "\U00110000"'],

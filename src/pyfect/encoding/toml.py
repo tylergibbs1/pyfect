@@ -1,10 +1,13 @@
 """TOML text to nested dicts (Effect's ``encoding/Toml``, whose behaviour is
-based on the ``toml`` 4.1.2 package). It parses what Effect's parser parses and
+based on the ``toml`` 4.1.2 package, extended to TOML 1.1: inline tables over
+several lines with comments and a trailing comma, the ``\\e`` and ``\\xHH``
+escapes, and times without seconds). It parses what Effect's parser parses and
 rejects what it rejects, which is not always what ``tomllib`` does; use
 ``tomllib`` when a file must follow the TOML specification to the letter.
 
 A date-time with an offset is a ``datetime`` in UTC (Effect's ``Date``, within the
-years ``datetime`` holds); a local date, date-time or time stays text. ``parse``
+years ``datetime`` holds); a local date, date-time or time stays text, a time
+without seconds getting ``:00`` (``13:37`` is ``"13:37:00"``). ``parse``
 returns a ``Result``: invalid text is an ``EncodingError`` with Effect's message,
 its position counted in UTF-16 code units."""
 
@@ -23,13 +26,24 @@ from pyfect.result import Err, Ok, Result
 
 type _Table = dict[str, Any]
 
-_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+_ESCAPES = {
+    "b": "\b",
+    "t": "\t",
+    "n": "\n",
+    "f": "\f",
+    "r": "\r",
+    "e": "\x1b",
+    '"': '"',
+    "\\": "\\",
+}
+_HEX_ESCAPE_LENGTHS = {"x": 2, "u": 4, "U": 8}
 _DATE = r"\d{4}-\d{2}-\d{2}"
-_TIME = r"\d{2}:\d{2}:\d{2}(?:\.\d+)?"
+# TOML 1.1 lets a time leave out its seconds, which read as ``:00``.
+_TIME = r"\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
 _SPACED_DATE_TIME = re.compile(f"({_DATE}) ({_TIME}(?:[Zz]|[+-]\\d{{2}}:\\d{{2}})?)", re.ASCII)
 _DATE_TIME = re.compile(f"({_DATE})[Tt]({_TIME})([Zz]|[+-]\\d{{2}}:\\d{{2}})?", re.ASCII)
 _LOCAL_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})", re.ASCII)
-_LOCAL_TIME = re.compile(r"(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?", re.ASCII)
+_LOCAL_TIME = re.compile(r"(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?", re.ASCII)
 _NUMERIC_OFFSET = re.compile(r"[+-](\d{2}):(\d{2})", re.ASCII)
 _DAYS_IN_MONTH = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 _MAX_SAFE_INTEGER = 2**53 - 1
@@ -57,7 +71,12 @@ def _is_valid_date(date: str) -> bool:
     return 1 <= day <= (29 if month == 2 and leap else _DAYS_IN_MONTH[month - 1])
 
 
+def _with_seconds(time: str) -> str:
+    return f"{time}:00" if len(time) == 5 else time
+
+
 def _is_valid_time(time: str) -> bool:
+    """Whether ``time``, with its seconds written out (``_with_seconds``), is in range."""
     hour, minute, second = map(int, cast("re.Match[str]", _LOCAL_TIME.fullmatch(time)).groups())
     return hour <= 23 and minute <= 59 and second <= 60
 
@@ -124,7 +143,7 @@ class _Parser:
 
     def parse(self) -> _Table:
         while True:
-            self._skip_document_whitespace()
+            self._skip_whitespace()
             if self._done:
                 return self.root
             if self._peek() == "[":
@@ -264,7 +283,8 @@ class _Parser:
     def _date(self, token: str) -> datetime | str | None:
         date_time = _DATE_TIME.fullmatch(token)
         if date_time is not None:
-            date, time, offset = date_time.groups()
+            date, raw_time, offset = date_time.groups()
+            time = _with_seconds(raw_time)
             # ``Date`` cannot hold a leap second, so offset date-times reject ``:60``.
             offset_valid = offset is None or (_is_valid_offset(offset) and time[6:8] != "60")
             if not _is_valid_date(date) or not _is_valid_time(time) or not offset_valid:
@@ -278,7 +298,8 @@ class _Parser:
         if _LOCAL_DATE.fullmatch(token):
             return token if _is_valid_date(token) else self._fail(f"Invalid date-time '{token}'")
         if _LOCAL_TIME.fullmatch(token):
-            return token if _is_valid_time(token) else self._fail(f"Invalid date-time '{token}'")
+            time = _with_seconds(token)
+            return time if _is_valid_time(time) else self._fail(f"Invalid date-time '{token}'")
         return None
 
     def _basic_string(self, *, multiline: bool) -> str:
@@ -322,9 +343,9 @@ class _Parser:
             self._column += 1
         if escape in _ESCAPES:
             return _ESCAPES[escape]
-        if escape not in ("u", "U"):
+        length = _HEX_ESCAPE_LENGTHS.get(escape)
+        if length is None:
             self._fail(f"Invalid escape '\\{escape}'")
-        length = 4 if escape == "u" else 8
         digits = self._input[self._index : self._index + length]
         if not re.fullmatch(f"[0-9A-Fa-f]{{{length}}}", digits):
             self._fail("Invalid unicode escape")
@@ -373,12 +394,12 @@ class _Parser:
         self._expect("[")
         output: list[object] = []
         while True:
-            self._skip_document_whitespace()
+            self._skip_whitespace()
             if self._peek() == "]":
                 self._advance()
                 return output
             output.append(self._value())
-            self._skip_document_whitespace()
+            self._skip_whitespace()
             if self._peek() == "]":
                 self._advance()
                 return output
@@ -387,26 +408,24 @@ class _Parser:
     def _inline_table(self) -> _Table:
         self._expect("{")
         output: _Table = {}
-        self._skip_inline_whitespace()
-        if self._peek() == "}":
-            self._advance()
-            return output
         while True:
+            self._skip_whitespace()
+            if self._peek() == "}":
+                self._advance()
+                return output
             keys = self._key_path("=")
             self._skip_inline_whitespace()
             self._expect("=")
             self._skip_inline_whitespace()
             self._assign(output, keys, self._value())
-            self._skip_inline_whitespace()
+            self._skip_whitespace()
             if self._peek() == "}":
                 self._advance()
                 return output
             self._expect(",")
-            self._skip_inline_whitespace()
-            if self._peek() == "}":
-                self._fail("Inline tables cannot end with a trailing comma")
 
-    def _skip_document_whitespace(self) -> None:
+    def _skip_whitespace(self) -> None:
+        """Skips spaces, tabs, line breaks and comments."""
         while not self._done:
             if self._peek() in " \t\r\n":
                 self._advance()
