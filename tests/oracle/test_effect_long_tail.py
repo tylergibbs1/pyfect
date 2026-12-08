@@ -628,7 +628,11 @@ def test_string():
 def test_length_0():
     """length = 0"""
     empty: list[int] = []
-    assert (yield from fx.for_each(empty, fx.succeed)) == []
+    effect = fx.for_each(empty, fx.succeed)
+    results = yield from effect
+    assert results == []
+    assert (yield from effect) is not results
+    assert (yield from fx.for_each(empty, fx.succeed, discard=True)) is None
 
 
 # --- map, flatMap, gen ------------------------------------------------------------

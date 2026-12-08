@@ -422,6 +422,10 @@ def test_preserves_unequal_reasons_with_colliding_hashes_while_removing_duplicat
     assert combined.reasons[0] is first
     assert combined.reasons[1] is second
     assert combined + cause.from_reasons([duplicate]) is combined
+    assert (cause.from_reasons([first, duplicate]) + cause.from_reasons([second])).reasons == (
+        first,
+        second,
+    )
 
 
 def test_merges_two_causes_data_first() -> None:

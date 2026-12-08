@@ -132,15 +132,16 @@ def test_keeps_max_depth_when_picking_zero_or_one_key():
 
 def test_uses_depth_8_by_default_for_invalid_options_and_after_merge_all():
     """uses depth 8 by default, for invalid options, and after mergeAll"""
+    depth_keys = [type(f"Depth{i}", (Tag,), {}, key=f"ContextTest/Depth{i}") for i in range(8)]
     for start in (
         fx.Context(),
         fx.Context.merge_all(fx.Context({A: 1}), fx.Context({B: 2})),
     ):
         context: fx.Context = start
-        for i in range(8):
-            context = context.add(A, i)
+        for i, key in enumerate(depth_keys):
+            context = context.add(key, i)
         context = context.add(B, 8)
-        assert context.get_unsafe(A) == 7
+        assert [context.get_unsafe(key) for key in depth_keys] == list(range(8))
         assert context.get_unsafe(B) == 8
 
 
