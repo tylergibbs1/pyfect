@@ -49,9 +49,8 @@ from pyfect.sql.statement import (
     Statement,
     default_transforms,
     make_compiler_sqlite,
-    span_target,
 )
-from pyfect.sql.statement._statement import with_span_name
+from pyfect.sql.statement._statement import batch_span_name, with_span_name
 from pyfect.tracer._model import Span
 from pyfect.tracer._spans import use_span
 
@@ -132,11 +131,6 @@ class _D1Connection:
         from pyfect import stream
 
         return stream.die(NotImplementedError("executeStream not implemented"))
-
-
-def _batch_span_name(attributes: Sequence[tuple[str, object]]) -> str:
-    target = span_target(attributes)
-    return "BATCH" if target is None else f"BATCH {target}"
 
 
 def _rows_of(
@@ -220,7 +214,7 @@ class D1ClientService(SqlClientService):
             return use_span(name, lambda span: self._batch(statements, span), kind="client")
 
         if len(statements) > 1:
-            return named(_batch_span_name(attributes))
+            return named(batch_span_name(attributes))
         return with_span_name(attributes, named)
 
     def _batch(

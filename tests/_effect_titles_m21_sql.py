@@ -8,10 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/sql/SqlClient.test.ts": (
-        "runs each statement in order on one connection without executeBatch",
-        "prefers executeBatch and transforms each statement's rows",
-    ),
     "sql/libsql/test/Client.integration.test.ts": (
         "sends the statements in one libsql batch",
         "keeps nothing from a batch when a later statement fails",

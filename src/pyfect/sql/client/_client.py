@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 import copy as copy_module
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Never, Protocol, Self, TypedDict, cast
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, Never, Protocol, Self, TypedDict, cast, overload
 
 from pyfect._core import Effect, _Succeed, _WithFiber
 from pyfect._effect_args import require_effect
@@ -24,7 +24,8 @@ from pyfect.sql.client._transaction import (
 )
 from pyfect.sql.connection import Acquirer, Borrower, Connection, TransformRows
 from pyfect.sql.error import SqlError
-from pyfect.sql.statement import Compiler, Constructor, SpanAttributes
+from pyfect.sql.statement import Compiler, Constructor, SpanAttributes, Statement
+from pyfect.sql.statement._statement import execute_batch
 
 if TYPE_CHECKING:
     from pyfect._fiber import Fiber
@@ -169,6 +170,46 @@ class SqlClientService(Constructor):
         defect."""
         require_effect(effect, "effect")
         return self._after_commit(effect)
+
+    @overload
+    def batch(self, statements: tuple[()], /) -> Effect[tuple[()], SqlError]: ...
+    @overload
+    def batch[A](self, statements: tuple[Statement[A]], /) -> Effect[tuple[list[A]], SqlError]: ...
+    @overload
+    def batch[A, B](
+        self, statements: tuple[Statement[A], Statement[B]], /
+    ) -> Effect[tuple[list[A], list[B]], SqlError]: ...
+    @overload
+    def batch[A, B, C](
+        self, statements: tuple[Statement[A], Statement[B], Statement[C]], /
+    ) -> Effect[tuple[list[A], list[B], list[C]], SqlError]: ...
+    @overload
+    def batch[A, B, C, D](
+        self, statements: tuple[Statement[A], Statement[B], Statement[C], Statement[D]], /
+    ) -> Effect[tuple[list[A], list[B], list[C], list[D]], SqlError]: ...
+    @overload
+    def batch[A](
+        self, statements: Sequence[Statement[A]], /
+    ) -> Effect[tuple[list[A], ...], SqlError]: ...
+    def batch(self, statements: Sequence[Statement[Any]], /) -> Effect[tuple[Any, ...], SqlError]:
+        """Run ``statements`` in order on one connection: each one's rows,
+        compiled and renamed by the client that built it, after
+        ``CurrentTransformer``. One span covers the batch; it runs on the
+        open transaction's connection if there is one. No statements give
+        ``()`` without taking a connection.
+
+        PostgreSQL and libSQL send the batch in one round trip and, outside
+        ``with_transaction``, run it as one transaction, so a failing
+        statement keeps nothing. Other drivers run the statements one at a
+        time: wrap the batch in ``with_transaction`` when it must be
+        atomic::
+
+            _, rows = yield sql.batch((
+                sql("SELECT set_config('app.org', {}, true)", org),
+                sql("SELECT * FROM item"),
+            ))
+        """
+        return execute_batch(statements, self.acquirer, self.borrower, self.span_attributes)
 
     def reactive[A, E, R](self, keys: Keys, effect: Effect[A, E, R]) -> Stream[A, E, R]:
         """``effect``'s results, again each time ``keys`` are

@@ -14,11 +14,20 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, LiteralString, Never, cast, overload
 
+from pyfect._concurrency import for_each
 from pyfect._core import Effect, _Succeed, _Suspend, _WithFiber
 from pyfect.clock import Clock, ClockService
 from pyfect.context import Reference
 from pyfect.scope import Scope, scoped
-from pyfect.sql.connection import Acquirer, Borrower, Connection, Row, TransformRows, ValueRow
+from pyfect.sql.connection import (
+    Acquirer,
+    BatchConnection,
+    Borrower,
+    Connection,
+    Row,
+    TransformRows,
+    ValueRow,
+)
 from pyfect.sql.error import SqlError
 from pyfect.sql.statement._compiler import Compiled, Compiler, Dialect
 from pyfect.sql.statement._segments import (
@@ -83,6 +92,8 @@ class SpanPropagationEnabled(Reference[bool], key="effect/sql/SpanPropagationEna
 _ATTR_DB_QUERY_TEXT = "db.query.text"
 _ATTR_DB_CLIENT_CONNECTION_WAIT_TIME = "db.client.connection.wait_time_ms"
 _ATTR_SQL_METHOD = "effect.sql.method"
+_ATTR_DB_OPERATION_NAME = "db.operation.name"
+_ATTR_DB_OPERATION_BATCH_SIZE = "db.operation.batch.size"
 
 
 def _span_attribute(attributes: SpanAttributes, key: str) -> object:
@@ -327,32 +338,55 @@ class Statement[A = Row](Fragment, Effect[list[A], SqlError, Never]):
         def body(statement: Statement[A], fiber: Fiber[Any, Any]) -> Effect[X, SqlError]:
             sql, params = statement.compile(without_transform)
             self._annotate(span, operation, sql)
-            propagate = _propagates(fiber)
-            clock = _wait_clock(fiber) if propagate else None
-
-            def run(conn: Connection) -> Effect[X, SqlError]:
-                return f(conn, sql, params)
-
-            if clock is not None:
-                wait_clock = clock
-
-                def run(conn: Connection) -> Effect[X, SqlError]:
-                    def waited() -> Effect[X, SqlError]:
-                        _record_connection_wait(span, wait_clock)
-                        return f(conn, sql, params)
-
-                    return _Suspend(waited)
-
-            execute: Effect[X, SqlError] = (
-                scoped(self.acquirer.flat_map(run)) if self.borrower is None else self.borrower(run)
+            return _run_on_connection(
+                fiber, span, self.acquirer, self.borrower, lambda conn: f(conn, sql, params)
             )
-            return in_parent_span(execute, span) if propagate else execute
 
         return _with_statement(self, span, body)
 
 
 def _propagates(fiber: Fiber[Any, Any]) -> bool:
     return fiber.get_ref(TracerEnabled) and fiber.get_ref(SpanPropagationEnabled)
+
+
+def _run_on_connection[X](
+    fiber: Fiber[Any, Any],
+    span: Span,
+    acquirer: Acquirer,
+    borrower: Borrower | None,
+    f: Callable[[Connection], Effect[X, SqlError]],
+) -> Effect[X, SqlError]:
+    """``f`` on a connection from ``borrower``, or one acquired for the
+    call. With span propagation on, the connection wait is recorded on
+    ``span`` and the driver's spans are its children."""
+    propagate = _propagates(fiber)
+    clock = _wait_clock(fiber) if propagate else None
+    run: Callable[[Connection], Effect[X, SqlError]] = f
+    if clock is not None:
+        wait_clock = clock
+
+        def waiting(conn: Connection) -> Effect[X, SqlError]:
+            def waited() -> Effect[X, SqlError]:
+                _record_connection_wait(span, wait_clock)
+                return f(conn)
+
+            return _Suspend(waited)
+
+        run = waiting
+
+    execute: Effect[X, SqlError] = (
+        scoped(acquirer.flat_map(run)) if borrower is None else borrower(run)
+    )
+    return in_parent_span(execute, span) if propagate else execute
+
+
+def _transformed[A](
+    self: Statement[A], transform: Transformer, fiber: Fiber[Any, Any], span: Span
+) -> Effect[Statement[A]]:
+    constructor = self.sql or make(
+        self.acquirer, self.compiler, self.span_attributes, self.transform_rows, self.borrower
+    )
+    return cast("Effect[Statement[A]]", transform(self, constructor, fiber, span))
 
 
 def _with_statement[A, X, E, R](
@@ -364,13 +398,75 @@ def _with_statement[A, X, E, R](
         transform = fiber.get_ref(CurrentTransformer)
         if transform is None:
             return f(self, fiber)
-        constructor = self.sql or make(
-            self.acquirer, self.compiler, self.span_attributes, self.transform_rows, self.borrower
-        )
-        transformed = transform(self, constructor, fiber, span)
+        transformed = _transformed(self, transform, fiber, span)
         return transformed.flat_map(lambda statement: f(statement, fiber))
 
     return _WithFiber(body)
+
+
+def batch_span_name(attributes: SpanAttributes) -> str:
+    """The name of a batch's span: ``BATCH <span_target>``, or ``BATCH``
+    (OpenTelemetry's name for a multi-statement batch)."""
+    target = span_target(attributes)
+    return "BATCH" if target is None else f"BATCH {target}"
+
+
+def execute_batch(
+    statements: Sequence[Statement[Any]],
+    acquirer: Acquirer,
+    borrower: Borrower | None,
+    span_attributes: SpanAttributes,
+) -> Effect[tuple[list[Any], ...], SqlError]:
+    """Backs ``SqlClientService.batch``: the statements on one connection
+    under one client span, each compiled and its rows renamed by the client
+    that built it, after ``CurrentTransformer``. A connection with
+    ``execute_batch`` runs them in one call; others one at a time."""
+    if not statements:
+        return _Succeed(())
+    is_batch = len(statements) > 1
+    name = batch_span_name(span_attributes) if is_batch else span_name(span_attributes)
+
+    def with_span(span: Span) -> Effect[tuple[list[Any], ...], SqlError]:
+        def body(fiber: Fiber[Any, Any]) -> Effect[tuple[list[Any], ...], SqlError]:
+            transform = fiber.get_ref(CurrentTransformer)
+            resolved: Effect[list[Statement[Any]]] = (
+                _Succeed(list(statements))
+                if transform is None
+                else for_each(statements, lambda s: _transformed(s, transform, fiber, span))
+            )
+            return resolved.flat_map(lambda prepared: run(prepared, fiber))
+
+        def run(
+            prepared: list[Statement[Any]], fiber: Fiber[Any, Any]
+        ) -> Effect[tuple[list[Any], ...], SqlError]:
+            compiled = [statement.compile() for statement in prepared]
+            transforms = [statement.transform_rows for statement in prepared]
+            for key, value in span_attributes:
+                span.attribute(key, value)
+            span.attribute(_ATTR_SQL_METHOD, "executeBatch")
+            if is_batch:
+                span.attribute(_ATTR_DB_OPERATION_NAME, "BATCH")
+                span.attribute(_ATTR_DB_OPERATION_BATCH_SIZE, len(prepared))
+            span.attribute(_ATTR_DB_QUERY_TEXT, "; ".join(sql for sql, _ in compiled))
+
+            def on(conn: Connection) -> Effect[tuple[list[Any], ...], SqlError]:
+                if isinstance(conn, BatchConnection):
+                    return conn.execute_batch(compiled).map(
+                        lambda results: tuple(
+                            list(rows if t is None else t(rows))
+                            for rows, t in zip(results, transforms, strict=True)
+                        )
+                    )
+                return for_each(
+                    range(len(compiled)),
+                    lambda i: conn.execute(compiled[i][0], compiled[i][1], transforms[i]).map(list),
+                ).map(tuple)
+
+            return _run_on_connection(fiber, span, acquirer, borrower, on)
+
+        return _WithFiber(body)
+
+    return use_span(name, with_span, kind="client")
 
 
 class Constructor:
@@ -561,6 +657,8 @@ __all__ = [
     "SpanPropagationEnabled",
     "Statement",
     "Transformer",
+    "batch_span_name",
+    "execute_batch",
     "make",
     "span_name",
     "span_target",

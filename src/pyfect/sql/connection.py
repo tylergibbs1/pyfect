@@ -9,7 +9,7 @@ lends one for a single statement without a scope.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pyfect._core import Effect
 from pyfect.context import Tag
@@ -59,6 +59,25 @@ class Connection(Protocol):
     ) -> Effect[Sequence[Row], SqlError]: ...
 
 
+type CompiledStatement = tuple[str, Sequence[object]]
+"""A statement's SQL text and parameters."""
+
+
+@runtime_checkable
+class BatchConnection(Protocol):
+    """A ``Connection`` that runs several statements in one call (Effect's
+    optional ``Connection.executeBatch``). ``SqlClientService.batch`` uses
+    it when the connection has it, and runs the statements one at a time
+    with ``execute`` otherwise."""
+
+    def execute_batch(
+        self, statements: Sequence[CompiledStatement], /
+    ) -> Effect[Sequence[Sequence[Row]], SqlError]:
+        """Each statement's rows, not renamed, in order, ideally from one
+        round trip."""
+        ...
+
+
 type Acquirer = Effect[Connection, SqlError, Scope]
 """Leases a connection until the current scope closes."""
 
@@ -77,7 +96,9 @@ class ConnectionTag(Tag[Connection], key="effect/sql/SqlConnection"):
 
 __all__ = [
     "Acquirer",
+    "BatchConnection",
     "Borrower",
+    "CompiledStatement",
     "Connection",
     "ConnectionTag",
     "Row",

@@ -15,6 +15,7 @@ import pytest
 import pyfect as fx
 from pyfect import reactivity, testing
 from pyfect._core import _Locally, _WithFiber
+from pyfect.case import camel_to_snake, snake_to_camel
 from pyfect.cause import Cause, Die, Fail, UnhandledError
 from pyfect.context import Context, Tag
 from pyfect.pool import Pool
@@ -1319,3 +1320,115 @@ def test_a_reservation_released_by_its_own_scope_goes_back_to_the_pool():
     assert calls == []
     yield from service.close(fx.exit.succeed(None))
     assert calls == ["close"]
+
+
+# --- batch -----------------------------------------------------------------------
+
+
+class _BatchConnection:
+    """Answers each statement with ``[{"user_id": <its first parameter>}]``
+    and records what it ran."""
+
+    def __init__(self, calls: list[object]) -> None:
+        self.calls = calls
+
+    @staticmethod
+    def rows_for(params: Sequence[object]) -> list[Row]:
+        return [{"user_id": params[0]}]
+
+    def execute(
+        self, sql: str, params: Sequence[object], transform_rows: TransformRows | None, /
+    ) -> fx.Effect[Sequence[Row], SqlError]:
+        def run() -> Sequence[Row]:
+            self.calls.append(("execute", sql, list(params)))
+            rows = self.rows_for(params)
+            return rows if transform_rows is None else transform_rows(rows)
+
+        return fx.sync(run)
+
+    def execute_raw(self, sql: str, params: Sequence[object], /) -> fx.Effect[object, SqlError]:
+        return fx.die("unused")
+
+    def execute_stream(self, *_: object) -> Any:
+        raise AssertionError("unused")
+
+    def execute_values(
+        self, sql: str, params: Sequence[object], /
+    ) -> fx.Effect[Sequence[ValueRow], SqlError]:
+        return fx.die("unused")
+
+    def execute_values_unprepared(
+        self, sql: str, params: Sequence[object], /
+    ) -> fx.Effect[Sequence[ValueRow], SqlError]:
+        return fx.die("unused")
+
+    def execute_unprepared(
+        self, sql: str, params: Sequence[object], transform_rows: TransformRows | None, /
+    ) -> fx.Effect[Sequence[Row], SqlError]:
+        return fx.die("unused")
+
+
+class _ExecuteBatchConnection(_BatchConnection):
+    def execute_batch(
+        self, statements: Sequence[tuple[str, Sequence[object]]], /
+    ) -> fx.Effect[Sequence[Sequence[Row]], SqlError]:
+        def run() -> Sequence[Sequence[Row]]:
+            self.calls.append(("executeBatch", [(sql, list(params)) for sql, params in statements]))
+            return [self.rows_for(params) for _, params in statements]
+
+        return fx.sync(run)
+
+
+@dataclass
+class _BatchClient:
+    sql: sql_client.SqlClientService
+    calls: list[object]
+    acquired: list[int]
+
+
+def _make_batch_client(with_execute_batch: bool) -> fx.Effect[_BatchClient]:
+    calls: list[object] = []
+    acquired = [0]
+    connection = (_ExecuteBatchConnection if with_execute_batch else _BatchConnection)(calls)
+
+    def acquire() -> Connection:
+        acquired[0] += 1
+        return connection
+
+    made = sql_client.make(
+        driver="test",
+        acquirer=fx.sync(acquire),
+        compiler=st.make_compiler_sqlite(camel_to_snake),
+        transform_rows=st.default_transforms(snake_to_camel).array,
+    )
+    return made.map(lambda sql: _BatchClient(sql, calls, acquired)).pipe(
+        fx.provide(reactivity.layer)
+    )
+
+
+@testing.effect
+def test_runs_each_statement_in_order_on_one_connection_without_execute_batch():
+    """runs each statement in order on one connection without executeBatch"""
+    client = yield from _make_batch_client(False)
+    sql = client.sql
+    raw = sql.without_transforms()
+
+    results = yield from sql.batch((sql("SELECT {}", 1), raw("SELECT {}", 2)))
+
+    assert results == ([{"userId": 1}], [{"user_id": 2}])
+    assert client.calls == [("execute", "SELECT ?", [1]), ("execute", "SELECT ?", [2])]
+    assert client.acquired == [1]
+
+
+@testing.effect
+def test_prefers_execute_batch_and_transforms_each_statements_rows():
+    """prefers executeBatch and transforms each statement's rows"""
+    client = yield from _make_batch_client(True)
+    sql = client.sql
+    raw = sql.without_transforms()
+
+    results = yield from sql.batch((sql("SELECT {}", 1), raw("SELECT {}", 2)))
+    assert (yield from sql.batch(())) == ()
+
+    assert results == ([{"userId": 1}], [{"user_id": 2}])
+    assert client.calls == [("executeBatch", [("SELECT ?", [1]), ("SELECT ?", [2])])]
