@@ -41,10 +41,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "validates maxSessions and accepts unbounded",
         "protects a newly initialized HTTP session until its initialize response completes",
         "does not pin a legacy HTTP session from a stateless subscription carrying its session header",  # noqa: E501
-        "should skip blank lines, answer malformed and invalid lines with errors and initialize from the same chunk",  # noqa: E501
-        "should route a client's elicitation result to the pending tool call",
-        "should interrupt active tool handlers and exit without remote cancellation when stdin ends with onStdinEnd interrupt",  # noqa: E501
-        "should finalize interrupted tool handlers without replying when the server is interrupted",
         "applies static precedence, owns routing, and per-request listing",
         "advertises tools capability, runs middleware and allowlist visibility, and maps errors",
         "wrapped services share server state and intercept tool sources",

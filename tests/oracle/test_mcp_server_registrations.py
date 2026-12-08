@@ -1063,8 +1063,8 @@ def test_a_declared_failure_is_classified_with_its_tag_key(
 
 @testing.effect
 def test_returns_a_generic_message_for_non_validation_ai_error_failures():
-    """The "error" mode half of Effect's ``returns a generic message for undeclared AiError
-    failures from ${name}``; its "return" mode half waits for 0.8.0 (Effect #11256)."""
+    """Not an Effect title: the "error" mode half of Effect #11256's title on AiErrors a tool
+    does not declare; its "return" mode half waits for 0.8.0."""
     harness, recorded = yield from _toolkit_client()
     result = (yield from _call(harness, "InternalAiErrorTool", {}))["result"]
     assert result["isError"] is True

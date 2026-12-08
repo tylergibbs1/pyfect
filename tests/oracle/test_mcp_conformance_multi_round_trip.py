@@ -591,7 +591,7 @@ def test_should_reject_client_input_when_the_selected_protocol_cannot_encode_it(
     )
     registration = M.McpServer().flat_map(lambda server: server.add_tool(entry))
     harness = yield from http_harness(
-        server_layer("Legacy", (legacy,), fx.all((registration, _INPUT_TOOLS)))
+        server_layer("Legacy", (legacy,), fx.all((registration, _INPUT_TOOLS)).as_void())
     )
     headers = yield from initialize_session(harness, legacy)
     for id, name in enumerate((MRTR_TOOL, "input-required", "input-required-return"), 2):

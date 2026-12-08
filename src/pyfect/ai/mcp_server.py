@@ -86,7 +86,7 @@ from pyfect.http.router import HttpRouter
 from pyfect.layer import Layer, effect_discard, provide, provide_merge
 from pyfect.layer import effect as layer_effect
 from pyfect.platform_error import PlatformError
-from pyfect.rpc.server import ServerProtocol
+from pyfect.rpc.server import OnStdinEnd, ServerProtocol
 from pyfect.schema import Codec
 from pyfect.stdio import Stdio
 
@@ -156,11 +156,15 @@ def run_stdio(
     instructions: str | None = None,
     extensions: Mapping[str, Any] | None = None,
     cache_hints: CacheHints | None = None,
+    on_stdin_end: OnStdinEnd = "drain",
 ) -> Effect[None, IllegalArgumentError | PlatformError, McpServer | Stdio]:
     """Serve the client on standard input and output and return once its
     input ends and its requests are answered, so ``run_main`` exits 0.
     ``protocols`` are the revisions spoken, the first the one offered to a
-    client asking for another."""
+    client asking for another. With ``on_stdin_end="interrupt"`` the end of
+    input writes what is queued, ends the output and interrupts the requests
+    still running, answering none of them: with the default ``"drain"``, a
+    handler that never completes keeps the server running."""
     info = _info(
         name,
         version,
@@ -174,7 +178,7 @@ def run_stdio(
     )
     return info.flat_map(
         lambda served: make_registry(protocols).flat_map(
-            lambda registry: _stdio.serve(served, registry)
+            lambda registry: _stdio.serve(served, registry, on_stdin_end=on_stdin_end)
         )
     )
 
@@ -192,12 +196,13 @@ def layer_stdio[RE = Never, RR = Never](
     extensions: Mapping[str, Any] | None = None,
     cache_hints: CacheHints | None = None,
     registrations: Layer[Any, RE, RR | McpServer | McpServerClient] | None = None,
+    on_stdin_end: OnStdinEnd = "drain",
 ) -> Layer[McpServer, IllegalArgumentError | RE, Stdio | RR]:
     """``run_stdio`` in the background of a layer providing the
     ``McpServer``. As in Effect, the fiber that built the layer is interrupted
     when the server ends: ``.launch()`` ends at the end of input, and
     ``run_main`` exits 130. ``registrations`` are built before the server
-    starts."""
+    starts. ``on_stdin_end`` is ``run_stdio``'s."""
     _require_registrations(registrations)
     running = run_stdio(
         name=name,
@@ -210,6 +215,7 @@ def layer_stdio[RE = Never, RR = Never](
         instructions=instructions,
         extensions=extensions,
         cache_hints=cache_hints,
+        on_stdin_end=on_stdin_end,
     )
 
     @gen
@@ -568,6 +574,7 @@ __all__ = [
     "MiddlewareMethod",
     "MiddlewareOptions",
     "MiddlewareSuccess",
+    "OnStdinEnd",
     "PlatformError",
     "PromptEntry",
     "RequestRejected",

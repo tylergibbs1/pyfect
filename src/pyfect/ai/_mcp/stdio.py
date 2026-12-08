@@ -23,6 +23,7 @@ from pyfect.logger import CurrentLogLevel, LogToStderr
 from pyfect.platform_error import PlatformError
 from pyfect.queue import Queue
 from pyfect.rpc.serialization import DEFAULT_MAX_BUFFER_SIZE, MaxBufferSizeExceeded
+from pyfect.rpc.server import OnStdinEnd
 from pyfect.stdio import Stdio
 
 _VOID: Effect[None] = succeed(None)
@@ -37,13 +38,21 @@ def _await_batch(fiber: Fiber[None, Never]) -> Effect[object]:
     return fiber.await_exit()
 
 
+def _is_message(value: object) -> bool:
+    """A JSON-RPC message: an object with a ``method``, ``result`` or ``error`` (Effect's
+    ``isJsonRpcMessage``). Anything else is answered as an invalid request with no id."""
+    return isinstance(value, dict) and any(key in value for key in ("method", "result", "error"))
+
+
 def _too_long(error: LineTooLongError) -> Effect[Never]:
     return die(MaxBufferSizeExceeded(max_buffer_size=error.max_length))
 
 
-def serve(info: ServerInfo, registry: Registry) -> Effect[None, PlatformError, McpServer | Stdio]:
+def serve(
+    info: ServerInfo, registry: Registry, *, on_stdin_end: OnStdinEnd = "drain"
+) -> Effect[None, PlatformError, McpServer | Stdio]:
     """Serve the client on standard input until it ends, then let the
-    requests still running finish. Standard output carries only the
+    requests still running finish (``on_stdin_end``). Standard output carries only the
     protocol: the console loggers write to standard error (``LogToStderr``),
     so a logged defect cannot corrupt it."""
 
@@ -94,6 +103,8 @@ def serve(info: ServerInfo, registry: Registry) -> Effect[None, PlatformError, M
                     lambda replies: write_batch(replies) if replies else _VOID
                 )
                 return answered.fork_daemon().map(batches.append)
+            if not _is_message(message):
+                return write(error_response(None, InvalidRequest("Invalid Request")))
             return connection.dispatch(message, write)
 
         writer = yield from (
@@ -111,9 +122,14 @@ def serve(info: ServerInfo, registry: Registry) -> Effect[None, PlatformError, M
             .pipe(catch_tag(LineTooLongError, _too_long))
         )
         finished = suspend(lambda: for_each(list(batches), _await_batch)).as_void()
+        ended: Effect[None] = (
+            # Nothing written after the queued output: the interrupted requests answer nothing.
+            lines.end().and_then(writer.await_exit()).and_then(connection.close())
+            if on_stdin_end == "interrupt"
+            else connection.drain(complete_subscriptions=True).and_then(finished)
+        )
         serving = yield from (
-            reading.and_then(connection.drain(complete_subscriptions=True))
-            .and_then(finished)
+            reading.and_then(ended)
             .ensuring(
                 sync(lambda: server.disconnect(connection.client_id)).and_then(connection.close())
             )

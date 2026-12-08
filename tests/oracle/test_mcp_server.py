@@ -28,7 +28,8 @@ test_mcp_batch_cancellation.py.
 from __future__ import annotations
 
 import json
-from typing import Any, TypedDict, cast
+from collections.abc import Callable
+from typing import Any, Never, TypedDict, cast
 
 import pytest
 
@@ -279,7 +280,171 @@ def test_lists_output_schemas_only_for_structured_results():
     assert "outputSchema" not in tools["PublicFailure"]
 
 
-class _Ok(TypedDict):
+class _Approved(TypedDict):
+    approved: bool
+
+
+def _approve(_: object, __: object) -> fx.Effect[bool, Never, MS.McpServerClient]:
+    return (
+        M.elicit(message="Approve", schema=S.Struct(_Approved))
+        .map(lambda a: a["approved"])
+        .or_die()
+    )
+
+
+@testing.effect
+def test_should_route_a_clients_elicitation_result_to_the_pending_tool_call():
+    """McpServer / stdio / should route a client's elicitation result to the pending tool call"""
+    approve = T.make("approve", success=S.Boolean, dependencies=[MS.McpServerClient])
+    tools = K.make(approve)
+    registration = M.register_toolkit(tools).pipe(
+        fx.provide(tools.to_layer(approve.handler(_approve)))
+    )
+    harness = yield from stdio_harness(P.v2025_06_18, None, registration)
+    yield from harness.initialize({"elicitation": {}})
+    call = yield from harness.start_request("tools/call", {"name": "approve", "arguments": {}})
+    elicitation = yield from harness.await_outbound_method("elicitation/create")
+    yield from harness.send(
+        {
+            "jsonrpc": "2.0",
+            "id": elicitation["id"],
+            "result": {"action": "accept", "content": {"approved": True}},
+        }
+    )
+    assert (yield from call.response)["result"] == {
+        "content": [{"type": "text", "text": "true"}],
+        "isError": False,
+    }
+
+
+def _launched_stdio(
+    tools: K.Toolkit[Any, Any, Any, Any],
+    handlers: fx.layer.Layer[Any, Any, Any],
+    stdin: Queue[bytes, Done],
+    write: Callable[[str], fx.Effect[None]],
+    on_stdin_end: M.OnStdinEnd = "drain",
+) -> fx.Effect[fx.Fiber[Any, Any], Never, Any]:
+    """Effect's ``Layer.launch(layerStdio(...))`` on its own fiber, ``write`` given each
+    chunk written to standard output."""
+
+    def output(*, end_on_done: bool = False) -> stdio.Output:
+        def written(chunk: str | bytes) -> fx.Effect[None]:
+            return write(chunk.decode() if isinstance(chunk, bytes) else chunk)
+
+        return cast("stdio.Output", sink.for_each(written))
+
+    registrations = fx.layer.effect_discard(M.register_toolkit(tools)).pipe(
+        fx.layer.provide(handlers)
+    )
+    server = M.layer_stdio(
+        name="TestServer",
+        version="1.0.0",
+        protocols=[P.v2025_06_18],
+        registrations=registrations,
+        on_stdin_end=on_stdin_end,
+    ).pipe(fx.layer.provide(stdio.layer_test(stdin=stream.from_queue(stdin), stdout=output)))
+    return server.launch().fork_scoped()
+
+
+def _line(message: object) -> bytes:
+    return (json.dumps(message) + "\n").encode()
+
+
+_INITIALIZE_2025_06_18: dict[str, Any] = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {"elicitation": {}},
+        "clientInfo": {"name": "TestClient", "version": "1.0.0"},
+    },
+}
+_INITIALIZED: dict[str, Any] = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+_CALL_HOLD: dict[str, Any] = {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "tools/call",
+    "params": {"name": "hold"},
+}
+
+
+def _written(output: list[str]) -> list[Any]:
+    return [json.loads(line) for line in "".join(output).strip().split("\n")]
+
+
+@testing.effect
+def test_should_interrupt_active_tool_handlers_when_stdin_ends_with_on_stdin_end_interrupt():
+    """McpServer / stdio / should interrupt active tool handlers and exit without remote cancellation when stdin ends with onStdinEnd interrupt"""  # noqa: E501
+    stdin = Queue[bytes, Done]()
+    output: list[str] = []
+    started = Deferred[None]()
+    interrupted: list[bool] = []
+    hold = T.make("hold", success=S.String, dependencies=[MS.McpServerClient])
+    tools = K.make(hold)
+
+    def handle(_: object, __: object) -> fx.Effect[str, Never, MS.McpServerClient]:
+        return (
+            M.elicit(message="Approve", schema=S.Struct(_Approved))
+            .as_("done")
+            .or_die()
+            .on_interrupt(fx.sync(lambda: interrupted.append(True)))
+        )
+
+    def write(line: str) -> fx.Effect[None]:
+        output.append(line)
+        return started.succeed(None).as_void() if "elicitation/create" in line else fx.void
+
+    server = yield from _launched_stdio(
+        tools, tools.to_layer(hold.handler(handle)), stdin, write, on_stdin_end="interrupt"
+    )
+    for message in (_INITIALIZE_2025_06_18, _INITIALIZED, _CALL_HOLD):
+        yield from stdin.offer(_line(message))
+    yield from started.wait()
+    yield from stdin.end()
+
+    yield from server.await_exit()
+    assert interrupted == [True]
+    # The initialize reply and the pending elicitation, with no notifications/cancelled.
+    assert [m.get("method", m.get("id")) for m in _written(output)] == [1, "elicitation/create"]
+
+
+@testing.effect
+def test_should_finalize_interrupted_tool_handlers_without_replying_when_interrupted():
+    """McpServer / stdio / should finalize interrupted tool handlers without replying when the server is interrupted"""  # noqa: E501
+    stdin = Queue[bytes, Done]()
+    output: list[str] = []
+    started = Deferred[None]()
+    finalized: list[bool] = []
+    hold = T.make("hold", success=S.String)
+    tools = K.make(hold)
+
+    def handle(_: object, __: object) -> fx.Effect[str]:
+        return (
+            started.succeed(None)
+            .and_then(fx.never)
+            .ensuring(fx.yield_now().and_then(fx.sync(lambda: finalized.append(True))))
+        )
+
+    replied = Deferred[None]()
+
+    def write(line: str) -> fx.Effect[None]:
+        return fx.sync(lambda: output.append(line)).and_then(replied.succeed(None)).as_void()
+
+    server = yield from _launched_stdio(tools, tools.to_layer(hold.handler(handle)), stdin, write)
+    for message in (_INITIALIZE_2025_06_18, _INITIALIZED, _CALL_HOLD):
+        yield from stdin.offer(_line(message))
+    # The reply is written on the writer's own fiber, which may not have run yet.
+    yield from replied.wait()
+    yield from started.wait()
+
+    yield from server.interrupt()
+    assert finalized == [True]
+    # Only the initialize reply: the interrupted call is abandoned.
+    assert [m["id"] for m in _written(output)] == [1]
+
+
+class _OkResult(TypedDict):
     ok: bool
 
 
@@ -293,7 +458,7 @@ def test_omits_output_schema_for_absent_results():
         T.make("AbsentUnionTool", success=S.Union(S.Void, S.Undefined)),
         T.make("NullTool", success=S.Null),
         T.make("UndefinedOrTool", success=S.Union(S.String, S.Undefined)),
-        T.make("ObjectTool", success=S.Struct(_Ok)),
+        T.make("ObjectTool", success=S.Struct(_OkResult)),
     )
     handlers = tools.to_layer(
         *(
@@ -317,18 +482,18 @@ def test_omits_output_schema_for_absent_results():
         assert result.get("isError") is not True
         assert result["content"] == []
         assert "structuredContent" not in result
-    assert listed["NullTool"]["outputSchema"] == {"type": "null"}
+    assert listed["NullTool"].get("outputSchema") == {"type": "null"}
     null_result = yield from call("NullTool")
     assert "structuredContent" in null_result
-    assert null_result["structuredContent"] is None
-    assert listed["UndefinedOrTool"]["outputSchema"] == {
+    assert null_result.get("structuredContent") is None
+    assert listed["UndefinedOrTool"].get("outputSchema") == {
         "anyOf": [{"type": "string"}, {"type": "null"}]
     }
     undefined_or = yield from call("UndefinedOrTool")
     assert "structuredContent" in undefined_or
-    assert undefined_or["structuredContent"] is None
-    assert listed["ObjectTool"]["outputSchema"]["type"] == "object"
-    assert (yield from call("ObjectTool"))["structuredContent"] == {"ok": True}
+    assert undefined_or.get("structuredContent") is None
+    assert listed["ObjectTool"].get("outputSchema", {}).get("type") == "object"
+    assert (yield from call("ObjectTool")).get("structuredContent") == {"ok": True}
 
 
 @testing.effect
@@ -1533,8 +1698,8 @@ def test_should_give_each_layer_stdio_server_its_own_protocol_in_one_layer_graph
 
 
 @testing.effect
-def test_should_answer_a_malformed_line_with_a_parse_error_and_initialize_from_the_same_chunk():
-    """McpServer / stdio / should answer a malformed line with a parse error and initialize from the same chunk (Effect main, #10579)"""  # noqa: E501
+def test_should_skip_blank_lines_answer_malformed_and_invalid_lines_and_initialize():
+    """McpServer / stdio / should skip blank lines, answer malformed and invalid lines with errors and initialize from the same chunk"""  # noqa: E501
     out = yield from Queue[str].unbounded()
 
     def output(*, end_on_done: bool = False) -> stdio.Output:
@@ -1548,7 +1713,9 @@ def test_should_answer_a_malformed_line_with_a_parse_error_and_initialize_from_t
         .pipe(
             fx.layer.provide(
                 stdio.layer_test(
-                    stdin=stream.make(b"{\n" + _initialize_line(1)).concat(stream.never),
+                    stdin=stream.make(b' \t\n{\n{"id":5}\n' + _initialize_line(1)).concat(
+                        stream.never
+                    ),
                     stdout=output,
                 )
             )
@@ -1561,6 +1728,11 @@ def test_should_answer_a_malformed_line_with_a_parse_error_and_initialize_from_t
         "jsonrpc": "2.0",
         "id": None,
         "error": {"code": -32700, "message": "Parse error"},
+    }
+    assert json.loads((yield from out.take())) == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32600, "message": "Invalid Request"},
     }
     response = json.loads((yield from out.take()))
     assert response["id"] == 1
