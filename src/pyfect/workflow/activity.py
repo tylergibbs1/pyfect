@@ -34,11 +34,26 @@ from pyfect._core import Effect
 from pyfect._effect_args import require_effect
 from pyfect._effect_base import Step
 from pyfect._fiber import Fiber
-from pyfect.cause import Cause
+from pyfect.cause import Cause, Fail
+from pyfect.clock import current_time_millis
 from pyfect.context import Context, Reference, TagLike
-from pyfect.effect import die, fail, fail_cause, from_exit, gen, provide_service, suspend, sync
+from pyfect.effect import (
+    die,
+    fail,
+    fail_cause,
+    from_exit,
+    gen,
+    provide_service,
+    succeed,
+    suspend,
+    sync,
+)
+from pyfect.exit import Exit, Success
+from pyfect.pull import catch_done
+from pyfect.random import Random
+from pyfect.schedule import CurrentMetadata, Schedule, exponential, min, spaced, to_step
 from pyfect.schedule import Metadata as ScheduleMetadata
-from pyfect.schedule import Schedule, exponential, min, spaced
+from pyfect.schedule._drive import from_options
 from pyfect.schema import (
     Codec,
     Defect,
@@ -50,6 +65,7 @@ from pyfect.schema import (
 from pyfect.schema import Exit as ExitOf
 from pyfect.schema import Never as NeverSchema
 from pyfect.schema import Null as NullSchema
+from pyfect.schema import Number as NumberSchema
 from pyfect.schema import Unknown as UnknownSchema
 from pyfect.schema._data import DefectCodec
 from pyfect.scope import Scope
@@ -57,6 +73,7 @@ from pyfect.tracer import annotate_current_span
 from pyfect.workflow._activity_hook import ActivityHook, RunningActivity
 from pyfect.workflow._crypto import make_hash_digest
 from pyfect.workflow._result import Result, Suspended
+from pyfect.workflow._seeded_random import Mulberry32
 from pyfect.workflow._services import WorkflowEngine, WorkflowInstance
 from pyfect.workflow._suspension import suspend as suspend_run
 from pyfect.workflow._suspension import wrap_activity_result
@@ -421,23 +438,142 @@ class _Retry:
         return suspend(body)
 
 
+class _NamedDurableRetry[EE, RR]:
+    __slots__ = ("name", "policy")
+
+    def __init__(self, policy: Schedule[Any, Any, EE, RR], name: str) -> None:
+        self.policy = policy
+        self.name = name
+
+    def __call__[A, E, R](
+        self, effect: Effect[A, E, R]
+    ) -> Effect[A, E | EE, R | RR | WorkflowEngine | WorkflowInstance]:
+        require_effect(effect, "effect")
+        return _retry_durable(effect, self.policy, self.name)
+
+
+class _ActivityDurableRetry[EE, RR]:
+    __slots__ = ("policy",)
+
+    def __init__(self, policy: Schedule[Any, Any, EE, RR]) -> None:
+        self.policy = policy
+
+    def __call__[A, E, R](
+        self, effect: Activity[A, E, R]
+    ) -> Effect[A, E | EE, R | RR | WorkflowEngine | WorkflowInstance]:
+        return _retry_durable(effect, self.policy, effect.name)
+
+
+def _retry_durable(
+    effect: Effect[Any, Any, Any], policy: Schedule[Any, Any, Any, Any], name: str
+) -> Effect[Any, Any, Any]:
+    from pyfect.workflow import durable_clock
+
+    def body() -> Generator[Effect[Any, Any, Any], Any, Any]:
+        instance = yield from WorkflowInstance()
+        execution_id = instance.execution_id
+        # Separate seeds keep draws skipped on replay from shifting later steps.
+        step = yield from to_step(policy).pipe(
+            provide_service(Random, Mulberry32(f"{execution_id}/Activity.retry/{name}"))
+        )
+        meta: ScheduleMetadata[Any, Any] = CurrentMetadata.default()
+        attempt = 1
+        while True:
+            exit: Exit[Any, Any] = yield from (
+                effect.pipe(provide_service(CurrentAttempt, attempt))
+                .pipe(provide_service(CurrentMetadata, meta))
+                .exit()
+            )
+            if isinstance(exit, Success):
+                return exit.value
+            found = exit.cause.find_recoverable_error()
+            if not isinstance(found, Fail):
+                return (yield from fail_cause(found))
+            key = f"Activity.retry/{name}/{attempt}"
+            # Recorded, so a replay steps the schedule at the times the run did.
+            now = yield from make(name=key, success=NumberSchema, execute=current_time_millis())
+            decision = step(now, found.error).pipe(
+                provide_service(Random, Mulberry32(f"{execution_id}/{key}"))
+            )
+            next_ = yield from catch_done(decision, lambda _: succeed(None))
+            if next_ is None:
+                return (yield from fail_cause(exit.cause))
+            output, delay = next_
+            start = now if meta.attempt == 0 else meta.start
+            meta = ScheduleMetadata(
+                input=found.error,
+                output=output,
+                duration=delay,
+                attempt=attempt,
+                start=start,
+                now=now,
+                elapsed=now - start,
+                elapsed_since_previous=0 if meta.attempt == 0 else now - meta.now,
+            )
+            yield from durable_clock.sleep(name=key, duration=delay)
+            attempt += 1
+
+    return gen(body)
+
+
+@overload
 def retry(
     *,
     times: int | None = None,
     while_: Callable[[Any], bool] | None = None,
     until: Callable[[Any], bool] | None = None,
-) -> _Retry:
+) -> _Retry: ...
+@overload
+def retry[EE = Never, RR = Never](
+    *,
+    schedule: Schedule[Any, Any, EE, RR],
+    name: str,
+    times: int | None = None,
+    while_: Callable[[Any], bool] | None = None,
+    until: Callable[[Any], bool] | None = None,
+) -> _NamedDurableRetry[EE, RR]: ...
+@overload
+def retry[EE = Never, RR = Never](
+    *,
+    schedule: Schedule[Any, Any, EE, RR],
+    times: int | None = None,
+    while_: Callable[[Any], bool] | None = None,
+    until: Callable[[Any], bool] | None = None,
+) -> _ActivityDurableRetry[EE, RR]: ...
+def retry(
+    *,
+    schedule: Schedule[Any, Any, Any, Any] | None = None,
+    name: str | None = None,
+    times: int | None = None,
+    while_: Callable[[Any], bool] | None = None,
+    until: Callable[[Any], bool] | None = None,
+) -> _Retry | _NamedDurableRetry[Any, Any] | _ActivityDurableRetry[Any, Any]:
     """``Effect.retry`` (for ``.pipe``) that sets ``CurrentAttempt`` for each
     attempt, so an activity made inside gets a name and an idempotency key
-    per attempt."""
-    options: dict[str, Any] = {}
-    if times is not None:
-        options["times"] = times
-    if while_ is not None:
-        options["while_"] = while_
-    if until is not None:
-        options["until"] = until
-    return _Retry(options)
+    per attempt.
+
+    Without ``schedule`` it retries at once. With one, it waits with
+    ``durable_clock.sleep``, so a long wait suspends the workflow, and a
+    replay steps the schedule at the recorded attempt times with seeded
+    randomness. ``name`` identifies the retry within the workflow; it
+    defaults to the activity's name, so only an activity may go without.
+    Effects in the schedule run again on replay: read the time from its
+    metadata, not the clock."""
+    if schedule is None:
+        if name is not None:
+            raise TypeError("name= goes with schedule=")
+        options: dict[str, Any] = {}
+        if times is not None:
+            options["times"] = times
+        if while_ is not None:
+            options["while_"] = while_
+        if until is not None:
+            options["until"] = until
+        return _Retry(options)
+    policy = from_options(schedule, times, while_, until)
+    if name is None:
+        return _ActivityDurableRetry(policy)
+    return _NamedDurableRetry(policy, name)
 
 
 def idempotency_key(

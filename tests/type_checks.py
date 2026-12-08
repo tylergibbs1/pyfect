@@ -8098,6 +8098,19 @@ def check_workflow() -> None:
     activity.make(name="e", execute=fx.fail("nope"))  # pyright: ignore[reportArgumentType, reportCallIssue]
     activity.make(name="e", execute=fx.fail("nope"), success=S.Null)  # pyright: ignore[reportArgumentType, reportCallIssue]
 
+    # A durable retry needs the workflow's services; without a name, only an activity has one.
+    failing = activity.make(name="fails", execute=fx.fail("no"), error=S.String)
+    every_minute = fx.schedule.spaced("1 minute")
+    assert_type(
+        failing.pipe(activity.retry(schedule=every_minute)),
+        fx.Effect[None, str, WorkflowEngine | WorkflowInstance],
+    )
+    assert_type(
+        fx.fail("no").pipe(activity.retry(schedule=every_minute, name="plain")),
+        fx.Effect[Never, str, WorkflowEngine | WorkflowInstance],
+    )
+    fx.fail("no").pipe(activity.retry(schedule=every_minute))  # pyright: ignore[reportArgumentType]
+
     # Compensation sees the step's value and the workflow's cause.
     charged = activity.make(name="charge", execute=fx.succeed("ch_1"), success=S.String)
     assert_type(

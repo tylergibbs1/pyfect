@@ -21,9 +21,4 @@ TITLES: dict[str, tuple[str, ...]] = {
         "replay rebuilds a fresh projection from a persisted journal in id order, through compactors, before the layer is ready",  # noqa: E501
         "invalidates entries another tab commits once, without running their handlers",
     ),
-    "effect/test/workflow/WorkflowEngine.test.ts": (
-        "layerMemory retries an activity on a durable schedule across suspensions",
-        "layerMemory durable retry replays the schedule's random draws",
-        "layerMemory durable retry propagates mixed causes like Effect.retry",
-    ),
 }
