@@ -528,10 +528,13 @@ def _names_zone(text: str) -> bool:
 def parse_input(text: str) -> int | None:
     """A ``DateTime.Input`` string, as Effect's ``DateTime.makeUnsafe``
     reads it: ``parse``, with a ``Z`` added when ``text`` names no zone,
-    so a date-time without an offset is UTC rather than local time."""
+    so a date-time without an offset is UTC rather than local time. V8
+    rejects a ``Z`` right after a 12-hour time (``10:00 PMZ``), so then it
+    adds `` UTC`` instead."""
     if _names_zone(text) or _DATE_ONLY.fullmatch(text) is not None:
         return parse(text)
-    return parse(text + "Z")
+    utc = parse(text + "Z")
+    return parse(text + " UTC") if utc is None else utc
 
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)

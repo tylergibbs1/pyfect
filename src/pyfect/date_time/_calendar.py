@@ -16,7 +16,12 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
 from typing import Literal
 
-from pyfect.date_time._epoch import from_epoch_micros, to_epoch_micros
+from pyfect.date_time._epoch import (
+    from_epoch_micros,
+    from_epoch_millis,
+    to_epoch_micros,
+    to_epoch_millis,
+)
 from pyfect.date_time._zones import make_zoned, zone_of
 
 type _DayUnit = Literal["day", "week", "month", "year"]
@@ -105,9 +110,10 @@ def start_of(
 
 def end_of(dt: datetime, unit: Unit, *, week_starts_on: calendar.Day = calendar.SUNDAY) -> datetime:
     """The last millisecond of ``dt``'s ``unit``, on its wall clock
-    (``.999``). A wall time a DST fold repeats ends at its later
-    occurrence."""
-    return _rounding(dt, unit, lambda wall: _end(wall, unit, week_starts_on), "later")
+    (``.999``): the latest instant whose wall-clock time is at most that.
+    A wall time a DST fold repeats ends at its later occurrence, and one a
+    gap skips at the last millisecond before the gap."""
+    return _rounding(dt, unit, lambda wall: _end(wall, unit, week_starts_on), _latest_at_or_before)
 
 
 def nearest(
@@ -135,12 +141,12 @@ def _rounding(
     dt: datetime,
     unit: Unit,
     f: Callable[[datetime], datetime],
-    disambiguation: Literal["compatible", "later"] = "compatible",
+    resolve: Callable[[datetime, tzinfo], datetime] = make_zoned,
 ) -> datetime:
-    """``f`` on ``dt``'s wall clock (Effect 4.1.2's ``mutateRounding``).
+    """``f`` on ``dt``'s wall clock (Effect 4.2.1's ``mutateRounding``).
     Below a day the result keeps ``dt``'s offset when the zone still has it
-    there, so rounding stays in the same occurrence of a repeated hour; a
-    calendar unit resolves its wall time with ``disambiguation``."""
+    there, so rounding stays in the same occurrence of a repeated hour;
+    otherwise ``resolve`` turns the wall time into an instant."""
     zone = zone_of(dt, "dt")
     wall = f(dt.replace(tzinfo=None, fold=0))
     offset = dt.utcoffset()
@@ -148,7 +154,28 @@ def _rounding(
         kept = (wall - offset).replace(tzinfo=UTC).astimezone(zone)
         if kept.utcoffset() == offset:
             return kept
-    return make_zoned(wall, zone, disambiguation=disambiguation)
+    return resolve(wall, zone)
+
+
+def _latest_at_or_before(wall: datetime, zone: tzinfo) -> datetime:
+    """The latest millisecond whose wall-clock time in ``zone`` is at most
+    ``wall`` (Effect's ``"endOf"`` disambiguation): the later occurrence of
+    a repeated wall time, or the last millisecond before a gap that skips
+    it."""
+    before_gap = wall.replace(tzinfo=zone, fold=0).astimezone(UTC)
+    after_gap = wall.replace(tzinfo=zone, fold=1).astimezone(UTC)
+    if before_gap.astimezone(zone).replace(tzinfo=None) == wall:
+        return max(before_gap, after_gap).astimezone(zone)
+    # In a gap the after-gap offset gives the earlier instant, whose wall time
+    # is before ``wall``, and the before-gap offset the later one, after it.
+    low, high = to_epoch_millis(after_gap), to_epoch_millis(before_gap)
+    while low + 1 < high:
+        middle = (low + high) // 2
+        if from_epoch_millis(middle).astimezone(zone).replace(tzinfo=None) <= wall:
+            low = middle
+        else:
+            high = middle
+    return from_epoch_millis(low).astimezone(zone)
 
 
 def _on_wall_clock(dt: datetime, zone: tzinfo, f: Callable[[datetime], datetime]) -> datetime:

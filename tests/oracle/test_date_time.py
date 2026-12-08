@@ -870,6 +870,7 @@ def test_treats_strings_with_lowercase_letters_in_comments_as_utc(monkeypatch: p
     [
         ("Tue, 27 Jan 2026 17:14:06 (xyz)", "2026-01-27T17:14:06.000Z"),
         ("2024-1-15", "2024-01-15T00:00:00.000Z"),
+        ("1/15/2024 10:00 PM", "2024-01-15T22:00:00.000Z"),
     ],
 )
 def test_reads_zoneless_strings_as_utc(text: str, expected: str, monkeypatch: pytest.MonkeyPatch):
@@ -962,3 +963,9 @@ def test_rounds_calendar_units_to_the_whole_day_across_dst():
     assert iso(date_time.start_of(havana_noon, "day")) == "2025-11-02T04:00:00.000Z"
     santiago_noon = utc("2025-04-05T15:00:00+00:00").astimezone(ZoneInfo("America/Santiago"))
     assert iso(date_time.end_of(santiago_noon, "day")) == "2025-04-06T03:59:59.999Z"
+    toronto_noon = utc("1919-03-30T17:00:00+00:00").astimezone(ZoneInfo("America/Toronto"))
+    assert iso(date_time.end_of(toronto_noon, "day")) == "1919-03-31T04:29:59.999Z"
+    toronto_last_hour = utc("1919-03-31T04:15:00+00:00").astimezone(ZoneInfo("America/Toronto"))
+    assert iso(date_time.end_of(toronto_last_hour, "hour")) == "1919-03-31T04:29:59.999Z"
+    st_johns_noon = utc("1919-05-05T17:00:00+00:00").astimezone(ZoneInfo("America/St_Johns"))
+    assert iso(date_time.end_of(st_johns_noon, "day")) == "1919-05-06T02:30:51.999Z"
