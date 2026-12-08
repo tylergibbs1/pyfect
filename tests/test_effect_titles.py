@@ -14,6 +14,8 @@ from pathlib import Path
 import _effect_titles
 import _parity_counts
 import pytest
+from _effect_run_time_titles import NOT_TEST_MEMBERS, RUN_TIME_TITLES
+from _effect_test_calls import registrations, unknown_members
 from _effect_title_omissions import OMISSIONS, open_title_count, reason_for
 from _effect_titles import (
     ambiguous_mentions,
@@ -87,3 +89,38 @@ def test_the_recorded_count_of_open_titles_is_the_lists(
 ) -> None:
     stale = _parity_counts.rewrite(PARITY.read_text(), open_title_count(unported)).stale
     assert not stale, f"docs/PARITY.md: {stale}; run `{_parity_counts.WRITE}`"
+
+
+def test_every_test_the_scanner_cant_title_is_pinned(effect_files: dict[str, Path]) -> None:
+    """A test whose title the scanner can't spell is in no guard; each one is listed, so a call
+    shape the scanner misreads fails here instead of hiding titles."""
+    found = {
+        path: expressions
+        for path, file in effect_files.items()
+        if (
+            expressions := tuple(
+                call.expression for call in registrations(file.read_text()) if not call.titles
+            )
+        )
+    }
+    changed = sorted(
+        f"{path}: {found.get(path, ())} (listed: {RUN_TIME_TITLES.get(path, ())})"
+        for path in found.keys() | RUN_TIME_TITLES.keys()
+        if found.get(path, ()) != RUN_TIME_TITLES.get(path, ())
+    )
+    assert not changed, (
+        "these Effect files' tests whose titles the scanner can't read differ from "
+        "tests/_effect_run_time_titles.py; teach tests/_effect_test_calls.py the shape, or list "
+        "a title truly computed at run time:\n" + "\n".join(changed)
+    )
+
+
+def test_every_member_of_it_is_vitest_api_or_reviewed(effect_files: dict[str, Path]) -> None:
+    unknown = {
+        member for file in effect_files.values() for member in unknown_members(file.read_text())
+    }
+    assert unknown == NOT_TEST_MEMBERS, (
+        f"members of ``it`` the scanner doesn't know: {sorted(unknown - NOT_TEST_MEMBERS)}; "
+        "add a vitest modifier to tests/_effect_test_calls.py, or a local's member to "
+        f"NOT_TEST_MEMBERS (no longer seen: {sorted(NOT_TEST_MEMBERS - unknown)})"
+    )

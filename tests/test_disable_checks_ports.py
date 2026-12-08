@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import _source
-from _effect_titles import effect_test_files, named_files, skip_balanced, skip_string
+from _effect_test_calls import skip_balanced, skip_string
+from _effect_titles import effect_test_files, named_files
 
 _TESTS = _source.TESTS
 

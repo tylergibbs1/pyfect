@@ -25,13 +25,8 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 import _effect_ref
-from _effect_titles import (
-    calls_in_source,
-    effect_files_in,
-    ported_titles,
-    skip_regex,
-    skip_string,
-)
+from _effect_test_calls import calls_in_source, skip_regex, skip_string
+from _effect_titles import effect_files_in, ported_titles
 
 MANIFEST = Path(__file__).with_name("_effect_bodies.json")
 RECORD = "uv run python tests/_effect_bodies.py"

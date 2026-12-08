@@ -11,7 +11,7 @@ from pathlib import Path
 import _effect_bodies
 import pytest
 from _effect_bodies import Drift, body_hash, drift, hashes_in_source, refresh
-from _effect_titles import calls_in_source
+from _effect_test_calls import calls_in_source
 
 
 @pytest.fixture(scope="module")
