@@ -125,13 +125,25 @@ def _title_after(source: str, start: int, modifiers: str) -> str | None:
         modifiers = ""
 
 
-def titles_in_source(source: str) -> Iterator[str]:
-    """The titles of the ``it`` and ``test`` calls in one TypeScript file."""
+def calls_in_source(source: str) -> Iterator[tuple[str, str]]:
+    """Each ``it`` and ``test`` call with a literal title in one TypeScript file: its title,
+    and its text from ``it`` to the closing parenthesis (of the second call, for ``it.each``)."""
     code = _strip_comment_lines(source)
     for match in _OPENING.finditer(code):
-        title = _title_after(code, match.end(), match.group(1))
-        if title is not None:
-            yield title
+        modifiers = match.group(1)
+        title = _title_after(code, match.end(), modifiers)
+        if title is None:
+            continue
+        end = skip_balanced(code, match.end() - 1)
+        if (".each" in modifiers or ".for" in modifiers) and code[end : end + 1] == "(":
+            end = skip_balanced(code, end)
+        yield title, code[match.start() : end]
+
+
+def titles_in_source(source: str) -> Iterator[str]:
+    """The titles of the ``it`` and ``test`` calls in one TypeScript file."""
+    for title, _ in calls_in_source(source):
+        yield title
 
 
 def effect_test_files(packages: Path) -> Iterator[Path]:
@@ -340,6 +352,23 @@ def porting_modules() -> list[Path]:
         for path in _source.files(_source.TESTS)
         if path.stem != "_effect_title_omissions" and _source.may_hold(path, ".ts")
     ]
+
+
+def ported_titles(effect_files: dict[str, Path]) -> dict[str, set[str]]:
+    """Each Effect file's titles that a pyfect test naming that file carries."""
+    ports = read_ports(porting_modules(), effect_files)
+    found: dict[str, set[str]] = {}
+    for relative, own in ports.items():
+        path = effect_files.get(relative)
+        if path is not None:
+            ported = {
+                title
+                for title in titles_in_source(path.read_text())
+                if _WORD.search(words(title)) and is_ported(title, own)
+            }
+            if ported:
+                found[relative] = ported
+    return found
 
 
 def unported_titles(effect_files: dict[str, Path]) -> dict[str, list[str]]:

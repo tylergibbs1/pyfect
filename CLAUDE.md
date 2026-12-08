@@ -12,6 +12,11 @@ exit code, never from grepping its output. A release tag re-runs both workflows 
 only if they pass (`tests/test_ci_workflows.py`). After a deliberate speed change, refresh
 `benchmarks/baseline.json` from a CI run's printed ratios (`benchmarks/gate.py --update`).
 
+When `EFFECT_COMMIT` (the Effect pin) moves, `tests/test_effect_bodies.py` names each ported
+title whose Effect test body changed: re-read those ports, then record the review with
+`uv run python tests/_effect_bodies.py --reviewed <file>...`. After porting a title, record its
+body with `uv run python tests/_effect_bodies.py` (docs/PARITY.md, "Moving the pin").
+
 `tests/type_checks.py` is part of the pyright run: `assert_type` pins inferred types, and
 `# pyright: ignore[...]` lines must error (unnecessary ignores fail the build).
 
@@ -97,8 +102,9 @@ run it again.
 CI runs `pytest -n 4` with pytest-randomly (the run ends by printing the seed; `-p randomly
 --randomly-seed=N` repeats an order). So a test may not rely on another having run first,
 and a file must leave the process as it found it: `tests/_parallel.py` fails a file that
-leaves `os.environ`, the working directory, `sys.path`, signal handlers, the root logger or
-the default socket timeout changed (use `monkeypatch`). A file whose tests are a sequence
+leaves `os.environ`, the working directory, `sys.path`, signal handlers, the root logger,
+the default socket timeout or a `ContextVar` in the main thread's context changed (use
+`monkeypatch`; set context variables inside `contextvars.copy_context().run(...)`). A file whose tests are a sequence
 (ports of vitest describe blocks) sets `pytestmark = pytest.mark.in_order`. Tests that
 start a database container run on one worker per database, which `tests/_parallel.py` works
 out from the file.
