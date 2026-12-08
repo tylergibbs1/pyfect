@@ -37,12 +37,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/Layer.test.ts": (
         "forked memo maps build fresh layers again but reuse other parent layers",
     ),
-    "effect/test/Pool.test.ts": (
-        "an item's release returns its lease when its effect runs, not when it is built",
-        "stops acquiring once the last waiting borrower has its failure",
-        "counts an acquisition that outlives its interrupted borrower",
-        "stops counting a pre-warming acquisition when the pool scope closes",
-    ),
     "effect/test/Schedule.test.ts": (
         "min - keeps a completed %s child inactive for the current run",
     ),

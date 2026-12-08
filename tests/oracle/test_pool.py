@@ -1477,3 +1477,83 @@ def test_stats_does_not_count_failed_acquisitions():
     pool = yield from fx.Pool.make(fx.suspend(attempt), size=2)
     yield from _wait_until(lambda: len(pool.state.items) == 2)
     assert (yield from pool.stats()) == _stats(1, 0, 0, 2, 2)
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+def _counts(stats: PoolStats) -> tuple[int, int, int, int, int, int]:
+    return (stats.idle, stats.used, stats.acquiring, stats.pending, stats.min, stats.max)
+
+
+@testing.effect
+def test_an_items_release_returns_its_lease_when_its_effect_runs_not_when_it_is_built():
+    """an item's release returns its lease when its effect runs, not when it is built"""
+    pool = yield from fx.Pool.make(fx.succeed("item"), size=1)
+    yield from _in(fx.CloseableScope(), pool.get())
+    [item] = pool.state.items
+    release = item.release(_DONE)
+    assert item.ref_count == 1
+    yield from release
+    assert item.ref_count == 0
+
+
+@testing.effect
+def test_stops_acquiring_once_the_last_waiting_borrower_has_its_failure():
+    """stops acquiring once the last waiting borrower has its failure"""
+    attempts = 0
+
+    def attempt() -> fx.Effect[int, str]:
+        nonlocal attempts
+        attempts += 1
+        result: fx.Effect[int, str] = fx.fail("boom") if attempts == 1 else fx.succeed(attempts)
+        return result.delay("20 millis")
+
+    pool = yield from fx.Pool.make(fx.suspend(attempt), size=1)
+    failed = yield from pool.get().pipe(fx.scoped).flip().fork()
+    yield from testing.adjust("20 millis")
+    assert (yield from failed.join()) == "boom"
+    yield from testing.adjust("1 second")
+    assert attempts == 1
+    following = yield from pool.get().pipe(fx.scoped).fork()
+    yield from testing.adjust("20 millis")
+    assert (yield from following.join()) == 2
+
+
+@testing.effect
+def test_stats_counts_an_acquisition_that_outlives_its_interrupted_borrower():
+    """counts an acquisition that outlives its interrupted borrower"""
+    started = yield from fx.Deferred[None].make()
+    gate = yield from fx.Deferred[None].make()
+    pool = yield from fx.Pool.make_with_ttl(
+        started.succeed(None).and_then(gate.wait()), min=0, max=2, time_to_live="1 minute"
+    )
+    fiber = yield from pool.get().pipe(fx.scoped).fork(start_immediately=True)
+    yield from started.wait()
+    waiting = yield from pool.stats()
+    yield from fiber.interrupt()
+    interrupted = yield from pool.stats()
+    yield from gate.succeed(None)
+    completed = (
+        yield from fx.yield_now().and_then(pool.stats()).repeat(until=lambda stats: stats.idle == 1)
+    )
+    assert [_counts(waiting), _counts(interrupted), _counts(completed)] == [
+        (0, 0, 1, 1, 0, 2),
+        (0, 0, 1, 0, 0, 2),
+        (1, 0, 0, 0, 0, 2),
+    ]
+
+
+@testing.effect
+def test_stats_stops_counting_a_pre_warming_acquisition_when_the_pool_scope_closes():
+    """stops counting a pre-warming acquisition when the pool scope closes"""
+    started = yield from fx.Deferred[None].make()
+    scope = (yield from fx.Scope()).fork_unsafe()
+    pool = yield from _in(scope, fx.Pool.make(started.succeed(None).and_then(fx.never), size=1))
+    yield from started.wait()
+    acquiring = yield from pool.stats()
+    yield from scope.close(_DONE)
+    assert [_counts(acquiring), _counts((yield from pool.stats()))] == [
+        (0, 0, 1, 0, 1, 1),
+        (0, 0, 0, 0, 1, 1),
+    ]

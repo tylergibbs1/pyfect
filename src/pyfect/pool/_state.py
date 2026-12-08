@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from pyfect._core import Effect
+from pyfect._core import Effect, _Succeed
 from pyfect.exit import Exit, Failure
 from pyfect.pool._waiters import PoolWaiters, Waiter
 
@@ -35,6 +35,7 @@ class PoolItem[A, E]:
 
     __slots__ = (
         "__weakref__",
+        "_return_lease",
         "available_next",
         "available_previous",
         "disable_reclaim",
@@ -47,8 +48,16 @@ class PoolItem[A, E]:
         "reservations",
     )
 
-    def __init__(self, ex: Exit[A, E], finalizer: Effect[None], idle_since: int) -> None:
+    def __init__(
+        self,
+        ex: Exit[A, E],
+        finalizer: Effect[None],
+        idle_since: int,
+        return_lease: Callable[[PoolItem[A, E]], Effect[None]] | None = None,
+    ) -> None:
         self.exit = ex
+        # An item made outside a pool has no lease to return.
+        self._return_lease = return_lease or _no_lease
         self.finalizer = finalizer
         self.idle_since = idle_since
         self.ref_count = 0
@@ -59,6 +68,15 @@ class PoolItem[A, E]:
         self.available_previous: PoolItem[A, E] | None = None
         self.available_next: PoolItem[A, E] | None = None
 
+    def release(self, _exit: Exit[Any, Any]) -> Effect[None]:
+        """Return one lease of this item (Effect's ``PoolItem.release``, a scope
+        finalizer). The lease is returned when the effect runs, not when it is built."""
+        return self._return_lease(self)
+
+
+def _no_lease(_item: PoolItem[Any, Any]) -> Effect[None]:
+    return _Succeed(None)
+
 
 class PoolState[A, E]:
     """The mutable state of a pool. The available list is a doubly linked
@@ -67,6 +85,7 @@ class PoolState[A, E]:
     which is let go only to resume a fiber."""
 
     __slots__ = (
+        "_acquiring",
         "_failures",
         "_resize_pending",
         "available_head",
@@ -86,8 +105,10 @@ class PoolState[A, E]:
         self.resize_semaphore = resize_semaphore
         self.is_shutting_down = False
         self.usage = 0
-        # How many acquisitions have failed.
+        # How many acquisitions have failed, and resizes stopped after one.
         self._failures = 0
+        # Acquisitions started that have not exited yet.
+        self._acquiring = 0
         # Whether a borrower forked a resize that has not read the target yet.
         self._resize_pending = False
         self.items: dict[PoolItem[A, E], None] = {}
@@ -182,11 +203,14 @@ class Strategy[A, E]:
 class PoolStats:
     """A point-in-time count of a pool's items and waiting borrowers
     (Effect's ``Pool.Stats``). ``idle`` and ``used`` count acquired items,
-    not borrowers; ``pending`` counts borrowers waiting for an item; ``min``
-    and ``max`` are the configured bounds."""
+    not borrowers; ``acquiring`` counts acquisitions that have started but not
+    exited (pre-warming and replacements too, waited on or not); ``pending``
+    counts borrowers waiting for an item; ``min`` and ``max`` are the
+    configured bounds."""
 
     idle: int
     used: int
+    acquiring: int = 0
     pending: int
     min: int
     max: int
