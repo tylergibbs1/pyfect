@@ -445,6 +445,34 @@ def test_a_write_without_an_outer_transaction_rolls_back_its_callbacks_sql(pg_se
     yield from _run(body)
 
 
+@testing.live
+def test_a_write_waits_for_the_journal_lock_held_on_another_connection(pg_server: PgServer):
+    """SqlEventJournal / a write waits for the journal lock held on another connection"""
+
+    def body():
+        sql = yield from _client(pg_server)
+        journal = yield from _open(sql, **_tables("locked"))
+        locked = Deferred[int]()
+        release = Deferred[None]()
+        # EventLog.replay reads the journal and runs its handlers under this lock.
+        replay = yield from (
+            _backend_pid(sql)
+            .flat_map(locked.succeed)
+            .and_then(release.wait())
+            .pipe(journal.with_lock(StoreId("store")))
+            .fork()
+        )
+        holder = yield from locked.wait()
+        write = yield from _local(journal, "a").fork()
+        yield from _wait_until_blocked_by(sql, holder, 1, write)
+        assert write.poll_unsafe() is None
+        yield from release.succeed(None)
+        yield from replay.join()
+        yield from write.join()
+
+    yield from _run(body)
+
+
 # --- SqlEventJournalSharedTest.ts (pg) ------------------------------------------------
 
 

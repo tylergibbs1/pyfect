@@ -373,6 +373,7 @@ class _SqlJournal(EventJournalService):
     def _lock_writers(self) -> Effect[None, SqlError]:
         # Serialize writers so checkpoints cannot skip out-of-order commits.
         # Lock before callbacks in both paths to avoid projection-row deadlocks.
+        # ``with_lock`` takes it too, so writers wait for a running replay.
         if self._dialect == "pg":
             return self._sql(
                 "LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE", self._t.sequence
@@ -723,16 +724,19 @@ class _SqlJournal(EventJournalService):
         return gen(body).with_tracer_enabled(False).map_error(_journal_error("destroy"))
 
     def with_lock(self, store_id: StoreId, /) -> WithLock:
-        return _TransactionLock(self._sql)
+        return _TransactionLock(self._sql, self._lock_writers)
 
 
 class _TransactionLock:
-    """A store's lock is a transaction of the journal's client."""
+    """A store's lock is a transaction of the journal's client that holds the
+    journal's writer lock (on PostgreSQL), so writes on other connections
+    wait for it."""
 
-    __slots__ = ("_sql",)
+    __slots__ = ("_lock_writers", "_sql")
 
-    def __init__(self, sql: SqlClientService) -> None:
+    def __init__(self, sql: SqlClientService, lock_writers: Effect[None, SqlError]) -> None:
         self._sql = sql
+        self._lock_writers = lock_writers
 
     def __call__[A, E, R](self, effect: Effect[A, E, R], /) -> Effect[A, E, R]:
         def defect(error: object) -> Effect[Never]:
@@ -740,7 +744,7 @@ class _TransactionLock:
 
         return cast(
             "Effect[A, E, R]",
-            self._sql.with_transaction(effect).catch_if(
+            self._sql.with_transaction(self._lock_writers.and_then(effect)).catch_if(
                 lambda error: isinstance(error, SqlError), defect
             ),
         )
