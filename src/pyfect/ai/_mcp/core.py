@@ -13,10 +13,12 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal, Never, Protocol, cast
 
+from pyfect._all import all as all_effects
 from pyfect._core import Effect
 from pyfect._fiber import Fiber
 from pyfect.ai._mcp import skills
 from pyfect.ai._mcp.invoke import (
+    HIDDEN,
     AnyMiddlewareFn,
     Invoke,
     ListMethod,
@@ -64,7 +66,7 @@ from pyfect.effect import (
     suspend,
     sync,
 )
-from pyfect.errors import IllegalArgumentError
+from pyfect.errors import IllegalArgumentError, NoSuchElementException
 from pyfect.pubsub import Atomic, PubSub, Subscription
 from pyfect.scope import Scope
 
@@ -131,6 +133,37 @@ class ToolEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolSourceEntry:
+    """Tools listed and called per request (Effect's tool source): ``list``
+    runs on every ``tools/list``, ``call`` serves the names ``owns`` accepts
+    (every name when ``None``) that no tool is registered under, failing
+    with ``NoSuchElementException`` for one it does not know."""
+
+    list: Effect[Sequence[Tool], McpError, Any]
+    call: Callable[
+        [str, JsonObject],
+        Effect[
+            CallToolResult | InputRequired,
+            InvalidParams | InternalError | NoSuchElementException,
+            Any,
+        ],
+    ]
+    owns: Callable[[str], bool] | None = None
+    services: Context[Any] | None = None
+    """The context it was registered in, as ``ToolEntry.services``."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Source:
+    entry: ToolSourceEntry
+    invoke: Invoke
+
+    def owns(self, name: str) -> bool:
+        owns = self.entry.owns
+        return owns is None or bool(owns(name))
+
+
+@dataclass(frozen=True, slots=True)
 class ResourceEntry:
     """A fixed-URI resource registered on an MCP server, with the effect that reads it."""
 
@@ -188,6 +221,14 @@ class _PendingChange:
     delivered: Deferred[None]
 
 
+@dataclass(slots=True)
+class _Revision:
+    """The list change count, in an object of its own, so a copy of the
+    service that overrides a method (``copy.copy``) counts with it."""
+
+    value: int = 0
+
+
 class Peer(Protocol):
     """A connected client a transport registered."""
 
@@ -209,6 +250,16 @@ def _visible(annotations: Context[Any], context: RequestContext) -> bool:
         context.protocol_version, context.client_capabilities, context.client_info
     )
     return bool(enabled(profile))
+
+
+def _with_annotation_title(tool: Tool) -> Tool:
+    """A copy of a sourced tool, titled with its annotations' title when it has none."""
+    copied = _copied(tool)
+    if "title" not in copied:
+        title = (copied.get("annotations") or {}).get("title")
+        if title is not None:
+            copied["title"] = title
+    return copied
 
 
 def request_context_of(client: ServerClient) -> RequestContext:
@@ -252,7 +303,8 @@ class McpServerService:
         self._peers: dict[int, Peer] = {}
         self._ids = itertools.count(1)
         self._events = PubSub[Event](Atomic(None, None), "dropping")
-        self._list_change_revision = 0
+        self._sources: list[_Source] = []
+        self._revision = _Revision()
         self._pending_changes: dict[str, _PendingChange] = {}
 
     # --- registrations -----------------------------------------------------------------
@@ -291,6 +343,18 @@ class McpServerService:
         def add() -> None:
             self._tools[name] = replace(entry, tool=_copied(entry.tool))
             self._invoke("tool", name, entry.services)
+
+        return sync(add).and_then(self.notify("notifications/tools/list_changed"))
+
+    def add_tool_source(self, entry: ToolSourceEntry) -> Effect[None]:
+        """Add a tool source, after those added before it: a name goes to
+        the first source that owns it, and a registered tool's name to no
+        source."""
+
+        def add() -> None:
+            self._sources.append(
+                _Source(entry, Invoke.make(entry.services, self.global_middleware))
+            )
 
         return sync(add).and_then(self.notify("notifications/tools/list_changed"))
 
@@ -358,9 +422,10 @@ class McpServerService:
 
     @property
     def has_registrations(self) -> Presence:
-        """Whether there are tools, resources (or templates) and prompts."""
+        """Whether there are tools (or tool sources), resources (or
+        templates) and prompts."""
         return Presence(
-            bool(self._tools),
+            bool(self._tools or self._sources),
             bool(self._resources or self._templates),
             bool(self._prompts),
             self.skills.present,
@@ -395,9 +460,51 @@ class McpServerService:
     ) -> Effect[list[Tool], RequestRejected, McpRequestContext]:
         """The tools a ``tools/list`` request from ``context`` sees: those
         ``EnabledWhen`` enables for its client and no visibility middleware
-        hides, in order. Fails with ``RequestRejected`` when middleware
-        rejects the list."""
-        return self._listed("tools/list", "tool", self._tools, lambda e: e.tool, context)
+        hides, in order, then each tool source's that its visibility shows,
+        listed by the first source owning its name and when no tool is
+        registered under it. Fails with ``RequestRejected`` when middleware
+        or a source rejects the list."""
+        registered = self._listed("tools/list", "tool", self._tools, lambda e: e.tool, context)
+        if not self._sources:
+            return registered
+        # Tools registered now, hidden ones included, take precedence over the
+        # sources, whatever the sources register while they list.
+        seen = set(self._tools)
+        sources = tuple(self._sources)
+
+        def owned(found: Sequence[list[Tool]]) -> list[Tool]:
+            listed = list(found[0])
+            for source, tools in zip(sources, found[1:], strict=True):
+                for tool in tools:
+                    name = tool["name"]
+                    if name not in seen and self._source_for(name) is source:
+                        seen.add(name)
+                        listed.append(tool)
+            return listed
+
+        lists = [registered, *(self._source_list(source) for source in sources)]
+        return all_effects(lists, concurrency="unbounded").map(owned)
+
+    def _source_list(
+        self, source: _Source
+    ) -> Effect[list[Tool], RequestRejected, McpRequestContext]:
+        """The tools ``source`` lists that its visibility shows."""
+        invoke = source.invoke
+
+        @gen
+        def run():
+            tools = yield from invoke.list_tools(source.entry.list)
+            shown: list[Tool] = []
+            for tool in tools:
+                visible = yield from invoke.visible("tools/list", tool["name"])
+                if visible:
+                    shown.append(_with_annotation_title(tool))
+            return shown
+
+        return run
+
+    def _source_for(self, name: str) -> _Source | None:
+        return next((source for source in self._sources if source.owns(name)), None)
 
     def list_resources(
         self, context: RequestContext
@@ -431,6 +538,14 @@ class McpServerService:
         entry = self._tools.get(name)
         return entry if entry is not None and _visible(entry.annotations, context) else None
 
+    def routes_tool(self, name: str, context: RequestContext) -> bool:
+        """Whether a call of ``name`` reaches a handler: an enabled tool, or
+        a tool source when no tool is registered under it (visibility
+        middleware is not consulted)."""
+        if name in self._tools:
+            return self.find_tool(name, context) is not None
+        return self._source_for(name) is not None
+
     def call_tool_for(
         self,
         params: CallToolParams,
@@ -444,8 +559,29 @@ class McpServerService:
     ]:
         """The outcome of ``params`` 's call; an unknown tool is invalid
         params, a hidden one rejected as unknown. ``before_handle`` runs once
-        the request's visibility accepted the tool, before its handler."""
+        the request's visibility accepted the tool, before its handler; a
+        sourced tool has no input schema, so it skips it."""
+        return suspend(lambda: self._call_tool_for(params, context, before_handle))
+
+    def _call_tool_for(
+        self,
+        params: CallToolParams,
+        context: RequestContext,
+        before_handle: Callable[[Tool], Effect[None, McpError]],
+    ) -> Effect[CallToolResult | InputRequired, McpError | RequestRejected, RequestServices]:
         name = params["name"]
+        hidden = RequestRejected(InvalidParams(f"Tool '{name}' not found"))
+        if name not in self._tools:
+            source = self._source_for(name)
+            if source is None:
+                return fail(InvalidParams(f"Tool '{name}' not found"))
+            arguments: JsonObject = params.get("arguments") or {}
+            handler = suspend(lambda: source.entry.call(name, arguments)).pipe(
+                catch_tag(NoSuchElementException, lambda _: HIDDEN)
+            )
+            return source.invoke(
+                handler, method="tools/call", target=name, payload=params, hidden=hidden
+            )
         entry = self.find_tool(name, context)
         if entry is None:
             return fail(InvalidParams(f"Tool '{name}' not found"))
@@ -456,7 +592,7 @@ class McpServerService:
             method="tools/call",
             target=name,
             payload=params,
-            hidden=RequestRejected(InvalidParams(f"Tool '{name}' not found")),
+            hidden=hidden,
         )
 
     def read_resource_for(
@@ -602,7 +738,7 @@ class McpServerService:
     @property
     def list_change_revision(self) -> int:
         """The newest list change's; a new listener ignores it and older ones."""
-        return self._list_change_revision
+        return self._revision.value
 
     @property
     def subscribe_events(self) -> Effect[Subscription[Event], Never, Scope]:
@@ -633,8 +769,8 @@ class McpServerService:
         return run
 
     def _list_changed(self, method: str, body: JsonObject, origin: int | None) -> Effect[None]:
-        self._list_change_revision += 1
-        revision = self._list_change_revision
+        self._revision.value += 1
+        revision = self._revision.value
         joined = self._pending_changes.get(method)
         if joined is not None:
             joined.revision = revision

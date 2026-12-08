@@ -377,21 +377,44 @@ class Invoke:
     ) -> Effect[A, E | X | RequestRejected, McpRequestContext]:
         """``handler`` for a request; a visibility hiding it fails with
         ``hidden``, the request's not-found error."""
-        services = self.services
-        provided: Effect[A, E, Any] = handler
-        if services.map_unsafe:
-
-            def under_request(current: Context[Any]) -> Context[Any]:
-                return services.merge(current)
-
-            provided = handler.pipe(update_context(under_request))
         stack = middleware_stack(self.local, self.global_)
-        ran = run_middleware(provided, stack, method, target, payload)
+        ran = run_middleware(self._provided(handler), stack, method, target, payload)
 
         def recover(cause: Cause[Any]) -> Effect[Never, Any]:
             return fail(hidden) if _is_hidden(cause) else fail_cause(cause)
 
         return cast("Any", ran.catch_cause(recover))
+
+    def _provided[A, E](self, handler: Effect[A, E, Any]) -> Effect[A, E, Any]:
+        """``handler`` with the registration's services under the request's."""
+        services = self.services
+        if not services.map_unsafe:
+            return handler
+
+        def under_request(current: Context[Any]) -> Context[Any]:
+            return services.merge(current)
+
+        return handler.pipe(update_context(under_request))
+
+    def list_tools[A](
+        self, handler: Effect[A, McpError, Any]
+    ) -> Effect[A, RequestRejected, McpRequestContext]:
+        """A tool source's ``list`` for a ``tools/list`` request, inside the
+        middleware but the visibility checks, which then check each tool it
+        lists. Middleware sees ``target`` ``""`` and no ``payload``; a
+        failure fails the list."""
+        stack = tuple(fn for fn in middleware_stack(self.local, self.global_) if not is_gate(fn))
+        ran = run_middleware(self._provided(handler), stack, "tools/list", "", None)
+
+        def reject(cause: Cause[Any]) -> Effect[Never, Any]:
+            found = None if cause.has_interrupts else cause.find_recoverable_error()
+            if isinstance(found, Fail) and isinstance(found.error, RequestRejected):
+                return fail(found.error)
+            if isinstance(found, Fail) and isinstance(found.error, McpError):
+                return fail(RequestRejected(found.error))
+            return fail_cause(cause)
+
+        return cast("Any", ran.catch_cause(reject))
 
     def visible(
         self, method: ListMethod, target: str

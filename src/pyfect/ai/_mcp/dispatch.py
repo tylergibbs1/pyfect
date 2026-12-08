@@ -1101,8 +1101,8 @@ def _call_tool(
     revision reports them so (Effect's per-revision ``tools/call``), but a
     retry the tool refuses (a tampered state) stays a protocol error."""
     name = call["name"]
-    if server.find_tool(name, context) is None:
-        return fail(InvalidParams(f"Tool '{name}' not found"))
+    # A tool source's `owns` is the user's: a raise is a defect of this request.
+    routed = suspend(lambda: succeed(server.routes_tool(name, context)))
 
     def mirrored(request: Option[ServerRequest]) -> Callable[[Tool], Effect[None, McpError]]:
         """2026-07-28's check of the parameters an HTTP request mirrors in its
@@ -1128,7 +1128,12 @@ def _call_tool(
         ] = server.call_tool_for(call, context, before_handle=mirrored(request))
         return _tool_outcome(protocol, context, outcome)
 
-    return service_option(HttpServerRequest).flat_map(call_with)
+    def served(found: bool) -> Effect[Wire, McpError, RequestServices]:
+        if not found:
+            return fail(InvalidParams(f"Tool '{name}' not found"))
+        return service_option(HttpServerRequest).flat_map(call_with)
+
+    return routed.flat_map(served)
 
 
 def _tool_outcome(

@@ -8775,6 +8775,23 @@ def check_mcp() -> None:
         mcp_m.toolkit(kit),
         fx.Layer[Never, Never, mcp_m.McpServer | ai_toolkit.Handlers[Literal["Weather"]]],
     )
+    # A tool source's list and call share their requirements, served per request.
+    sourced: fx.Effect[list[mcp_schema_module.Tool], Never, HttpClient] = fx.die("unused")
+
+    def source_call(
+        _: str, __: mcp_schema_module.JsonObject
+    ) -> fx.Effect[mcp_schema_module.CallToolResult, Never, HttpClient]:
+        return fx.die("unused")
+
+    assert_type(
+        mcp_m.tool_source(list=sourced, call=source_call),
+        fx.Layer[Never, Never, mcp_m.McpServer | HttpClient],
+    )
+    assert_type(
+        mcp_m.register_tool_source(list=sourced, call=source_call, owns=str.islower),
+        fx.Effect[None, Never, mcp_m.McpServer | HttpClient],
+    )
+    mcp_m.tool_source(list=sourced, call=lambda name: fx.die(name.upper()))  # pyright: ignore[reportArgumentType]
 
     assert_type(
         mcp_m.run_stdio(name="s", version="1", protocols=(mcp_p.v2025_11_25,)),

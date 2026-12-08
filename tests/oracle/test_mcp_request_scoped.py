@@ -26,13 +26,14 @@ import pyfect as fx
 from pyfect import layer, testing
 from pyfect import schema as S
 from pyfect.ai import mcp_protocol as P
+from pyfect.ai import mcp_schema as MS
 from pyfect.ai import mcp_server as M
 from pyfect.ai import tool as T
 from pyfect.ai import toolkit as K
 from pyfect.ai._mcp.core import ToolEntry
-from pyfect.context import Context, Reference
+from pyfect.context import Context, Reference, Tag
 from pyfect.deferred import Deferred
-from pyfect.errors import IllegalArgumentError
+from pyfect.errors import IllegalArgumentError, NoSuchElementException
 from pyfect.exit import Failure, Success
 from pyfect.http import request as R
 from pyfect.http import router
@@ -472,3 +473,85 @@ def test_serves_tools_resources_prompts_and_base_protocol_in_request_mode():
     assert unknown["error"]["code"] == -32601
     deleted = yield from test.request("DELETE")
     assert deleted.status == 405
+
+
+class _CurrentCaller(Tag[str], key="test/RequestScoped/CurrentCaller"):
+    pass
+
+
+@testing.live
+def test_lists_and_calls_caller_specific_tools_from_a_tool_source_across_overlapping_requests():
+    """lists and calls caller-specific tools from a tool source across overlapping requests"""
+    auth = M.middleware(
+        lambda effect, options: effect.pipe(
+            fx.provide_service(_CurrentCaller, options.headers.get("x-caller", "anonymous"))
+        ),
+        provides=_CurrentCaller,
+    )
+    arrived = {"alice": Deferred[None](), "bob": Deferred[None]()}
+    static = T.make("Static", success=S.String)
+    static_tools = K.make(static)
+
+    @fx.gen
+    def listed():
+        caller = yield from _CurrentCaller()
+        if caller in arrived:
+            # Hold both callers in flight so their list requests overlap.
+            yield from arrived[caller].succeed(None)
+            yield from arrived["bob" if caller == "alice" else "alice"].wait()
+        return [MS.Tool(name=f"{caller}_tool", inputSchema={"type": "object"})]
+
+    def call(name: str, _: Json) -> fx.Effect[Any, NoSuchElementException, _CurrentCaller]:
+        def answer(caller: str) -> fx.Effect[Any, NoSuchElementException]:
+            if name != f"{caller}_tool":
+                return fx.fail(NoSuchElementException())
+            return fx.succeed({"content": [{"type": "text", "text": f"{caller}:{name}"}]})
+
+        return _CurrentCaller().flat_map(answer)
+
+    registrations = layer.merge(
+        M.toolkit(static_tools).pipe(
+            layer.provide(static_tools.to_layer(static.handler(lambda _, __: fx.succeed("static"))))
+        ),
+        M.tool_source(list=listed, call=call).pipe(layer.provide(auth.layer)),
+    )
+    harness = yield from http_harness(
+        M.layer_http_request_scoped(
+            name="PerCallerSources",
+            version="1.0.0",
+            path="/mcp",
+            protocols=(PROTOCOL,),
+            registrations=registrations,
+        )
+    )
+
+    def post(caller: str, method: str, params: Json | None = None) -> fx.Effect[Any]:
+        params = params or {}
+        name = params.get("name")
+        headers = {
+            "MCP-Protocol-Version": PROTOCOL.protocol_version,
+            "Mcp-Method": method,
+            **({"Mcp-Name": name} if isinstance(name, str) else {}),
+            "x-caller": caller,
+        }
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": {**params, "_meta": METADATA},
+        }
+        return harness.post(body, headers).flat_map(read_message)
+
+    alice_list, bob_list = yield from fx.all(
+        [post("alice", "tools/list"), post("bob", "tools/list")], concurrency="unbounded"
+    ).timeout("2 seconds")
+    assert [tool["name"] for tool in alice_list["result"]["tools"]] == ["Static", "alice_tool"]
+    assert [tool["name"] for tool in bob_list["result"]["tools"]] == ["Static", "bob_tool"]
+
+    # Direct call for a caller that never listed first.
+    carol_call = yield from post("carol", "tools/call", {"name": "carol_tool", "arguments": {}})
+    assert carol_call["result"]["content"][0]["text"] == "carol:carol_tool"
+
+    # A caller cannot invoke another caller's tool.
+    cross_call = yield from post("alice", "tools/call", {"name": "bob_tool", "arguments": {}})
+    assert cross_call["error"] == {"code": -32602, "message": "Tool 'bob_tool' not found"}

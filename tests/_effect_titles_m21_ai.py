@@ -18,12 +18,4 @@ TITLES: dict[str, tuple[str, ...]] = {
     "chat/slack/test/normalize.test.ts": (
         "a bot_message's author is its bot_id, or the bot user when bot_id is its own",
     ),
-    "effect/test/ai/McpServer/LayerHttpRequestScoped.test.ts": (
-        "lists and calls caller-specific tools from a tool source across overlapping requests",
-    ),
-    "effect/test/ai/McpServer/McpServer.test.ts": (
-        "applies static precedence, owns routing, and per-request listing",
-        "advertises tools capability, runs middleware and allowlist visibility, and maps errors",
-        "wrapped services share server state and intercept tool sources",
-    ),
 }

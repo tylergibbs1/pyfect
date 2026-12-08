@@ -2,9 +2,10 @@
 templates, prompts and completions served to MCP clients over stdio or
 Streamable HTTP.
 
-Register what the server offers with layers (``toolkit``, ``resource``,
-``resource_template``, ``prompt``, ``skill``), which need the ``McpServer``,
-or effects (``register_*``), and give them to a transport layer::
+Register what the server offers with layers (``toolkit``, ``tool_source``,
+``resource``, ``resource_template``, ``prompt``, ``skill``), which need the
+``McpServer``, or effects (``register_*``), and give them to a transport
+layer::
 
     app = mcp_server.toolkit(NotesToolkit).pipe(layer.provide(NotesToolkit.to_layer(...)))
     server = mcp_server.layer_stdio(
@@ -27,6 +28,7 @@ from pyfect import byte_size
 from pyfect._core import Effect
 from pyfect._layer_core import require_layer
 from pyfect._public import publish
+from pyfect.ai import mcp_schema as _schema
 from pyfect.ai._mcp import cache_hints as _cache_hints
 from pyfect.ai._mcp import http as _http
 from pyfect.ai._mcp import rpc_protocol as _rpc_protocol
@@ -40,6 +42,7 @@ from pyfect.ai._mcp.core import (
     ResourceEntry,
     ResourceTemplateEntry,
     ToolEntry,
+    ToolSourceEntry,
 )
 from pyfect.ai._mcp.dispatch import ServerInfo
 from pyfect.ai._mcp.invoke import (
@@ -72,6 +75,7 @@ from pyfect.ai._mcp.register import (
     uri_template,
 )
 from pyfect.ai._mcp.register_skill import register_skill
+from pyfect.ai._mcp.register_tool_source import ToolSourceCall, register_tool_source
 from pyfect.ai._mcp.routing_header import decode_routing_header
 from pyfect.ai._mcp.skills import SkillFile, SkillFileInput
 from pyfect.ai.mcp_protocol import AnyProtocolAdapter, ProtocolAdapter, make_registry
@@ -451,6 +455,18 @@ def toolkit[N: LiteralString, RP, HE, R](
     return effect_discard(register_toolkit(toolkit, content=content))
 
 
+def tool_source[RR = Never](
+    *,
+    list: Effect[Sequence[_schema.Tool], _schema.McpError, RR],
+    call: ToolSourceCall[RR],
+    owns: Callable[[str], bool] | None = None,
+) -> Layer[Never, Never, McpServer | RR]:
+    """A layer registering a tool source (see ``register_tool_source``).
+    The services ``list`` and ``call`` read are per request: provide them
+    with MCP middleware, and close over those the source is built with."""
+    return effect_discard(register_tool_source(list=list, call=call, owns=owns))
+
+
 def resource[E = Never, R = Never](
     *,
     uri: str,
@@ -586,6 +602,8 @@ __all__ = [
     "SkillFileInput",
     "ToolContent",
     "ToolEntry",
+    "ToolSourceCall",
+    "ToolSourceEntry",
     "UriTemplate",
     "VisibilityCheck",
     "client_capabilities",
@@ -603,6 +621,7 @@ __all__ = [
     "register_resource",
     "register_resource_template",
     "register_skill",
+    "register_tool_source",
     "register_toolkit",
     "resource",
     "resource_template",
@@ -610,6 +629,7 @@ __all__ = [
     "run_stdio",
     "skill",
     "tool_content",
+    "tool_source",
     "toolkit",
     "uri_template",
     "visibility",
