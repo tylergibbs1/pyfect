@@ -1,1 +1,0 @@
-- `http_api.client.from_group(Group, base_url=...)` builds the client of a group declared without an `HttpApi`, sending through the `HttpClient` service with the client middleware found in the context ([Effect-TS/effect#11112](https://github.com/Effect-TS/effect/pull/11112)).

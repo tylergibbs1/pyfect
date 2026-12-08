@@ -1,5 +1,457 @@
 # Changelog
 
+## 0.7.9 (2026-12-08)
+
+### Added
+
+- `ai.transcription_model`: the `TranscriptionModel` service, which transcribes recordings
+  (`transcribe`) and live audio streams (`transcribe_live`, with segment updates that become
+  final), and `transcribe_live_buffered`, which reconnects a live session on a schedule and
+  replays the audio since the last final segment, keeping at most `max_duration` of it
+  (`"sliding"` drops the oldest audio and reports it with `AudioDiscarded`; `"error"` fails).
+  `ai.openai.transcription_model` puts OpenAI behind it: recordings go to
+  `/audio/transcriptions` (`client.Service.create_transcription`, a multipart upload), and with
+  `layer_realtime` or `model_realtime` live audio goes to a Realtime transcription session over
+  a WebSocket, which commits the tail when the audio ends and fails with a retryable `AiError`
+  when transcripts are still due `flush_timeout` later. `ai.openrouter.transcription_model`
+  puts OpenRouter's recordings behind it (`client.Service.create_transcription`), sending a URL
+  on for the provider to download
+  ([Effect-TS/effect#10710](https://github.com/Effect-TS/effect/pull/10710)).
+- `ai.anthropic`: finish parts from `generate_text` and `stream_text` carry Anthropic's refusal
+  category and explanation in `metadata["anthropic"]["stopDetails"]`, `None` when Anthropic
+  sends none ([Effect-TS/effect#11166](https://github.com/Effect-TS/effect/pull/11166)).
+- `AtomRegistry.has(atom_or_key)` tells whether the registry holds a staged (`set_serializable`,
+  `hydration.hydrate`) or initialized value for an atom or serialization key, following wrapped
+  serializable atoms, without making a node or reading the atom. A `with_server_value` callback
+  gets an `atom.ServerValueContext`: still called to read an atom, it also holds the `registry`
+  ([Effect-TS/effect#11383](https://github.com/Effect-TS/effect/pull/11383)).
+- `Replier.with_parent_span(request)` runs a queue entity's mailbox work under the request's
+  parent span, usually its RPC server span (`.pipe(replier.with_parent_span(request))`); it
+  leaves the effect unchanged when the RPC is not traced
+  ([Effect-TS/effect#11384](https://github.com/Effect-TS/effect/pull/11384)).
+- `pyfect.fiber_diagnostics`: a `Supervisor` that keeps the live fibers it sees and what each
+  waits on (`snapshot`, `stats`), the defects of fibers that died with nobody waiting
+  (`unjoined_defects`), `settle` to wait until they stop changing, and `watch` to be called
+  back when they stall
+  ([Effect-TS/effect#11326](https://github.com/Effect-TS/effect/pull/11326)).
+- `filters.map` transforms what a filter passes and leaves its failures alone, as Effect 4.2's `Filter.map` ([Effect-TS/effect#10149](https://github.com/Effect-TS/effect/pull/10149)).
+- `fx.fn("name", capture_stack_trace=False)` and `fx.fn(capture_stack_trace=False)` skip reading
+  each call's call site: the call runs in the definition's stack frame alone, and a named
+  function keeps its span ([Effect-TS/effect#11082](https://github.com/Effect-TS/effect/pull/11082)).
+- `web_handler.response_from_web(response, raw=True)` hands a streamed Web body on as it is:
+  `response_to_web` sends that body itself, not under the abort signal, and its reader owns
+  closing it. Other raw bodies still stop when the client aborts
+  ([Effect-TS/effect#11536](https://github.com/Effect-TS/effect/pull/11536)).
+- `FileSystem.glob` takes a `path_filter.PathFilter`, a list of patterns (`!` excludes) or a
+  list of rules as Effect 4.2 does: results are relative to `root` and never `root` itself,
+  a directory is read only where a rule could keep something inside, rules see each entry's
+  own type, and an invalid pattern makes the effect die. A string pattern keeps its meaning,
+  with `exclude` and `dot`, until 0.8.0
+  ([Effect-TS/effect@a366aea](https://github.com/Effect-TS/effect/commit/a366aeadc60c3d191d77f2ffea0c3f992e398259)).
+- `http_api.client.from_group(Group, base_url=...)` builds the client of a group declared without an `HttpApi`, sending through the `HttpClient` service with the client middleware found in the context ([Effect-TS/effect#11112](https://github.com/Effect-TS/effect/pull/11112)).
+- `http_api.client.security_encode(request, security, credential)` sets a credential where an `HttpApiSecurity` scheme declares it (an `Authorization` header, an API-key header, query parameter or cookie), and `middleware.layer_client_security(Middleware, "name", credential_effect)` makes a client layer that sends the credential of the named security scheme on every request ([Effect-TS/effect#11290](https://github.com/Effect-TS/effect/pull/11290)).
+- W3C baggage, opt-in as in Effect 4.2's `HttpTraceContext`
+  ([Effect-TS/effect#11301](https://github.com/Effect-TS/effect/pull/11301)):
+  `trace_context.baggage_from_header` and `baggage_to_header`, `trace_context.CurrentBaggage`,
+  `middleware.baggage`, which sets it from a request's `baggage` header, and
+  `HttpClientService.with_baggage`, which forwards it. `follow_redirects` now also drops a
+  `baggage` header on a hop to another origin, as it drops credentials.
+- `pyfect.http.middleware.rate_limit` charges each request to a `RateLimiter` key before the
+  app runs: a request over the quota skips the app and gets `exceeded_response` (an empty
+  429 by default, or an effect that may fail with a declared HttpApi error), and responses
+  carry `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` and, when rejected,
+  `Retry-After` ([Effect-TS/effect#11287](https://github.com/Effect-TS/effect/pull/11287)).
+- `client.retry_after_at_most(max_delay)`, a `Schedule.while_` predicate that makes
+  `retry_transient` give up instead of sleeping when a `Retry-After` asks for longer than
+  `max_delay` ([Effect-TS/effect#11120](https://github.com/Effect-TS/effect/pull/11120)).
+- `pyfect.ignore_file` (Effect 4.2's `IgnoreFile`): `gitignore(source, scope=...)` and
+  `dockerignore(source)` parse `.gitignore` and `.dockerignore` text into a
+  `path_filter.PathFilter` with Git's and BuildKit's semantics (Docker patterns Docker
+  would read as regular expression syntax are an `Err` holding a `ParseError`)
+  ([Effect-TS/effect@a366aea](https://github.com/Effect-TS/effect/commit/a366aeadc60c3d191d77f2ffea0c3f992e398259)).
+- `json_schema.from_schema_open_api_3_1` and `from_schema_open_api_3_0` take an unstable
+  `on_reference` callback, called with each `$ref` (and, for 3.1, `$dynamicRef`) the conversion
+  visits in a schema position, as written, and its keyword, to collect referenced schemas
+  without a second walk, as Effect 4.2's `onReference`
+  ([Effect-TS/effect#10940](https://github.com/Effect-TS/effect/pull/10940)).
+- The libSQL client sends `SqlClientService.batch` as one SDK `batch` (a local database runs it
+  in one `BEGIN IMMEDIATE` transaction on its thread, a remote server gets one Hrana batch
+  request), so a failing statement keeps nothing; a caller-owned SDK client without `batch`
+  (`LibsqlSdkBatch`) runs the statements in a transaction of their own, as Effect 4.2's libSQL
+  driver.
+- `ai.mcp_server.layer_stdio(on_stdin_end="interrupt")` and `run_stdio(on_stdin_end=...)`
+  stop a stdio server when standard input ends: what is queued is written, the output ends
+  and the requests in flight are interrupted, answered with nothing and without
+  `notifications/cancelled` for what they asked of the client. The default, `"drain"`,
+  answers them first
+  ([f22c052](https://github.com/Effect-TS/effect/commit/f22c0528865c89cdf8b3ed67d55910e00969bee8)).
+- `ai.mcp_server` classifies the tool error results it makes in
+  `_meta[mcp_schema.TOOL_ERROR_META_KEY]` (`"website.effect/toolError"`), which
+  `mcp_schema.TOOL_ERROR_INFO` decodes: `{"kind": "failure"}` for a declared toolkit failure,
+  with its nonempty `_tag` (an attribute, or a mapping's key) as `tag`; `{"kind":
+  "invalidInput"}` for arguments that do not decode or a handler's `InvalidParams` (from
+  2025-11-25, where these are results); `{"kind": "internal"}` otherwise. Results a handler
+  marks `isError` itself are not classified
+  ([6c6ea9f](https://github.com/Effect-TS/effect/commit/6c6ea9f41ad4f6e57ba2709743cfe142e2f65ad4)).
+- `ai.mcp_server.tool_source` and `register_tool_source`: tools a server lists and calls per
+  request, for names no tool is registered under. `list` runs on every `tools/list`, `call`
+  serves the names `owns` accepts and fails with `NoSuchElementException` for a tool it does not
+  know; MCP middleware runs around both, and visibility checks filter each listed tool
+  ([Effect-TS/effect#10981](https://github.com/Effect-TS/effect/pull/10981)).
+- `ai.mcp_schema.INPUT_REQUIRED` is `InputRequired`'s schema (encoded with
+  `_tag: "InputRequired"` and at least one of `inputRequests` and `requestState`), and
+  `MCP_INPUT_REQUEST` an `McpInputRequest`'s. A toolkit tool that declares
+  `failure=INPUT_REQUIRED` (or a union holding it) and fails with an `InputRequired` asks a
+  2026-07-28 client for input, as an `add_tool` handler that returns one does; older revisions
+  reject it as they do for `add_tool`
+  ([847e605](https://github.com/Effect-TS/effect/commit/847e6055d3397f81cbc8b2ef8911f14b308cc176), [d211297](https://github.com/Effect-TS/effect/commit/d2112974d6ece2e378f40602d594f2b43453c03e)).
+- `MemoMap.fork(fresh=...)` and `fork_or_create(ctx, fresh=...)`: the child memo map builds the
+  listed layers again instead of reusing the parent's, and reuses every other parent layer
+  ([Effect-TS/effect@96596ea](https://github.com/Effect-TS/effect/commit/96596ea832eb9514d10f9c226d00bde2cf9ae1c0)).
+- `otlp_tracer.Sampler(ratio, parent_based=True)`, passed as `otlp_tracer.make` / `layer`'s
+  `sampler` or `otlp.layer`'s `tracer_sampler`: keeps the share `ratio` of traces, decided from
+  the trace ID so a trace's spans agree; with `parent_based`, a span with a parent follows the
+  parent's `sampled` flag. It only drops spans, and without one every sampled span is exported,
+  as before. `layer_from_config` doesn't read `OTEL_TRACES_SAMPLER` yet (0.8.0) (Effect 4.2's
+  [f6075de](https://github.com/Effect-TS/effect/commit/f6075de491fe8247328c86979cab766b974ed835)).
+- `pyfect.path_filter` (Effect 4.2's `PathFilter`): an ordered list of exclusion and inclusion
+  rules that decides which `/`-separated paths to keep without touching the file system.
+  `make`, `select`, `from_input`, `exclude` / `include` (glob patterns or a `PathMatcher`,
+  with a `scope` and a `barrier`, `inherit` or `self` subtree), `concat`, `restrict`, `match`
+  and `excludes`
+  ([Effect-TS/effect@a366aea](https://github.com/Effect-TS/effect/commit/a366aeadc60c3d191d77f2ffea0c3f992e398259)).
+- `persisted_queue.layer_migrations_sql` / `migrations_sql` run the SQL queue table's migrations
+  apart from a store (with a schema owner's connection at deployment), and
+  `make_storage_sql` / `layer_storage_sql` build the store without running them, so workers
+  only need `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table (and `USAGE` on its sequence
+  on PostgreSQL), as Effect 4.1.8's `layerMigrationsSql` and `layerStorageSql`.
+- `PgConnection.batch([pg.BatchStatement(sql, params), ...])` sends the statements unnamed in one
+  pipeline closed by a single `Sync`, so PostgreSQL runs them as one transaction outside an open
+  one; the PostgreSQL client uses it for `SqlClientService.batch`, as Effect 4.2's
+  `PgConnection.batch`. An anonymous record in a batch's results comes back as text.
+- `PgPoolConfig.connect_retry_schedule` retries a checkout whose connect failed while the error
+  is retryable (a socket error, `connect_timeout`, SQLSTATE class `08`; never authentication),
+  within `acquire_timeout`, as Effect 4.2's `connectRetrySchedule`
+  ([7b42d45](https://github.com/Effect-TS/effect/commit/7b42d454e6880e3ed1756c1d54836ccef85b1b8d)).
+- `PgConnection.query_text_values` and `PgClientService.query_text_values` return a statement's
+  columns and its values as PostgreSQL's text (`pg.TextResult`), skipping psycopg's loaders;
+  the client's runs on the active transaction's session and is traced as a statement, as
+  Effect 4.1.6's `queryTextValues`.
+- `PoolStats.acquiring` counts acquisitions that have started but not exited, pre-warming and
+  replacements included, whether or not a borrower waits on them; `PgPool.stats` and
+  `PgClient.pool_stats` report it too. It defaults to `0`, so a `PoolStats` built by hand
+  still works. `PoolItem.release(exit)` returns one lease of the item when the effect runs
+  ([Effect-TS/effect@4fcd9ac](https://github.com/Effect-TS/effect/commit/4fcd9ac2b4772179de11afde92064fc43adbc8e6)).
+- `ChildProcessHandle.exit_status`: how the process ended, `process.Exited(code)` or
+  `process.Signaled(signal)`, where `exit_code` fails for a signal. A handle built without one
+  reads `exit_code` as `Exited`. `stdin`, `stdout`, `stderr` and `additional_fds` values also
+  take an open descriptor (`int`) the child gets directly; a negative one fails with
+  `BadArgument` and one that is not open with the `PlatformError` of the spawn (Effect 4.2's
+  [33352ec](https://github.com/Effect-TS/effect/commit/33352ec0f0f2cff780066525e13ce717c1677fe0)).
+- `HttpClientService.with_rate_limiter(fails_with="HttpClientError")` reports a failure of the
+  limiter (its store unreachable) as an `HttpClientError` whose `TransportError` carries the
+  request and the limiter's error as its cause, so `retry_transient` and circuit breakers
+  treat it as a transport failure. Left out, limiter failures stay `RateLimiterError`
+  ([Effect-TS/effect@d055e9f](https://github.com/Effect-TS/effect/commit/d055e9f)).
+- `rpc.server.ServerOptions(on_invalid_request=...)` sees each request rejected before dispatch
+  (an unknown tag, or an invalid payload, headers or id) as an `rpc.server.InvalidRequest`,
+  before the rejection is sent; the rejection is unchanged whatever the hook does
+  ([Effect-TS/effect#11282](https://github.com/Effect-TS/effect/pull/11282)).
+- `rpc.server.layer_protocol_stdio_with(on_stdin_end="interrupt")` and
+  `make_protocol_stdio(on_stdin_end=...)` stop a stdio server when standard input ends,
+  interrupting the requests in flight instead of answering them first
+  ([Effect-TS/effect@f22c052](https://github.com/Effect-TS/effect/commit/f22c052)).
+- `rpc.serialization.json_rpc`, `nd_json_rpc` and their layers take `strict=True` for plain
+  JSON-RPC 2.0 peers: requests carry only `jsonrpc`, `id`, `method` and `params`, a discarded
+  call is a notification, a failure is sent as its typed error's `code` and `message` (else
+  `-32603 Internal error`), and no control messages or stream chunks are written. Over a strict
+  serialization, socket clients send no pings and HTTP clients finish a notification on a 2xx
+  status without reading the body. `RpcSerializationService.supports_control_messages` says
+  whether a format carries control messages
+  ([Effect-TS/effect#11563](https://github.com/Effect-TS/effect/pull/11563)).
+- `signature.ml_dsa44`, `ml_dsa65` and `ml_dsa87`: ML-DSA (FIPS 204) signatures with an empty
+  context, as Effect 4.2.1's `Signature.mlDsa44/65/87`. Keys are stored as the 32-byte seed and
+  the raw public key, generated from `SecureRandom` and built with `signature.private_key` and
+  `signature.public_key`. `key_format` reads and writes them as PKCS#8 and SPKI (not JWK),
+  reducing a PKCS#8 key that holds both the seed and the expanded key to its seed. The host
+  `web_crypto` runs `ML-DSA-44/65/87` on `cryptography`; a `cryptography` or backend without
+  ML-DSA fails with an `Unsupported` reason
+  ([Effect-TS/effect#11083](https://github.com/Effect-TS/effect/pull/11083)).
+- `chat.slack`: `SlackChatService.find_posts(thread, stamp, after=)` returns the app's own
+  messages in a thread or channel whose metadata equals `stamp`, oldest first, from one history
+  request with no retry, to find a post after an `uncertain` failure; `slack_chat.metadata(message)`
+  reads a message's metadata back, and `fetch_message` and `history` now ask Slack for
+  `include_all_metadata` ([Effect-TS/effect#11622](https://github.com/Effect-TS/effect/pull/11622)).
+- `chat.slack`: `SlackPostOptions` gains `metadata` (a `SlackMetadata` event type and JSON
+  payload, sent as message metadata on `post` and `edit`), `author` (a `SlackAuthor`, sent as
+  `username` and `icon_url` on `post` and a native stream's start) and `blocks` (Block Kit
+  blocks after the adapter's own on `post` and `edit`). More than 50 blocks fail `TooLarge`
+  (`msg_blocks_too_many`) before the call, Slack's `metadata_too_large` is `TooLarge`, and
+  `chat_markdown.stream` posts and edits instead of streaming natively while `metadata` or
+  non-empty `blocks` are set. `SlackChatService.bot_id` reads the app's `bot_id` from
+  `auth.test`, and `slack_chat.normalize(..., bot_id=)` makes a message with that `bot_id` and
+  no `user` the bot's own (`is_self`, its author the bot user)
+  ([Effect-TS/effect#11554](https://github.com/Effect-TS/effect/pull/11554)).
+- `SqlClientService.batch` runs statements in order on one connection and returns each one's
+  rows as a tuple, compiled and renamed by the client that built it, under one span (named
+  `BATCH <target>` for several); a driver's connection with `execute_batch` (the new
+  `pyfect.sql.connection.BatchConnection`) runs them in one call, as Effect 4.2's
+  `SqlClient.batch` ([a154d06](https://github.com/Effect-TS/effect/commit/a154d06b32fcfc062ca5baac9e0e0450acf40a78)).
+- `pyfect.supervisor`, Effect 4.2's `Supervisor`: an object with `on_start`, `on_end`,
+  `on_block` and `on_unblock` observes the fibers created where `CurrentSupervisor` provides it,
+  and `on_block` receives what a parked fiber waits on (the `Deferred`, `Queue`, `Semaphore`,
+  fiber, set of racers, `TxRef`s read, ...). `supervisor.combine` and `supervisor.layer` add
+  supervisors, `Effect.with_supervisor` runs an effect in an observed child fiber, and
+  `fx.callback` takes `blocked_on`. A hook that raises is reported to `sys.unraisablehook`
+  and changes nothing else. `Semaphore.with_permits_traced` traces only the wait for
+  permits, in a span made only when the request queues.
+- `tar.encode(omit_end_of_archive=True)` leaves out the two zero blocks that end an archive, for
+  every fragment of a concatenated archive but the last, as Effect 4.2's
+  `Tar.encode({ omitEndOfArchive: true })`
+  ([Effect-TS/effect#11256](https://github.com/Effect-TS/effect/pull/11256)).
+- `testing.TestClock.state_unsafe()` returns a `testing.TestClockState`: the clock's time and
+  its pending sleeps, soonest first, each deadline with the `Latch` the sleeping fiber waits
+  on (what its `Supervisor` sees it blocked on), as Effect 4.2's `TestClock.stateUnsafe`.
+- `testing.TestTerminal`, Effect 4.2's `TestTerminal`: a `Terminal` that reads key presses a
+  test scripts with `testing.input_text` and `testing.input_key` and records what is displayed
+  (`testing.terminal_output`). Provide `TestTerminal.layer(columns=, rows=, open=)`. Input ends
+  with the script, so a prompt that still needs input fails with `QuitError`; `open=True` keeps
+  it open until `testing.end_input`
+  ([Effect-TS/effect#11281](https://github.com/Effect-TS/effect/pull/11281)).
+- `toml.parse` reads TOML 1.1, as Effect 4.2's `Toml.parse`: inline tables may span lines and
+  hold comments and a trailing comma, strings take the `\e` and `\xHH` escapes, and a time may
+  leave out its seconds, which read as `:00` (`13:37` is `"13:37:00"`)
+  ([Effect-TS/effect@5fea4eb](https://github.com/Effect-TS/effect/commit/5fea4eb75c1ecde3f0db6e92db5257abf025adea)).
+- `ai.tool.HandlerContext.model_output` sets the parts the model sees of a tool call's final
+  successful result, in place of the tool's `to_model_output` and its encoded result; the last
+  call wins, and preliminary results and failures ignore it. A `HandlerContext` built by hand
+  needs no `model_output`: its default does nothing
+  ([Effect-TS/effect@ad548eb](https://github.com/Effect-TS/effect/commit/ad548ebad0d6bf4807438d629a3405d08a060758)).
+- `to_web_handler_layer`, `to_web_handler_layer_with` and `router.to_web_handler` return a
+  `ready()` to await: it returns once the layer is built and the handler installed, and raises
+  the build's error if it failed, so a host can wait before accepting requests
+  ([Effect-TS/effect#11177](https://github.com/Effect-TS/effect/pull/11177)).
+- `xml.attribute(element, namespace, local_name)` reads an attribute by namespace URI and local
+  name, and `xml.resolve_qname(element, value)` resolves a qualified name in a value such as
+  `xsi:type`, as Effect 4.2.1's `Xml.attribute` and `Xml.resolveQName`. Both need an element
+  collected from events decoded with `namespaces="strict"`: such an `Element` now has
+  `namespaces`, the bindings in scope at it, including those inherited from ancestors outside
+  the collected tree. `namespaces` is left out of equality and `repr` until 0.8.0
+  ([Effect-TS/effect#11406](https://github.com/Effect-TS/effect/pull/11406)).
+- `yaml.parse` and `yaml.parse_all` read compact nested block sequences (`- - value`), which they
+  rejected, as Effect 4.2.1 does (YAML 1.2.2 example 8.15).
+- `yaml.parse` and `yaml.parse_all` read quoted scalars that span lines inside flow collections
+  (`["a\n  b"]` is `["a b"]`), folded as in block context, which they rejected, as Effect 4.2.1
+  does.
+- `yaml.parse_all(text)` reads a YAML stream, documents separated by `---` and `...`, into a list
+  with one value per document (`[]` for text holding none), each with its own anchors, returning a
+  `Result` with an `EncodingError`, as Effect 4.2.1's `Yaml.parseAll`
+  ([Effect-TS/effect@3fae6ad](https://github.com/Effect-TS/effect/commit/3fae6adab36436cc7f3ca8f57213b33a7c4387ff)). `yaml.parse` reads content on a
+  `---` line (`--- [1, 2]`, `--- |`) as the document's, and its error for a stream points to
+  `parse_all`.
+- `yaml.stringify(value, indent=2)` and `yaml.stringify_all(values, indent=2)` print values as
+  block-style YAML, returning a `Result` with an `EncodingError` that names the path of a value
+  they cannot print, as Effect 4.2.1's `Yaml.stringify` and `Yaml.stringifyAll`. Strings are
+  quoted when `parse` (or a YAML 1.1 reader) would read them as another type, multiline strings
+  print as literal block scalars, and a class's `to_json` is applied as `JSON.stringify` applies
+  it. Unlike Effect, a whole `float` prints as `1.0`, so `parse` reads it back as a `float`
+  ([Effect-TS/effect@24e1b04](https://github.com/Effect-TS/effect/commit/24e1b04d00660d7b515cb36f6e1437517599cdc8)).
+
+### Fixed
+
+- `fx.all(mapping)` and `fx.all_dict(mapping)` read every value of the mapping when each run
+  starts, as Effect's `Effect.all` over a record does, instead of reading each key only once the
+  sequential walk reaches it (so a run that fails on an early key skipped the later ones)
+  ([Effect-TS/effect#11065](https://github.com/Effect-TS/effect/pull/11065)).
+- `schema.aot_compiler`: installing a generated module keeps a dependency's entry that is
+  already compiled (by another module, the JIT compiler or `compiler.set`) and replaces only the
+  entries of the targets that request an operation, as Effect 4.2 does; a target without
+  operations installs nothing. A compiled struct decoder reads every property through its
+  entry under `errors="all"`, an `on_excess_property` or a concurrency other than 1, as
+  Effect's does ([Effect-TS/effect#11201](https://github.com/Effect-TS/effect/pull/11201)).
+- `BigDecimal`: the cached `normalize()` result is no longer a dataclass field, so
+  `dataclasses.fields`, `asdict` and `astuple` see only `value` and `scale`; `asdict` of a
+  decimal that is its own normalized form recursed forever. Pickling and copying keep working,
+  and values pickled by 0.7.8 and earlier still load
+  ([Effect-TS/effect#11616](https://github.com/Effect-TS/effect/pull/11616)).
+- `Cache`: `get` and `refresh` no longer call the `lookup` function while holding the cache's
+  lock, so a lookup that resumes a fiber which reads the cache cannot deadlock. A refresh of a
+  missing key is published before its lookup starts, so a `get` made meanwhile joins it
+  instead of looking up again, and an invalidation made then is not lost. A raising `lookup`
+  fails every caller that joined it and keeps nothing
+  ([Effect-TS/effect#11550](https://github.com/Effect-TS/effect/pull/11550)).
+- `filter`, `filter_map`, `map_try_catch` and `with_schema` on a flag or argument made with
+  `or_else` or `or_else_result` report a rejected value as a `ValidationError`, as Effect 4.2
+  does; `map_try_catch` raised `ValueError` when the param was built and the others died when
+  a value was rejected. A param with one flag or argument still reports an `InvalidValue`
+  ([Effect-TS/effect#11527](https://github.com/Effect-TS/effect/pull/11527)).
+- Completion scripts offer the global flags a command accepts, and `--completions` the active
+  `CliConfig` built-ins (`completions.from_command(command, built_ins=...)` takes them); each
+  flag is offered only in the spellings the parser resolves to it there, so a local flag that
+  takes a global flag's name or alias hides that spelling (`FlagDescriptor.short` marks a flag
+  left with only its short alias)
+  ([Effect-TS/effect#11548](https://github.com/Effect-TS/effect/pull/11548)).
+- `prompt.list_(..., delimiter="")` splits the answer into characters; an empty delimiter was
+  replaced by `","` ([Effect-TS/effect#11108](https://github.com/Effect-TS/effect/pull/11108)).
+- Cluster's entity resource map completes a lookup in the step it succeeds, so interrupting the
+  only caller waiting on a value that is already resolved no longer detaches the entry and
+  leaves its scope (and the entity's finalizers) unclosed when the map closes, as Effect 4.2.1's
+  `ResourceMap`.
+- `date_time.end_of(dt, unit)` no longer lands past a DST gap that skips the end of the unit:
+  it gives the last millisecond before the gap, as Effect 4.2.1 does, where it used to give an
+  instant on the next day or hour (`end_of` on 30 March 1919 in `America/Toronto`, whose clocks
+  went from 23:30 to 00:30, was 00:59:59.999 on 31 March).
+- Schemas that read a date string as Effect's `DateTime.make` does, such as
+  `DateTimeUtcFromString`, read a zoneless date with a 12-hour time, such as
+  `1/15/2024 10:00 PM`, as UTC, as Effect 4.2.1 does. Before, they rejected it, because
+  JavaScript's date parser refuses a `Z` right after `PM`.
+- A fiber resumed from code running inside the `contextvars.Context` it parked in (which
+  `Context.run` refuses to enter twice) now resumes in a copy of that context, with the same
+  values, instead of raising `RuntimeError` into the waker and staying suspended forever
+  ([Effect-TS/effect#11013](https://github.com/Effect-TS/effect/pull/11013)).
+- `FileSystem.copy` copies a symbolic link with its target as written, so a relative link in a
+  copied tree points into the copy; it was made absolute, pointing back at the source
+  ([Effect-TS/effect#11011](https://github.com/Effect-TS/effect/pull/11011)).
+- `FileSystem.remove` removes an empty directory without `recursive=True`; it failed with
+  `BadResource`. A directory with entries still fails with `BadResource` unless `recursive`
+  ([Effect-TS/effect#11075](https://github.com/Effect-TS/effect/pull/11075)).
+- `web_handler.response_from_web` reads the Web response's body when the response is sent, so
+  a `WebResponse.buffer()` called after it no longer fails with "body already read"
+  ([Effect-TS/effect@097a8ce](https://github.com/Effect-TS/effect/commit/097a8ce)).
+- A client of an endpoint whose payload may be `NoContent` sends an empty body when the payload is `None`, instead of a JSON `null` ([Effect-TS/effect#11551](https://github.com/Effect-TS/effect/pull/11551)).
+- `ini.parse`: a `[section]` named like an earlier value or list replaces it, empty sections
+  included, where a property in such a section raised `TypeError` and an empty one kept the
+  value; repeated sections still merge, as in Effect 4.2.1
+  ([Effect-TS/effect#11249](https://github.com/Effect-TS/effect/pull/11249)).
+- `ai.mcp_server`: a toolkit tool whose success encodes only an absent result (the default,
+  `S.Void`, `S.Undefined`, a suspension or a union of them) lists no `outputSchema` on MCP
+  2026-07-28, where clients rejected its calls, and answers with no content; a tool whose
+  result is a present `null` (`S.Null`, `S.Union(S.String, S.Undefined)`) keeps its schema and
+  answers `structuredContent: null`. `tool.make`'s default success schema is now `S.Void`, as in
+  Effect, so `success=S.Null` declares a `null` result
+  ([Effect-TS/effect#11161](https://github.com/Effect-TS/effect/pull/11161)).
+- `ai.mcp_server`: a copy of the `McpServerService` (`copy.copy`, to replace a method such as
+  `add_tool_source`) counts list changes with the server it copies, so a client that
+  initializes through either drops the same stale `list_changed` notifications; the copy counted
+  on its own ([Effect-TS/effect#11274](https://github.com/Effect-TS/effect/pull/11274)).
+- `ai.mcp_schema`: a titled elicitation enum option keeps its other keys (a `description`, an
+  extension such as `x-openai-thumbnail`) through decoding and encoding. On MCP 2026-07-28 an
+  `InputRequired` elicitation form keeps extension keys on the form, its fields, their items
+  and options, and a field whose `enum` or `oneOf` is malformed is an internal error instead of
+  reaching the client as a plain string field
+  ([Effect-TS/effect#11560](https://github.com/Effect-TS/effect/pull/11560)).
+- `ai.mcp_server` keeps a tool input schema's root `$defs` on revisions 2024-11-05 and
+  2025-03-26, so its `$ref`s still resolve
+  ([Effect-TS/effect#11010](https://github.com/Effect-TS/effect/pull/11010)).
+- `ai.mcp_server`'s stdio transport answers a line holding JSON that is not a JSON-RPC message
+  (no `method`, `result` or `error`) with `-32600 Invalid Request` and a `null` id, as Effect
+  does, instead of echoing the id it found
+  ([4641c9c](https://github.com/Effect-TS/effect/commit/4641c9c7f75cd101f291dffca586c552c4a8aeeb)).
+- `metric.frequency`: a `FrequencyState` read with `value()` or a snapshot keeps the counts it
+  was read with; it was the series' live dict, which later updates changed and which a read on
+  one thread could see change size under another's update
+  ([Effect-TS/effect#11012](https://github.com/Effect-TS/effect/pull/11012)).
+- `ai.openai_compat`: usage reports prompt cache writes (`cache_write_tokens`,
+  `cache_creation_tokens` or `cached_creation_tokens`) as `input_tokens.cache_write` and no
+  longer counts them as uncached; without them usage is unchanged. A JSON `true` in a usage
+  details field is no longer counted as one token
+  ([Effect-TS/effect#11178](https://github.com/Effect-TS/effect/pull/11178)).
+- `otel.tracer`: a span made with `sampled=False` is not recorded or exported, whatever the
+  SDK's sampler decides; it carries a valid trace context (the parent's trace and trace state,
+  unsampled flags) for propagation. Spans pyfect leaves sampled still go to the SDK's sampler
+  ([Effect-TS/effect#11136](https://github.com/Effect-TS/effect/pull/11136)).
+- A PostgreSQL session whose pin (`reserve`, `pin`) is released inside a transaction it began
+  is now closed and replaced instead of handing that open transaction to the next checkout,
+  as Effect does; a transaction open before the pin is still the caller's. The error is
+  "PgConnection: Pinned connection released inside a transaction".
+- A PostgreSQL stream ended before its statement now cancels the statement as an interrupted
+  query does: once it has had 10 ms to finish on its own, pyfect sends the cancel and drains
+  the stream itself, so it can tell whether PostgreSQL confirmed the cancel. An unconfirmed
+  cancel retires a pooled session, and the held checkout's later statements fail with a
+  `ConnectionError` instead of running where the late cancel could hit one. A confirmed cancel
+  now keeps the session in the pool, where before every early end replaced it. Both follow
+  Effect 4.2.1 ([#11300](https://github.com/Effect-TS/effect-smol/pull/11300)).
+- A pooled PostgreSQL session whose statement cancel PostgreSQL did not confirm now fails every
+  later statement with a `ConnectionError` ("PgConnection: Connection retired after unconfirmed
+  cancellation"), the current checkout's and those already queued included, instead of running
+  them where the late cancel could hit one; the pool replaces it, as Effect 4.2.1 does
+  ([#11208](https://github.com/Effect-TS/effect-smol/pull/11208)).
+- `Pool` no longer starts another acquisition after a failed checkout when no borrower is still
+  waiting: a resize a borrower asked for stops once an acquisition failed and nobody sleeps
+  for the next result ([Effect-TS/effect#11038](https://github.com/Effect-TS/effect/pull/11038)).
+- `to_handled` runs pre-response handlers on a response that middleware returns without
+  running the app, and a pre-response handler that fails runs once and the request gets a 500,
+  as in Effect 4.2
+  ([dc1ebd4](https://github.com/Effect-TS/effect/commit/dc1ebd4)).
+- A pipeline no longer hangs when an earlier command fills an output that is not piped to the
+  next one: such an output is dropped, or fed to the sink given for it in the background. A
+  failure of that sink, or of an input stream of any command in the pipeline, fails the
+  pipeline's `exit_code` unless its status was already given; success waits for those sinks
+  ([Effect-TS/effect#11009](https://github.com/Effect-TS/effect/pull/11009)).
+- An RPC stdio server over `nd_json_rpc` skips lines of only spaces or tabs, and answers a JSON
+  value that is not a JSON-RPC message (`42`, `{"id": 5}`, `[]`) with `-32600 Invalid Request`
+  instead of dropping or misreading it. A parser made with `on_decode_error` reports such a
+  value as `rpc.serialization.JsonRpcDecodeError`
+  ([Effect-TS/effect#11118](https://github.com/Effect-TS/effect/pull/11118)).
+- An RPC server middleware that raises when applied fails only that request, with a defect,
+  instead of ending every request of the client when `disable_fatal_defects` is set
+  ([Effect-TS/effect#11130](https://github.com/Effect-TS/effect/pull/11130)).
+- `schedule.min`: a child schedule that is done stays done for the rest of the run, so a later
+  step can no longer restart it and shorten the combined delay
+  ([Effect-TS/effect#11358](https://github.com/Effect-TS/effect/pull/11358)).
+- `S.to_type(schema_binary.to_codec(schema))` checks values when encoding; it passed invalid
+  ones through, trusting a binary layer the projection had removed, as Effect 4.2 fixed
+  ([Effect-TS/effect#11291](https://github.com/Effect-TS/effect/pull/11291)).
+- On PostgreSQL, `SqlEventJournal`'s `with_lock` (the lock `EventLog` replays under) now takes the
+  journal's writer lock too, so a write on another connection waits for a running replay instead
+  of committing in the middle of it, as Effect 4.2.1 does.
+- A SQL client's configured `span_attributes` replace the driver's own attributes of the same name
+  (`db.namespace`, `server.address`, ...) on statement spans and in their names, where the
+  driver's used to win; `db.query.text` still shows the statement run, as in Effect 4.2
+  ([Effect-TS/effect#11255](https://github.com/Effect-TS/effect/pull/11255)).
+- A transaction the database ended itself, such as SQLite's after `INSERT OR ROLLBACK`, fails its
+  later statements and savepoints with `SqlError` ("the transaction has already ended") instead of
+  running them outside it, where they were kept, as in Effect 4.2. PostgreSQL keeps failing a dead
+  session's statements with its own error until 0.8.0.
+- `Stream.throttle(strategy="enforce")` refills its bucket by monotonic time when the period is
+  positive, so moving the wall clock back no longer admits chunks early
+  ([Effect-TS/effect#11600](https://github.com/Effect-TS/effect/pull/11600)).
+- `S.TemplateLiteral` and `S.TemplateLiteralParser` match in bounded time: a template of plain
+  strings, numbers and literals whose backtracking split runs out of its budget is split by one
+  linear scan, with the same segments, where some inputs took time quadratic in their length. A
+  `schema.ast.TemplateLiteral` keeps a snapshot of the parts it was given, so changing that list
+  afterwards changes neither parsing nor its representation, as in Effect 4.2.1
+  ([Effect-TS/effect#11586](https://github.com/Effect-TS/effect/pull/11586)).
+- `Worker.run` drops the messages `send` kept for a worker that never got ready, so a later
+  run's worker no longer receives messages meant for a failed one
+  ([Effect-TS/effect#11362](https://github.com/Effect-TS/effect/pull/11362)).
+- `yaml.parse` read a `---` line with content as text (`--- a` was the string `"--- a"`,
+  `--- a: 1` the key `"--- a"`), text after `...` as content, and a `---` or `...` line inside a
+  root block or quoted scalar as part of it. A marker at the start of a line now always ends the
+  document, a block collection on a `---` line and anything but a comment after `...` fail, as in
+  Effect 4.2.1 ([Effect-TS/effect@3fae6ad](https://github.com/Effect-TS/effect/commit/3fae6adab36436cc7f3ca8f57213b33a7c4387ff)).
+- `yaml.parse` read `[a: 1]` as the string `"a: 1"`, `{a, b: 1}` as the key `"a, b"`,
+  `{http://e: 2}` as the key `"http"` and `{a:b: c}` as the key `"a"`; these are now
+  `[{"a": 1}]`, `{"a": None, "b": 1}`, `{"http://e": 2}` and `{"a:b": "c"}`, an empty key without
+  a value (`{, a: 1}`) fails, and quoted pairs (`["a": 1]`) and keys without values (`{"a", b}`),
+  which failed, are read, as in Effect 4.2.1 ([Effect-TS/effect@24e1b04](https://github.com/Effect-TS/effect/commit/24e1b04d00660d7b515cb36f6e1437517599cdc8)).
+  JSON-like `{a:1}` is still `{"a": 1}` until 0.8.0.
+- `yaml.parse` rejected the `\<tab>` escape in double-quoted scalars, read `-\t1` as the
+  string `"-\t1"` and `-\tk: v` as the key `"-\tk"` (a tab after a sequence dash separates it
+  from the entry, and a compact collection after it fails), and kept the comment in a plain flow
+  scalar whose continuation line starts with a quote (`[b\n  'c # end\n  ]` was `["b 'c # end"]`,
+  now `["b 'c"]`), as Effect 4.2.1 reads them
+  ([Effect-TS/effect@24e1b04](https://github.com/Effect-TS/effect/commit/24e1b04d00660d7b515cb36f6e1437517599cdc8)).
+
+### Performance
+
+- `otel.tracer`: a fiber step under a span reuses the OpenTelemetry context the span's last step
+  ran in while the active context stays the same, instead of building a new one each step
+  ([Effect-TS/effect#11305](https://github.com/Effect-TS/effect/pull/11305)).
+- The SQL `PersistedQueueStore` schedules no lock refreshes while it holds no claimed elements,
+  so an idle store no longer wakes every `lock_refresh_interval`; refreshes resume, on the same
+  fixed cadence, when a poll claims work, as in Effect 4.2.1.
+
 ## 0.7.8 (2026-12-08)
 
 ### Added
