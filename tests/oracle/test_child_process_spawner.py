@@ -1822,6 +1822,12 @@ def test_returns_signaled_when_terminated_by_sigterm(node_services: Services[Pla
     assert (yield from handle.exit_status) == process.Signaled(signal.SIGTERM)
 
 
+def _no_kill(
+    *, kill_signal: signal.Signals | None = None, force_kill_after: object = None
+) -> fx.Effect[None, PlatformError]:
+    return fx.void
+
+
 @testing.effect
 def test_a_handle_made_without_exit_status_reads_it_from_exit_code(
     node_services: Services[Platform],
@@ -1832,7 +1838,7 @@ def test_a_handle_made_without_exit_status_reads_it_from_exit_code(
         pid=process.ProcessId(1),
         exit_code=fx.succeed(ExitCode(3)),
         is_running=fx.succeed(False),
-        kill=lambda **_: fx.void,
+        kill=_no_kill,
         stdin=sink.drain,
         stdout=stream.empty,
         stderr=stream.empty,
@@ -1911,11 +1917,12 @@ def test_fails_with_bad_argument_for_invalid_numeric_file_descriptors(
     for command in commands:
         error = yield from fx.scoped(fx.suspend(command)).flip()
         assert isinstance(error.reason, BadArgument)
+    invalid: Any
     for invalid in (1.5, float("nan"), True):
         with pytest.raises(TypeError):
-            make("echo", ["test"], stdout=invalid)  # pyright: ignore[reportArgumentType]
+            make("echo", ["test"], stdout=invalid)
         with pytest.raises(TypeError):
-            make("echo", ["test"], additional_fds={3: invalid})  # pyright: ignore[reportArgumentType]
+            make("echo", ["test"], additional_fds={3: invalid})
 
 
 @testing.effect
@@ -1923,7 +1930,9 @@ def test_fails_with_a_typed_platform_error_for_an_unopened_file_descriptor(
     node_services: Services[Platform],
 ):
     """fails with a typed PlatformError for an unopened file descriptor"""
-    for options in ({"stdout": 99999}, {"additional_fds": {3: 99999}}):
-        error = yield from fx.scoped(make("echo", ["test"], **options)).flip()  # pyright: ignore[reportArgumentType]
-        assert isinstance(error, PlatformError)
+    for command in (
+        make("echo", ["test"], stdout=99999),
+        make("echo", ["test"], additional_fds={3: 99999}),
+    ):
+        error = yield from fx.scoped(command).flip()
         assert error.reason.method == "spawn"

@@ -526,13 +526,13 @@ def test_honors_sampled_false_and_delegates_default_spans_to(
     )
 
     def both() -> fx.Effect[tuple[Span, trace.Span], Any, Any]:
-        return fx.all([fx.current_span(), otel.tracer.current_otel_span()])
+        return fx.all(fx.current_span(), otel.tracer.current_otel_span())
 
     @fx.gen
     def program():
         # Ids drawn as 0, the invalid id, are replaced.
         with monkeypatch.context() as patched:
-            patched.setattr("random.getrandbits", lambda _: 0)
+            patched.setattr("random.getrandbits", _zero_bits)
             root, root_otel = yield from both().with_span("unsampled-root", sampled=False)
         root_context = root_otel.get_span_context()
         assert root.sampled is False
@@ -564,6 +564,10 @@ def test_honors_sampled_false_and_delegates_default_spans_to(
     yield from program.pipe(fx.provide(tracing))
 
 
+def _zero_bits(_: int) -> int:
+    return 0
+
+
 @testing.effect
 def test_reuses_the_opentelemetry_context_within_a_span_until_the_active_context_changes():
     """provided / reuses the OpenTelemetry context within a span until the active context changes
@@ -577,7 +581,7 @@ def test_reuses_the_opentelemetry_context_within_a_span_until_the_active_context
         assert (yield from active_context) is first
 
         inner, inner_context = yield from fx.all(
-            [otel.tracer.current_otel_span(), active_context]
+            otel.tracer.current_otel_span(), active_context
         ).with_span("inner")
         assert trace.get_current_span(inner_context) is inner
         assert (yield from active_context) is first
