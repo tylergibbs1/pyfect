@@ -340,9 +340,11 @@
   "prefers the reasoningModel override from withConfigOverride": "edc851e55ed7",
   "preserves URL and API sources with %s": "2bc16c796205",
   "preserves actions without a URL with %s": "431ad6e5eab6",
+  "preserves omitted actions for $status with $method": "4866c28d7aba",
   "preserves raw JSON Schema dynamic tool call params": "29d8a97218eb",
   "preserves refusal metadata in the reconstructed prompt": "630846387ffa",
   "preserves string tool results": "365cb703656e",
+  "preserves supported tiers and prompt cache diagnostics in response.$status with $serviceTier": "5943ca4b90eb",
   "preserves ultrafast service tier alongside prompt cache diagnostics": "6e0439c6f307",
   "provides parameter encoding services to provider normalization": "c95c5d822baa",
   "provides parameter encoding services to provider normalization when tool call resolution is disabled": "5ff900b96799",
@@ -441,7 +443,7 @@
   "fails with InvalidOutputError when an answer type does not match the decision": "8a08f39948f8",
   "forwards request config and scoped overrides": "19088332a746",
   "make constructs a DecisionModel service": "e85d85b80445",
-  "maps HTTP \u0000": "64e1d5342122",
+  "maps HTTP \u0000 using the existing OpenRouter error mapping": "64e1d5342122",
   "maps a malformed successful response to a non-retryable client InvalidResponseError": "3ff071bb8609",
   "maps a score distribution to a rate level named \u0000": "d8d29e2270eb",
   "maps choice, score, and noul answers onto classify, rate, and probability answers": "03bc26b9cbf6",
@@ -483,9 +485,11 @@
   "passes object union parameters through": "5aa693727728",
   "passes raw JSON schema for dynamic tools": "1f76736d5213",
   "preserves JSON content schemas for non-strict tools on default models": "f6550efe924e",
+  "preserves part breakpoints and prefers them to message breakpoints": "820dbb429c52",
   "preserves streamed citation start and end indexes": "552661415650",
   "preserves string tool results": "8996c961a75d",
   "preserves totals when detail counts equal their parent counts": "e4807e69b9a5",
+  "puts message breakpoints on the last assistant text and tool result": "820dbb429c52",
   "reports a refusal through the finish part": "26057d8fc786",
   "retains the serving provider when the final usage chunk omits it": "1dfef1bc180f",
   "returns encoded tool parameters without decoding services when resolution is disabled": "27845b6fa89d",
@@ -524,7 +528,7 @@
   "applies transformClient option": "b56a56a624f1",
   "creates working service": "dc701da8efc8",
   "exposes transformed HttpClient via client field": "152365b2630a",
-  "honors a \u0000": "0fac99928714",
+  "honors a \u0000 HTTP-date Retry-After": "0fac99928714",
   "layerConfig defaults to TYPESAFE_API_KEY": "0cc57c2bf642",
   "layerConfig loads from Config": "004d72f5c8b9",
   "lists models from the models endpoint": "3ca1827ea055",
@@ -564,7 +568,8 @@
   "passes a string input through as a string state": "dd9b92b2ce7b",
   "passes an array input through as an array state": "c0eec79a7f18",
   "preserves answers with \u0000": "fc59342a9861",
-  "rejects \u0000": "007b2d10ef11",
+  "rejects \u0000 choice probabilities": "700a7e6e40e9",
+  "rejects \u0000 with InvalidUserInputError before sending": "f47fe4a3982e",
   "rejects a distribution outside two-decimal rounding": "5295d7398d58",
   "round trips a classification label named \u0000": "0cbc77221192",
   "sends a pinned model id through unchanged": "7f652071b063",
@@ -944,6 +949,7 @@
   "concurrent refresh calls each invoke lookup independently": "b543511085be",
   "decreases after invalidation": "5065d6103437",
   "does not retain a synchronous zero-TTL lookup": "0c8036d3c5b5",
+  "does not retain prior equal object keys on cache hits": "acd0a1474fe4",
   "does not retain synchronously interrupted lookups": "6b110b9c041d",
   "doesn't include expired values": "45c1fd0578c0",
   "doesn't include failed lookups": "447e7658f6d5",
@@ -1117,6 +1123,7 @@
   "\u0000 combines inner usage and release failures": "e53ba3ca8702",
   "\u0000 propagates registration effect failures": "90e5d4657641",
   "\u0000 surfaces inner release failure after successful usage": "250eaf96af26",
+  "\u0000 work per repetition does not grow": "e821df58b223",
   "acquireRelease": "010e5cb40caf",
   "acquireUseRelease combines usage and release failures": "41e432b44f59",
   "acquireUseRelease releases before Done under toPullScoped when ending on its own": "f722d4655b55",
@@ -1580,6 +1587,7 @@
   "second up": "ab5bb8a2f5c1",
   "should mutate the date": "43476b7d1842",
   "should return the current Date": "86a6f7813a13",
+  "treats a renamed zone and its old name as equal": "46bcca167a92",
   "treats strings without zone info as UTC": "3c4f67a40020",
   "week": "a26608cd6888",
   "week first day": "aaea51948dd7",
@@ -1732,6 +1740,7 @@
   "does not log when log is false": "569dfb2d3828",
   "does not log when log is omitted": "87f1c021d537",
   "does not log when the unhandled level is undefined": "821775f82d1c",
+  "does not retain arguments in the stack frame of forked fibers": "e28b190ec5d2",
   "does not retry typed failures accompanied by finalizer defects": "b372265ab900",
   "does not run work in an already-closed scope with \u0000": "a6adccbdb322",
   "does not wait for the fiber that closes a parallel scope": "8977663b7fe1",
@@ -2220,6 +2229,7 @@
  "effect/test/FileSystem.test-utils.ts": {
   "%s rejects a negative position": "af760c350ebb",
   "%s writes a buffer view at the cursor after a backward seek": "d0ceb4f212e6",
+  "access on a writable directory": "75764ac02f00",
   "concurrent positional reads preserve the cursor": "2410f7cba3fd",
   "copy duplicates directory trees with relative symlinks and replaces files when overwrite is true": "12aa5cdf9f56",
   "copy with overwrite false preserves an existing destination": "fc7a86b4d91d",
@@ -2245,6 +2255,7 @@
   "makeTempFileScoped tolerates an already removed directory": "5353aeb4b6a5",
   "noFollow rejects symlinks or fails explicitly when unsupported": "d9de13757862",
   "normalizes NotFound errors for missing paths": "2f3df843c08e",
+  "open with the $flag flag": "d0e8295de46a",
   "readAlloc(%s) fails with BadArgument without moving the cursor": "5326338926df",
   "readAlloc(0) returns None without moving the cursor": "82223a7a97cf",
   "readDirectoryEntries reports the type of each entry itself": "e71f264f29d2",
@@ -2371,7 +2382,7 @@
   "isolates active mutable traversal snapshots while fresh iterators see mutations": "e04beb622bb7",
   "isolates mutable changes from the source and finalizes to a new immutable graph": "624dcfe22fdf",
   "keeps both branches of a diamond": "338bbc617100",
-  "keeps caches fresh when bulk-removal iterables query the graph": "246aa36526b6",
+  "keeps caches fresh when bulk-removal iterables query the graph": "ddc9842b422a",
   "keeps directed endpoints and parallel-edge index pairing ordered": "f5c13cba1a5f",
   "keeps equal nodes and their edges disjoint in sums": "d8123f8503ab",
   "keeps nodes, edges, and externals live on mutable graphs": "f79e243f7227",
@@ -2404,7 +2415,7 @@
   "rejects directed and non-bipartite graphs": "3a6bb88c3d95",
   "rejects directed graphs at runtime": "97a2aabe9e25",
   "rejects every mutation entry point on a finalized handle": "7b6a822dbd91",
-  "rejects finalization from bulk-removal iterables": "0be234e6249d",
+  "rejects finalization from bulk-removal iterables": "b09903eaaa6d",
   "rejects invalid graphs, endpoints, capacities, and finite-range overflow": "a261afc922c9",
   "rejects invalid kinds, weights, and cyclic reductions": "67de6d229bf8",
   "rejects invalid runtime graph kinds": "2daf91255fdf",
@@ -3022,6 +3033,7 @@
   "fromRecord loads migrations without filesystem services": "dc31e96a6175"
  },
  "effect/test/MutableHashMap.test.ts": {
+  "does not retain replaced equal keys after removal and reinsertion": "1a925bf2baf6",
   "fromIterable": "e30ca8ef3446",
   "get returns the latest value for an equal key": "ee6714fbf883",
   "has": "42f4d836fcb0",
@@ -3379,6 +3391,7 @@
   "distinguishes trailing partial UTF-8 words in string seeds": "82ec2a8c25e6",
   "documents current behavior for unsupported bounds": "0bcb05cb40ee",
   "does not round the bounds": "6b1c874299ff",
+  "excludes a rounded upper bound: %s": "b9c9231dc825",
   "excludes the upper bound in half-open ranges": "a95cf492da21",
   "fails with NoSuchElementError for an empty iterable": "e50c6fb86af3",
   "generates a boolean": "87d6afd7db1c",
@@ -3620,6 +3633,8 @@
   "runSyncExit flushes dispatcher work after yielding": "d11e136c47d6"
  },
  "effect/test/Scope.test.ts": {
+  "\u0000: completes a single finalizer when its callback interrupts close": "936cce75817d",
+  "\u0000: completes direct close after interruption": "251c949245c2",
   "\u0000: continues and awaits remaining finalizers after a throw": "1ab5f7860fd2",
   "a sole throwing finalizer keeps the scoped effect's failure": "33c130958c37",
   "a throwing child finalizer does not leave the child in its parent": "4cc4fa332806",
@@ -3666,6 +3681,8 @@
   "decreases after invalidation": "60b80d00ffc3",
   "does not affect LRU order": "87bbb0aba74d",
   "does not cache an asynchronous failure with zero TTL": "fb55ac423798",
+  "does not retain prior equal object keys on cache hits": "6c20dfc8d517",
+  "does not retain request responses through lookup finalizers": "5704cff925ac",
   "doesn't include failed lookups": "0af31cb9b9d7",
   "doesn't invalidate when predicate doesn't match": "60c27ed6a5e4",
   "empty cache returns 0": "4ee837377fc6",
@@ -3832,6 +3849,8 @@
   "make defaults stderr terminal state to false": "918bf1ea5984"
  },
  "effect/test/Stream.test.ts": {
+  "\u0000 delivers all values with zero idle TTL": "ccde6499b529",
+  "\u0000 keeps a backpressured group past its idle TTL": "6e97d0755ede",
   "%s finishes when an async iterator pull never settles": "9982a23c912f",
   "an inner stream that closes its scope does not affect the next one": "a27db3c0b4dc",
   "async": "61164fcafcae",
@@ -4641,6 +4660,7 @@
   "unbounded creates queue with unlimited capacity": "77c09c7e1ce6"
  },
  "effect/test/TxReentrantLock.test.ts": {
+  "\u0000 can be interrupted while another fiber holds the write lock": "947a9475b5cf",
   "acquireRead and releaseRead work correctly": "5f0e168e2e68",
   "acquireWrite and releaseWrite work correctly": "67369c3a5f06",
   "isTxReentrantLock identifies TxReentrantLock instances": "f5bc7e9ce4df",
@@ -4674,6 +4694,7 @@
   "isTxRef accepts a TxRef and rejects a Ref": "f9424c52a644"
  },
  "effect/test/TxSemaphore.test.ts": {
+  "\u0000 can be interrupted while waiting for permits": "c8cfc1351e04",
   "acquire and release work correctly": "8d974d6e6692",
   "acquireN and releaseN work correctly": "970fb6cb2dce",
   "acquireN with negative permits causes defect": "53dc8553dcb4",
@@ -5128,15 +5149,20 @@
   "MUST return at most one hundred completion values": "0ad5e4519b18",
   "MUST return completion values in order": "dd5a942fadf2",
   "SCHEMA returns the total and additional-results indicator": "04902b74d384",
-  "SHOULD reject an unknown prompt reference with Invalid Params": "c76c08e8db5f"
+  "SHOULD reject an unknown prompt reference with Invalid Params": "c76c08e8db5f",
+  "should pass previously resolved arguments when completion context is supplied": "3c69d8c3febb"
  },
  "effect/test/ai/McpServer/McpConformance/ElicitationTest.ts": {
   "MUST cancel the pending HTTP elicitation when its tool call is cancelled": "ef10f5e90291",
   "MUST decode accepted content against the requested schema": "3459348b6b1e",
+  "MUST gate form and URL modes on their independent nested capabilities": "04d0f56971fa",
   "MUST preserve elicitation response ownership with a \u0000 HTTP session": "c63081d30b43",
+  "MUST preserve omitted and explicit form modes": "af6a44ad94fc",
   "MUST reject accepted content that does not match the requested schema": "6cd75074fea7",
   "MUST reject schemas outside the elicitation subset before sending": "aaa52a0739d6",
+  "MUST round-trip URL elicitation": "a11fc4ff07dc",
   "MUST send the message and requested primitive form schema": "820b608cc023",
+  "MUST treat an empty elicitation capability as form support": "176216e89cc2",
   "SCENARIO interrupts the operation when the user cancels": "f422c5e71c90",
   "SCENARIO returns a typed failure when the user declines": "69f01fef8046"
  },
@@ -5193,6 +5219,7 @@
   "SHOULD reject missing required prompt arguments with Invalid Params": "d8c71f6e611d",
   "SHOULD reject prompt arguments with invalid values": "b24d8bdf5763",
   "should advertise prompt list-change notifications when supported": "51ea9876c132",
+  "should return base64 audio content when an audio prompt is requested": "3d4e34e6ed2f",
   "should send a prompt list-change notification when the advertised list changes": "a983db92951a"
  },
  "effect/test/ai/McpServer/McpConformance/ResourcesTest.ts": {
@@ -5223,10 +5250,16 @@
  },
  "effect/test/ai/McpServer/McpConformance/SamplingTest.ts": {
   "MUST accept and decode text sampling content": "afe27f6549fa",
+  "MUST accept audio sampling content": "c29044f00143",
   "MUST accept image sampling content": "9e7fa8a74c94",
+  "MUST allow text-only content arrays without sampling.tools": "58286f85f01d",
   "MUST preserve message order and sampling request options": "0182abdeccec",
+  "MUST reject every tool-enabled request shape before sending without sampling.tools": "b9389dfbdf66",
+  "MUST round-trip tool-enabled sampling requests and results": "5af4b7b54303",
   "MUST send sampling requests when the client advertises sampling": "274f5b81f05d",
-  "MUST surface sampling errors returned by the client": "9902703aa521"
+  "MUST surface sampling errors returned by the client": "9902703aa521",
+  "SCENARIO rejects unexpected tool-enabled responses when sampling.tools was not advertised": "175ac733ff5a",
+  "SHOULD reject context-enabled requests before sending without sampling.context": "b8757e775ead"
  },
  "effect/test/ai/McpServer/McpConformance/SubscriptionsTest.ts": {
   "should acknowledge only the supported subset when requested filters exceed server capabilities": "2941851fdebe",
@@ -5274,6 +5307,7 @@
   "should reject malformed tool parameters without invoking a handler": "7c69af6e9327",
   "should return JSON structured content when \u0000 encodes a non-JSON value": "b8c85a85c86a",
   "should return a resource link when a resource-link tool is called": "537efc073560",
+  "should return base64 audio content when an audio tool is called": "b84bd858b75f",
   "should return structured content when a structured tool is called": "4f2662112890",
   "should return tools in the same order when the registered inventory has not changed": "9cb8667407fc",
   "should send a tool list-change notification when the advertised list changes": "0e2a32449408",
@@ -5285,6 +5319,9 @@
   "MUST accept JSON-RPC responses through POST on the MCP endpoint": "d00973e957a0",
   "MUST accept the negotiated protocol version": "a048e1cab446",
   "MUST exchange compact UTF-8 newline-delimited JSON-RPC records": "a3e0287f5b26",
+  "MUST reject JSON-RPC batches": "203eaf316a80",
+  "MUST reject JSON-RPC batches over stdio": "b5e0e8ad2850",
+  "MUST reject a protocol-version header other than the negotiated version after initialization": "f1f3f848631e",
   "MUST reject an unknown session identifier with not found": "548fcc9efe71",
   "MUST reject an unsupported protocol version with bad request": "d612dcb0a45b",
   "MUST reject initialize requests carrying a session identifier": "14cd74e7a84b",
@@ -5432,6 +5469,7 @@
   "should provide the neutral request service to handlers": "527b16cc6354",
   "should reject browser Origins by default while accepting Origin-less clients": "2752a97a0a9a",
   "should reject stateless requests inside a legacy \u0000 batch": "f87f11816455",
+  "should release disconnected clients when a reverse request is cancelled without a reply": "1a9d99793ed9",
   "should release the overflowing listener when its \u0000 write remains blocked": "21fb13c4a788",
   "should replay the selected protocol header when a session is initialized": "d1917b142254",
   "should resolve an HTTP resource template": "8c058d5f21bf",
@@ -5937,7 +5975,6 @@
   "closes a code fence and reopens it in the next part": "8fc8c6c46a4e",
   "does not post a note for an uncertain file write": "3a296ef4324d",
   "does not post again when interrupted while onPart runs": "a61638103810",
-  "edit": "db5bbb7f6474",
   "ends in the unattached note when the files are refused": "50a61e5ab53e",
   "ends the reply stopped when an append comes back stopped": "459e4071768f",
   "fails Overflow when the actions' own message has no part left": "0ba3b72703fd",
@@ -5953,11 +5990,8 @@
   "keeps the files and blank text that follow the last cut": "a2a195107354",
   "leaves room in a native stream to close a code fence": "ad8b07be60d6",
   "moves the actions to an unattached note posted on its own": "2177044f334a",
-  "nativeStream.append": "70deb4cdd13a",
-  "nativeStream.start": "d31b3c8cadf0",
   "never cuts inside a grapheme cluster on a hard cut": "68fac6ec1d59",
   "partitions an uncertain repair followed by a denied edit": "e80b73dd9e25",
-  "post": "3c519b2c9bf7",
   "posts each part once, when it is final, without edit": "b0f7e6341bcb",
   "posts the actions after an unattached note that has no room for them": "de377010e143",
   "posts the actions in a message of their own when no text fits beside them": "905a89340ea0",
@@ -5982,7 +6016,6 @@
   "fails a rule whose listed capability fails with Unsupported": "65a7dbf8b02b",
   "fails unsupported/{capability} for a descriptor that leaves out a working op": "e8394cda145d",
   "lists the hook rules only with their hooks": "48f0d956dfd2",
-  "post": "9d33c932c646",
   "post/refusedFile cleans up a refused write that landed": "55f5efb94e03",
   "repliesToSelf is true only for a reply to the bot's message; checkMessage rejects bad replyTo and mentions": "bfc71a48f2fe"
  },
@@ -6362,12 +6395,16 @@
  },
  "effect/test/cli/completions/completions.test.ts": {
   "--completions offers the active CliConfig.builtIns on every command": "d12153b3e458",
+  "PowerShell replay offers a repeatable flag again": "c24a5f79fde3",
+  "PowerShell replay resolves a custom negation before a conflicting alias": "2b1a8e6d1479",
   "adds -a entries for flags so they appear on bare TAB": "398ba954c81d",
   "advertise the configured negation name and never the default --no-<flag> form": "a7377fc20525",
   "are flags that accept more than one occurrence": "faac757e6fb7",
   "bare-TAB -a entries use double quotes around glob pattern to avoid nested single-quote errors": "79e6ee006580",
   "combines subcommand and dedup conditions": "1d7f222bac80",
   "completes a negative number as a value, not a flag": "bf74c8716f16",
+  "completes paths containing spaces as one argument": "913dc0aeef66",
+  "completes subcommand names containing a colon": "7a39c06a96a7",
   "completes the active positional argument instead of always using the first": "db5874bc2582",
   "declares state machine locals for commands with subcommands": "67d15481cdf8",
   "derives a zsh script from a Command tree without running its handlers": "80a750b059d6",
@@ -6383,7 +6420,7 @@
   "does not treat an option as a pending flag value": "73b7cfcf2992",
   "emits flag forms, choice values and path types": "297a02bcc259",
   "emits non-ASCII text as [char] code units": "32106e2f7af7",
-  "emits the choice helper": "67ac31a168db",
+  "emits the choice helper": "ae7bb94b80dd",
   "escapes a closing bracket in flag descriptions": "dea47d2997c3",
   "escapes backslashes in descriptions before quotes": "b8248b5848ec",
   "escapes choice values for both the spec quoting and the action list re-parse": "6a3a34dc69d1",
@@ -6420,6 +6457,7 @@
   "includes subcommand names in word list": "f1fb3cfbc8f1",
   "inlines choice values for choice flags": "79df2141091b",
   "inlines choice values with (val1 val2) syntax": "85dd1319c176",
+  "keeps an expandable or quoted directory as typed": "9e7571220e86",
   "keeps case-distinct subcommand contexts and emits a repeated path once": "62394d9d1be7",
   "offers a global flag spelling only where the parser resolves it to that flag": "c1bbdf4390b8",
   "offers only positional values after --": "16fdcc7816d5",
@@ -6689,6 +6727,7 @@
   "defects instead of hanging when persisted failures contain non-JSON Error values": "fdc61e1e39a0",
   "defects when a durable request has no MessageStorage": "1add2cbb7737",
   "delivers a client interrupt to a request still draining on the lock holder": "4da1f1eb4a97",
+  "delivers a persisted $rpc reply whose save committed but reported a failure": "f0746e5f1c8c",
   "delivers durable streams and acknowledges each chunk": "e25561b48e33",
   "delivers volatile requests directly to the entity": "67983c75eb32",
   "does not acquire shards while a forced release is pending": "94f661956fb9",
@@ -6803,6 +6842,7 @@
   "encrypts and decrypts the published vectors": "ca0dfca91fae",
   "fails decryption identically for a tampered tag, AAD or ciphertext": "e4b602937ea9",
   "isKey accepts Aead keys and rejects Cipher keys": "672872e6c318",
+  "matches node:crypto ChaCha20-Poly1305 on random inputs": "a68089a546ab",
   "rejects bad nonces and short ciphertexts before implementations, as layerWebCrypto does": "6700592c2c60",
   "runs implementations for byte-backed keys and WebCrypto for CryptoKeys": "d8ea5904a19d",
   "uses AES-GCM CryptoKeys that match the algorithm, without exporting non-extractable ones": "9847c5a8302e"
@@ -7012,12 +7052,13 @@
  },
  "effect/test/encoding/Jsonc.test.ts": {
   "accepts a single leading byte order mark": "5c007d224eaf",
-  "accepts comments wherever JSON accepts whitespace": "5a1522c29868",
+  "accepts comments wherever JSON accepts whitespace": "b82e3ae7a874",
   "ends strings only at quotes after an even run of backslashes": "06d61131d85c",
   "locates errors beyond the JavaScript call-stack limit": "8ed15a1ef335",
   "locates errors despite members and escapes inherited from Object.prototype": "4c646aebae1b",
   "matches JSON.parse for %j": "1a65f9091add",
-  "rejects JSON5-only syntax %j": "043bdca65a85"
+  "rejects JSON5-only syntax %j": "043bdca65a85",
+  "reports the original position for %s": "ad2b9f7c8a22"
  },
  "effect/test/encoding/Ndjson.test.ts": {
   "decode fails a line over maxLineBytes before reading the rest of it": "382fc7b0856b",
@@ -7346,19 +7387,24 @@
   "merges within the budget": "2c5298cb1569",
   "omits undefined properties, prints undefined items as null, and applies toJSON": "144f57747972",
   "parses $name": "e961ac25858c",
+  "parses %s": "92337973aaa8",
   "parses %s as an empty stream": "42deb7214948",
+  "parses YAML 1.2.2 example %s with parseAll": "c63ef30c0a90",
   "parses YAML 1.2.2 example 8.15 (block sequence entry types)": "cf0fb4cf7f2f",
   "parses YAML 1.2.2 example 8.6 (empty scalar chomping)": "85b82d66379f",
   "parses a dash followed by content or a key's colon": "a9e51a72e393",
+  "parses a stream of %s with parseAll and rejects it in parse": "60618cfc8fba",
   "parses nested block and flow collections": "544fd5a8af8d",
   "parses quoted and block scalars": "d5be8200adf6",
   "preserves %s": "396bea571438",
+  "preserves a dash in a plain continuation of a %s": "1a5383ce87cc",
   "preserves hashes in JSON-style flow strings without colon spacing": "5d479737542a",
   "preserves hashes in single- and double-quoted flow sequence items": "968031cecee8",
   "preserves indented %s%s as a mapping value": "05ecfdc0aec7",
   "preserves kept trailing lines in block sequence entries": "996e1a380a06",
   "preserves numeric decoding and quoted colon content": "da416e43e898",
   "preserves paragraph and indentation breaks in folded block scalars": "31eac2f6f721",
+  "preserves single-document markers around a %s": "bb5699b79842",
   "prints %j as %s so it re-parses as the same string": "8da5ebb51d60",
   "prints a document stream the reference parser reads back": "507b1d6fef9e",
   "prints a multiline string %s as a literal block scalar when it is representable": "253e423d7c82",
@@ -7384,6 +7430,7 @@
   "rejects leading empty lines more indented than the first block content line": "86a7f9620d48",
   "rejects less-indented block scalar content": "8b23f256930c",
   "rejects tabs in %s": "d2d1238d3161",
+  "resolves %s": "02f883458fa4",
   "resolves aliases": "8be7593320c7",
   "resolves anchored multiline %s scalars": "1e80d6f24c2c",
   "resolves anchored nested indentless sequences": "cafa3c901075",
@@ -7990,6 +8037,7 @@
   "removes hash": "d73e077a7d48",
   "removes stale content length when the replacement body has no known length": "8c8385619754",
   "returns none for invalid url": "84c97c6513aa",
+  "round-trips $name as compressed bytes": "32552187f069",
   "sets the exact outgoing Content-Length for $name": "001eb23a5780",
   "stores hash as Option": "4b275134f5f0",
   "transforms the header collection": "56fc845f2c7e"
@@ -8793,6 +8841,7 @@
   "validates ports": "e09fdc0cfd9c"
  },
  "effect/test/observability/OtlpCompression.test.ts": {
+  "\u0000 aggregate layer exports all signals with \u0000 compression": "1534a5e337f2",
   "config uses global compression unless a signal overrides it": "a5585af8fc26",
   "rejects invalid compression config": "3a1489108160",
   "retries reuse the identical compressed request body": "7a2d3e8bbb24"
@@ -9153,6 +9202,7 @@
   "fails with BadArgument for invalid numeric file descriptors": "367b6d6dcc9d",
   "fails with a typed PlatformError for an unopened file descriptor": "28f55c3d1a78",
   "returns Exited for a normal exit": "c72476d0b922",
+  "returns Signaled when terminated by SIGTERM": "4d3fb5146f12",
   "routes stdout, stderr, and additionalFds directly to inherited file descriptors": "072ee02858a4",
   "should allow piping with shell": "56180044be28",
   "should allow reading .all independently": "1d6c55c0f938",
@@ -9162,6 +9212,7 @@
   "should capture only stderr via .all when no stdout": "fa6eccfc31ae",
   "should capture only stdout via .all when no stderr": "1b6fe3ada8d4",
   "should capture stderr output": "9b242204d0a1",
+  "should cleanup child processes when parent exits with non-zero code": "6457f9d5ccc6",
   "should default to stdout when no options provided": "fffe04c5e9d7",
   "should drain an unforwarded output after its sink stops": "722dd5a4c4c3",
   "should execute with shell when using sh -c": "2a87e00fbb19",
@@ -9191,6 +9242,7 @@
   "should keep output when spawn is passed as a callback": "5bf0931621ab",
   "should kill a process": "9797db09dcc4",
   "should kill a restored process when scope closes": "add7d8fb216d",
+  "should kill all child processes in process group": "0d53e75a673f",
   "should kill with specific signal": "778ec083f482",
   "should merge environment variables with setEnv": "579d6bb0f956",
   "should not block on large unforwarded fds from an earlier stage": "1047567ec86f",
@@ -9388,6 +9440,7 @@
   "failure with previousSuccess": "dddf47c8dc0f",
   "failures": "1142b2379662",
   "family": "f35048fdceaa",
+  "family keeps a replacement atom when the collected atom is finalized late": "1415ce3c0a8d",
   "fn": "919f5b7a1166",
   "fn get.result suspendOnWaiting": "6292f2d6bbc5",
   "fn initial": "36d6b1dae23f",
@@ -9590,6 +9643,7 @@
   "uses spanPrefix and spanAttributes for unary calls": "65905a738cec"
  },
  "effect/test/rpc/RpcSerialization.test.ts": {
+  "%s decodes control methods as notifications when controlMessages is false": "220b1ac296d2",
   "builds each server's codecs when that server is created": "ae5da77eeda4",
   "decodes a success response with a clean prototype": "2bc53fe86e15",
   "defaults maxFrameSize to 16 MiB": "a6f4871253dd",
@@ -9607,6 +9661,7 @@
   "jsonRpc encodes a notification without an id": "edb8a07a83bd",
   "jsonRpc encodes batched responses as an array": "623d1d4f245e",
   "jsonRpc maps null id to internal notification sentinel": "42ce1501a204",
+  "jsonRpc preserves %s requestId %j": "7915aae6c0db",
   "jsonRpc preserves empty string id across decode and encode": "b81af0a92e53",
   "jsonRpc preserves id 0 across decode and encode": "5ee02062468f",
   "jsonRpc skips non-objects in a batch without losing requests": "01991e4af50c",
@@ -9625,6 +9680,7 @@
   "ndjson skips blank lines with %j line endings": "bfbfbab44b47",
   "ndjson uses the application/x-ndjson content type": "a18ff281dce1",
   "owns encoded frames without copying envelope holes": "01cc9a477d15",
+  "preserves %s": "cd38244cfb82",
   "roundtrips requests and streamed responses over HTTP": "0079de6332a8",
   "text serializations JSON-lower the hole": "846b62b71b8f",
   "uses fingerprinted envelope framing and the binary content type": "3af023ad09ac"
@@ -10475,6 +10531,7 @@
   "rejects codecs inside nested unions": "d4ac4b278db2",
   "supports branded parts, checks, and explicit projections": "aa11e643a63d",
   "transforms a template into a tuple and encodes transformed parts": "18aae0f79500",
+  "uses enum string conversion for colliding members %#": "b71a3f4dc74b",
   "uses separate decoding and encoding services": "fb634a6a0b5b",
   "uses the same numeric splits when selecting record keys": "8a55e6e206a5",
   "uses the same snapshot for decoding and representation after the source parts change": "d915f446ef46",
@@ -10639,9 +10696,6 @@
   "reports missing references with their document path": "8fa092f05e0d",
   "reports missing toCode callbacks and preserves callback exceptions": "c43058a6f2a2",
   "uses group overrides without visiting children and preserves abort": "c22c988c5aa8"
- },
- "effect/test/schema/representation/codegen.test.ts": {
-  "preserves \u0000": "69a077e26949"
  },
  "effect/test/schema/representation/fromJson.test.ts": {
   "decodes Arrays": "bb6a35fc46ce",
@@ -11515,6 +11569,7 @@
   "Unknown": "1bae5690dde3",
   "Void": "7e9d0b6d6266",
   "applies to properties not covered by patternProperties": "04d4d5106b65",
+  "approximates %s segment checks while preserving runtime validation": "2c7d625ab290",
   "approximates checked number record keys when excess properties are ignored": "df1ab9fb86a5",
   "approximates checked number record keys when excess properties are rejected": "55be5eecd856",
   "approximates tuple post-rest elements": "a84abf2c74ee",
@@ -11587,6 +11642,7 @@
   "keeps oneOf for exact integer branches": "f1a16fdf7546",
   "keeps oneOf when a check on the whole template is exported exactly": "048d2bc595d1",
   "keeps oneOf when its branches are exact": "16b64f14ff60",
+  "keeps oneOf when the %s segment is exported exactly": "114680d35ab1",
   "keeps only the tightest inclusive or exclusive bound": "47f783404ea6",
   "loosens literal patterns only at surrogate-pair boundaries": "746066d8ce29",
   "merges colliding inclusive bounds into the tighter bound": "92a2066c2f94",
@@ -11610,6 +11666,7 @@
   "passthroughs matching annotation keys at schema level": "4c1a54cedbe1",
   "passthroughs x- prefixed vendor extensions": "5fba7348b585",
   "pattern and string indexes": "09f328ac6bf3",
+  "preserves an inner %s inside an outer %s": "7930bae89f2c",
   "preserves annotations on a nested anyOf": "2bc748047c71",
   "preserves references to a nested anyOf": "f6dcac547eca",
   "preserves representable isPattern semantics": "8cadffc1fa5f",
@@ -11829,7 +11886,7 @@
   "accepts shared arrays of the requested kind": "8eb9377f7952",
   "passes values through the JSON codec untouched": "2420ecc58657",
   "rejects unshared, wrong-kind and serialized arrays": "ce965c65338f",
-  "reports unavailable memory when \u0000": "63ba0c4bb038"
+  "reports unavailable memory when \u0000 is \u0000": "63ba0c4bb038"
  },
  "effect/test/workers/Worker.test.ts": {
   "run discards messages buffered for a failed run": "88b5815d8334",
@@ -11859,6 +11916,7 @@
  "effect/test/workflow/WorkflowEngine.test.ts": {
   "discard returns the deterministic execution ID": "340141b93fa9",
   "distinguishes workflow tags and idempotency keys at string boundaries": "87f12f663e9b",
+  "failure": "34cead99e576",
   "layer executes and polls workflows": "a727d6adb965",
   "layerMemory \u0000 an interrupted child without interrupting its sibling": "416d254a6e8e",
   "layerMemory applies safe interruption during \u0000 only on suspension": "0259db259118",
@@ -11888,7 +11946,8 @@
   "layerMemory wakes a parent when its failure-suspended child is resumed": "faf1954e9f93",
   "layerMemory wakes a suspended caller when its workflow completes": "7405d5f52aed",
   "layerMemory wakes an active workflow when a durable deferred completes": "131133033375",
-  "layerMemory wakes every parent awaiting a shared child workflow": "327085bb7ada"
+  "layerMemory wakes every parent awaiting a shared child workflow": "327085bb7ada",
+  "success": "34cead99e576"
  },
  "opentelemetry/test/OtelLogger.test.ts": {
   "adds SDK resource defaults when the resource comes only from the environment": "63da8c51f1f5",
@@ -11990,6 +12049,7 @@
   "resolves a hostname peer once per reader": "4da76c18ba9d"
  },
  "platform/node-shared/test/NodeFileSystem.test.ts": {
+  "File handles and stream read and write a FIFO sequentially": "214d86bb4242",
   "realPath resolves a directory alias to its physical target": "73c34316eea8",
   "watch does not report nested changes when recursive is false": "931ff0693b5b",
   "watch is non-recursive when options are omitted": "a0b7beae001e",
@@ -12161,6 +12221,7 @@
   "compresses one-shot bodies asynchronously with gzip and an exact Content-Length": "ad6aceacc83d",
   "compresses stream bodies without a Content-Length": "d25733f4ac0c",
   "compresses with deflate": "46770160202e",
+  "compresses with zstd when opted in": "d413c8c665be",
   "does not acquire file bodies for compressed HEAD requests": "f2864099fc85",
   "excludes zstd unless opted in": "7eea49d3787c",
   "flushes compressed chunks incrementally over the wire": "09c948b02bbd",
@@ -12184,6 +12245,7 @@
   "aborts the response when a streamed body fails after it started": "6e1744d12ae1",
   "absolute-form request-target replaces the host (RFC 9112 §3.2.2)": "11a89f921d74",
   "an upgrade connection reset by the peer does not crash the process": "820ebc4b5dcc",
+  "answers a $method response with status $status with a 500 and destroys the raw body": "f0147bb3f9d0",
   "answers a POST before serving starts": "3c89634b74f9",
   "answers keep-alive requests while graceful shutdown drains an existing connection": "46f8e9dab7cd",
   "answers rejected HTTP/1.1 headers with a 500 and reports the failure": "2109bd2b159d",
@@ -12280,6 +12342,7 @@
   "fails TLS upgrade with SocketUpgradeError": "8ca7c950be4e",
   "fails pulls after an interrupted TLS upgrade": "6fcbe5c81038",
   "fails to open against an untrusted certificate": "99225fd80ad1",
+  "forwards explicit client TLS upgrade servername": "3dfd2e14f560",
   "gracefully closes an established TCP connection": "f5bc5d056232",
   "handles reader scope closure during a parked pull read": "177239176640",
   "messages": "939c8594d873",
@@ -12884,7 +12947,16 @@
   "runs fresh-install migrations once": "36eb10c28d72"
  },
  "sql/sqlite-bun/test/Client.test.ts": {
-  "should work": "e1bb0d7ea265"
+  "does not create a missing file: URI with create: false": "eb537c6edbe0",
+  "fails to enable WAL with a typed error after busyTimeout": "7a3bd9db4df2",
+  "opens file: URIs in readonly mode": "5edb2ac3be12",
+  "readonly clients reject writes": "74479b6b604f",
+  "recovers a failed deferred commit without losing an in-memory database": "1b696270e3f0",
+  "rejects writes to a plain readonly file: URI": "5915ac79d78f",
+  "retries enabling WAL while the database is locked": "344dd1a55a70",
+  "should work": "e1bb0d7ea265",
+  "starts transactions immediately": "0df367b3583e",
+  "uses a 5 second busy timeout": "80ff30800d65"
  },
  "sql/sqlite-node/test/Client.test.ts": {
   "captures \u0000 preparation errors": "2fe0635dfbb2",
@@ -13000,6 +13072,9 @@
   "fails with a typed MigrationError and rolls back failed migrations": "d3d10969e1c6",
   "runs migration id 0 on a fresh database": "9711bdd139a8"
  },
+ "sql/sqlite-wasm/test/Memory.test.ts": {
+  "export does not bypass failed-commit cleanup": "ec035d0ac3f7"
+ },
  "vitest/test/arbitrary-configuration.test.ts": {
   "lets a property override the run count": "114ceb4440e9",
   "uses global defaults in Effect properties": "d8e78c81e2bc",
@@ -13028,6 +13103,7 @@
   "preserves interruption": "53ba4faf1458",
   "provides its context": "05c0b225f6fd",
   "rejects Effect returns from synchronous properties": "a62ab033644b",
+  "runs the fixture test": "5392ebf1ef7f",
   "schema with Arbitrary options": "750d912cb885",
   "schema with array": "50890afdcfdf",
   "schema with object": "4c8df9788cb9",
@@ -13035,8 +13111,7 @@
   "shrinks Effect defects": "596d4058e044",
   "shrinks synchronous defects": "18af1acdf514",
   "symmetry": "c3d7c89c4bf4",
-  "symmetry with object": "14b685228b05",
-  "value": "acac2758d80b"
+  "symmetry with object": "14b685228b05"
  },
  "vitest/test/isolation.test.ts": {
   "first block mutates isolated state": "d308b315fe31",
