@@ -2,12 +2,14 @@
 ``suiteWith(it)``): the delayed-offer and claim-ownership checks each SQL
 driver runs, as a class a test module subclasses with ``make_client``.
 
-They measure with the test process's clock, which the database clock can
-trail by a few milliseconds (SQL Server's ``SYSDATETIME()`` advances in
-coarse ticks), so the delay checks allow ``CLOCK_TOLERANCE``. The claim
-titles expire a lock by backdating it, never by waiting for the database's
-clock, and renew locks only when they adjust the TestClock (Effect's
-``TestClock.withLive`` around the waits only).
+The store reads only the database's clock for delays, so the delay titles
+measure on that clock (``db_now_millis``), where Effect measures with the test
+process's clock and so also asserts that the two clocks agree within
+``CLOCK_TOLERANCE``. A loaded machine breaks that (three SQL Server titles
+once failed together in one loaded run), so each failure message gives both
+clocks' elapsed times. The claim titles expire a lock by backdating it, never
+by waiting for the database's clock, and renew locks only when they adjust the
+TestClock (Effect's ``TestClock.withLive`` around the waits only).
 """
 
 from __future__ import annotations
@@ -24,18 +26,46 @@ from pyfect.clock import now_nanos
 from pyfect.duration import Input as DurationInput
 from pyfect.latch import Latch
 from pyfect.persistence import persisted_queue as pq
+from pyfect.persistence._columns import column_int
 from pyfect.sql import SqlClient
 
 type Body = Any
 
 
 CLOCK_TOLERANCE = 100
-"""Milliseconds the database clock may lag, far below the half-second and
-multi-second errors the delay checks guard against."""
+"""Milliseconds a delay check allows (SQL Server's ``SYSDATETIME()`` advances
+in coarse ticks), far below the half-second and multi-second errors the delay
+checks guard against."""
 
 
 def now_millis() -> Generator[Any, Any, int]:
     return (yield from now_nanos()) // 1_000_000
+
+
+def db_now_millis() -> Generator[Any, Any, int]:
+    """The database's current time, in milliseconds, read from the clock the
+    store's delays use, to the full precision the database keeps (MySQL's
+    and SQLite's store statements drop the fraction; this read keeps it)."""
+    sql = yield from SqlClient()
+    rows = yield from sql.on_dialect_or_else(
+        pg=lambda: sql("SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT AS ms"),
+        mysql=lambda: sql("SELECT CAST(FLOOR(UNIX_TIMESTAMP(NOW(6)) * 1000) AS SIGNED) AS ms"),
+        mssql=lambda: sql("SELECT DATEDIFF_BIG(MILLISECOND, '1970-01-01', SYSDATETIME()) AS ms"),
+        or_else=lambda: sql(
+            "SELECT CAST(FLOOR((julianday('now') - 2440587.5) * 86400000) AS INTEGER) AS ms"
+        ),
+    )
+    return column_int(rows[0]["ms"])
+
+
+def at_least(delay_millis: int, db_elapsed: int, host_elapsed: int) -> tuple[bool, str]:
+    """Whether ``db_elapsed`` covers ``delay_millis`` within ``CLOCK_TOLERANCE``,
+    and a message naming both clocks' elapsed times for a failure."""
+    message = (
+        f"delivered after {db_elapsed} ms on the database's clock "
+        f"({host_elapsed} ms on the test process's), before the {delay_millis} ms delay"
+    )
+    return db_elapsed >= delay_millis - CLOCK_TOLERANCE, message
 
 
 def make_queue(
@@ -53,11 +83,11 @@ def make_queue(
 
 
 def await_mid_second() -> Generator[Any, Any]:
-    """Wait until mid-way through a wall-clock second, so a whole-second
-    database clock drops about half a second while a slow write still lands
-    in the same second."""
+    """Wait until mid-way through a second of the database's clock, so a
+    whole-second database clock drops about half a second while a slow write
+    still lands in the same second."""
     while True:
-        millis = (yield from now_millis()) % 1000
+        millis = (yield from db_now_millis()) % 1000
         if 500 <= millis < 600:
             return
         yield from fx.sleep("10 millis")
@@ -104,10 +134,16 @@ class PersistedQueueSqlSuite:
             queue = yield from make_queue("effect_queue_delay_boundary")
             yield from await_mid_second()
 
-            offered_at = yield from now_millis()
+            offered_at = yield from db_now_millis()
+            host_offered_at = yield from now_millis()
             yield from queue.offer("delayed", delay="1 second")
             yield from queue.take(_succeed)
-            assert (yield from now_millis()) - offered_at >= 1000 - CLOCK_TOLERANCE
+            ok, message = at_least(
+                1000,
+                (yield from db_now_millis()) - offered_at,
+                (yield from now_millis()) - host_offered_at,
+            )
+            assert ok, message
 
         self.run(body)
 
@@ -120,16 +156,20 @@ class PersistedQueueSqlSuite:
             )
             yield from queue.offer("job")
 
+            def times() -> Generator[Any, Any, tuple[int, int]]:
+                return ((yield from db_now_millis()), (yield from now_millis()))
+
             # time both handlers, leaving out the acknowledgement writes
-            def fail_mid_second(_: str, __: pq.Metadata) -> fx.Effect[Never, int]:
-                return fx.gen(await_mid_second).and_then(fx.gen(now_millis).flat_map(fx.fail))
+            def fail_mid_second(_: str, __: pq.Metadata) -> fx.Effect[Never, tuple[int, int]]:
+                return fx.gen(await_mid_second).and_then(fx.gen(times).flat_map(fx.fail))
 
             failed_at = yield from queue.take(fail_mid_second).catch_if(
-                lambda e: isinstance(e, int), fx.succeed
+                lambda e: isinstance(e, tuple), fx.succeed
             )
-            assert isinstance(failed_at, int)
-            retried_at = yield from queue.take(lambda _, __: fx.gen(now_millis))
-            assert retried_at - failed_at >= 1000 - CLOCK_TOLERANCE
+            assert isinstance(failed_at, tuple)
+            retried_at = yield from queue.take(lambda _, __: fx.gen(times))
+            ok, message = at_least(1000, retried_at[0] - failed_at[0], retried_at[1] - failed_at[1])
+            assert ok, message
 
         self.run(body)
 
@@ -142,15 +182,20 @@ class PersistedQueueSqlSuite:
             queue = yield from make_queue("effect_queue_delay_transaction")
 
             # the transaction starts well before the offer
-            def offer() -> Generator[Any, Any, int]:
+            def offer() -> Generator[Any, Any, tuple[int, int]]:
                 yield from fx.sleep("2 seconds")
-                offered_at = yield from now_millis()
+                offered_at = ((yield from db_now_millis()), (yield from now_millis()))
                 yield from queue.offer("delayed", delay="3 seconds")
                 return offered_at
 
-            offered_at = yield from sql.with_transaction(fx.gen(offer))
+            offered_at, host_offered_at = yield from sql.with_transaction(fx.gen(offer))
             yield from queue.take(_succeed)
-            assert (yield from now_millis()) - offered_at >= 3000 - CLOCK_TOLERANCE
+            ok, message = at_least(
+                3000,
+                (yield from db_now_millis()) - offered_at,
+                (yield from now_millis()) - host_offered_at,
+            )
+            assert ok, message
 
         self.run(body)
 
