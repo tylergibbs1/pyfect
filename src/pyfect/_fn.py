@@ -33,6 +33,13 @@ from pyfect.context import Context
 if TYPE_CHECKING:
     from pyfect.tracer import SpanOptions
 
+    class FnOptions(SpanOptions, total=False):
+        """``fn``'s keywords: the span options, and ``capture_stack_trace``
+        (``False`` skips the call-site frame)."""
+
+        capture_stack_trace: bool
+
+
 type Gen[A, E = Never, R = Never] = Generator[Effect[Any, E, R], Any, A]
 """What a generator body yields and returns: ``Gen[A, E, R]`` is the return
 annotation of a body making an ``Effect[A, E, R]``. A generic body needs it
@@ -133,11 +140,13 @@ def _traced(
     pipeables: tuple[Callable[..., Any], ...],
     *,
     api: str,
+    capture_stack_trace: bool = True,
 ) -> Callable[..., Any]:
     """``f`` as a function returning an effect that runs inside a span
     ``name``, unless ``span`` is ``None``, and a stack frame for the call
-    (``name`` at the call site) under one for the definition. ``api`` is the call the
-    user wrote, for messages."""
+    (``name`` at the call site) under one for the definition. Without
+    ``capture_stack_trace`` the call site is not read and the definition's
+    frame is the innermost. ``api`` is the call the user wrote, for messages."""
     from pyfect.tracer._spans import in_parent_span, span_using
 
     typed_generic_body(f, api)
@@ -154,6 +163,10 @@ def _traced(
 
         return enter
 
+    def enter_definition(ctx: Context) -> Context:
+        caller = ctx.lookup(CurrentStackFrame)[1]
+        return ctx.add(CurrentStackFrame, StackFrame(definition_name, definition, caller))
+
     @functools.wraps(f)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         result: object = _Suspend(lambda: _run_body(f, api, f(*args, **kwargs)))
@@ -165,7 +178,8 @@ def _traced(
         traced: Effect[Any, Any, Any] = (
             body if span is None else span_using(name, partial(in_parent_span, body), span)
         )
-        located: Effect[Any, Any, Any] = _Locally(traced, enter_at(call_site(1)))
+        enter = enter_at(call_site(1)) if capture_stack_trace else enter_definition
+        located: Effect[Any, Any, Any] = _Locally(traced, enter)
         return located
 
     return mark_effect_function(wrapper)
@@ -174,14 +188,21 @@ def _traced(
 class _Traced:
     """``fn("name")``: takes the body (and pipeables) and adds the span."""
 
-    __slots__ = ("definition", "name", "options")
+    __slots__ = ("capture_stack_trace", "definition", "name", "options")
 
     def __init__(
-        self, name: str, options: SpanOptions, definition: Callable[[], str | None]
+        self,
+        name: str,
+        options: SpanOptions | None,
+        definition: Callable[[], str | None],
+        *,
+        capture_stack_trace: bool = True,
     ) -> None:
         self.name = name
+        # ``None``: no span (the unnamed ``fn(capture_stack_trace=...)``).
         self.options = options
         self.definition = definition
+        self.capture_stack_trace = capture_stack_trace
 
     # --- generated _Traced.__call__ overloads (tests/test_fn_overloads.py) ---
     @overload
@@ -397,14 +418,23 @@ class _Traced:
     # --- end generated _Traced.__call__ overloads ---
     def __call__(self, f: _AnyBody, /, *pipeables: Callable[..., Any]) -> Callable[..., Any]:
         # Effect.fn's body may return an effect, so it is checked when it runs.
+        api = f"fn({self.name!r})" if self.options is not None else "fn"
         return _traced(
-            f, self.name, self.definition, self.options, pipeables, api=f"fn({self.name!r})"
+            f,
+            self.name,
+            self.definition,
+            self.options,
+            pipeables,
+            api=api,
+            capture_stack_trace=self.capture_stack_trace,
         )
 
 
 # --- generated fn overloads (tests/test_fn_overloads.py) ---
 @overload
-def fn(name: str, /, **options: Unpack[SpanOptions]) -> _Traced: ...
+def fn(name: str, /, **options: Unpack[FnOptions]) -> _Traced: ...
+@overload
+def fn(*, capture_stack_trace: bool) -> _Traced: ...
 @overload
 def fn[**P, A, E = Never, R = Never](
     f: Callable[P, Generator[Effect[Any, E, R], Any, A]],
@@ -502,10 +532,10 @@ def fn[**P, A, B1, B2, B3, B4, B5, B6, B7, B8, B9, E = Never, R = Never](
 ) -> Callable[P, B9]: ...
 # --- end generated fn overloads ---
 def fn(
-    f: _Body | str,
+    f: _Body | str | None = None,
     /,
     *pipeables: Callable[..., Any],
-    **options: Unpack[SpanOptions],
+    **options: Unpack[FnOptions],
 ) -> Callable[..., Any] | _Traced:
     """Turn a generator function with parameters into a function that
     returns an effect::
@@ -525,17 +555,30 @@ def fn(
     has those frames, named ``"Effect.fn"``, and no span, as Effect's unnamed
     ``Effect.fn``; ``fn_untraced`` has neither.
 
+    ``capture_stack_trace=False`` skips reading the call site: each call runs
+    in the definition's frame alone, keeping its span when named
+    (``@fn("name", capture_stack_trace=False)``; unnamed,
+    ``@fn(capture_stack_trace=False)``).
+
     Pipeables after the body post-process each call's effect (see the
     module docstring): ``fn(body, lambda eff, user_id: eff.map(...))``,
     ``fn("name")(body, catch_tag(NotFound, ...))``.
     """
+    capture = options.pop("capture_stack_trace", True)
+    span = cast("SpanOptions", options)
     if isinstance(f, str):
         if pipeables:
             raise TypeError("fn(name): pass the body and pipeables to the function it returns")
-        return _Traced(f, options, call_site(1))
-    if options:
+        return _Traced(f, span, call_site(1), capture_stack_trace=capture)
+    if span:
         raise TypeError("fn: span options go with a name, as fn(name, **span_options)(body)")
-    return _traced(f, "Effect.fn", call_site(1), None, pipeables, api="fn")
+    if f is None:
+        if pipeables:
+            raise TypeError("fn(): pass the body and pipeables to the function it returns")
+        return _Traced("Effect.fn", None, call_site(1), capture_stack_trace=capture)
+    return _traced(
+        f, "Effect.fn", call_site(1), None, pipeables, api="fn", capture_stack_trace=capture
+    )
 
 
 # --- generated fn_untraced overloads (tests/test_fn_overloads.py) ---

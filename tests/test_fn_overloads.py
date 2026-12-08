@@ -52,7 +52,10 @@ def render_fn() -> str:
     # The name overload comes first: when no overload matches a single argument, pyright
     # reports the last one it tried, so a wrong body (an async def, a def with no yield) is
     # explained against the generator body, not against ``name: str``.
-    out = ["@overload\ndef fn(name: str, /, **options: Unpack[SpanOptions]) -> _Traced: ...\n"]
+    out = [
+        "@overload\ndef fn(name: str, /, **options: Unpack[FnOptions]) -> _Traced: ...\n",
+        "@overload\ndef fn(*, capture_stack_trace: bool) -> _Traced: ...\n",
+    ]
     out += [_signature("fn", "", [], GEN_BODY, n) for n in range(MAX_PIPEABLES + 1)]
     return "".join(out)
 

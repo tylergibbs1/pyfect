@@ -173,3 +173,53 @@ def test_failure_without_a_current_frame_has_no_stack_annotation_and_reuses_the_
     assert isinstance(ex, fx.Failure)
     assert ex.cause is failure
     assert ex.cause.annotations.get_option(StackTrace) is None
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+def test_failure_keeps_the_stack_frame_of_the_innermost_traced_call():
+    """failure keeps the stack frame of the innermost traced call"""
+
+    @fx.fn("inner")
+    def inner():
+        return (yield from fx.fail("boom"))
+
+    @fx.fn("outer")
+    def outer():
+        return (yield from inner())
+
+    ex = fx.run_blocking_exit(outer())
+    assert isinstance(ex, fx.Failure)
+    assert ex.cause.annotations.get_unsafe(StackTrace).name == "inner"
+
+
+@testing.effect
+def test_should_skip_the_call_site_stack_when_capture_stack_trace_is_false():
+    """should skip the call-site stack when captureStackTrace is false"""
+
+    @fx.fn("traced", capture_stack_trace=False)
+    def traced():
+        span = yield from fx.current_span()
+        frame = yield from CurrentStackFrame()
+        assert frame is not None
+        return span.name, frame
+
+    @fx.fn("caller")
+    def caller():
+        return traced()
+
+    span, frame = yield from caller()
+    assert span == "traced"
+    assert frame.name == "traced (definition)"
+    assert "test_effect_fn.py" in (frame.stack() or "")
+    assert frame.parent is not None
+    assert frame.parent.name == "caller"
+
+    @fx.fn(capture_stack_trace=False)
+    def unnamed():
+        frame = yield from CurrentStackFrame()
+        assert frame is not None
+        return frame
+
+    assert (yield from unnamed()).name == "Effect.fn (definition)"

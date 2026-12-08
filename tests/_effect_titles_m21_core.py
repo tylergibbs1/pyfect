@@ -9,7 +9,6 @@ from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/Effect.test.ts": (
-        "failure keeps the stack frame of the innermost traced call",
         "provideService call forms",
         "sequential reads arrays like the array iterator",
         "sequential looks up the iterator once",
@@ -19,7 +18,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "deeply nested generators complete, with and without an asynchronous innermost step",
         "onExit keeps the original exit unless its finalizer fails, whether the finalizer suspends or returns an exit",  # noqa: E501
         "passes handlers only the cause or error, however many parameters they declare",
-        "should skip the call-site stack when captureStackTrace is false",
         "resumes a fiber whose captured async context can no longer be entered",
     ),
     "effect/test/Fiber.test.ts": (
