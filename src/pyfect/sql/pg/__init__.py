@@ -10,9 +10,10 @@ statement cancels it in PostgreSQL::
     layer = pg.layer(pg.PgPoolConfig(url=redacted.make("postgres://...")))
 
 - ``client``: ``PgClient`` (an ``SqlClient`` with ``json``, ``listen``,
-  ``notify``), ``make`` (pooled), ``make_client`` (one session),
+  ``notify``, ``query_text_values``), ``make`` (pooled), ``make_client`` (one session),
   ``layer``, ``layer_config``, ``layer_from``, ``make_compiler``
-- ``connection``: ``PgConnection`` sessions (``query``, ``query_values``, ``batch``,
+- ``connection``: ``PgConnection`` sessions (``query``, ``query_values``,
+  ``query_text_values``, ``batch``,
   ``stream``, ``listen``, ``pin``, ``interrupt``)
 - ``pool``: ``PgPool``
 - ``config``: ``PgConnectionConfig``, ``PgClientConfig``, ``PgPoolConfig``
@@ -53,6 +54,7 @@ from pyfect.sql.pg.connection import (
     Notification,
     PgConnection,
     Result,
+    TextResult,
 )
 from pyfect.sql.pg.pool import PgPool, PgPoolService
 
@@ -70,6 +72,7 @@ __all__ = [
     "PgPoolConfig",
     "PgPoolService",
     "Result",
+    "TextResult",
     "client",
     "config",
     "connection",

@@ -19,13 +19,18 @@ per session), so a listener still reserves one session of two.
 
 import warnings
 from collections.abc import Callable, Generator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from _timing import PAST_ANY_TEST
 
 pytest.importorskip("psycopg")
+
+from psycopg.types.multirange import Int4Multirange, Multirange
+from psycopg.types.numeric import Int4
+from psycopg.types.range import DateRange, Int4Range, Range
 
 import pyfect as fx
 from pyfect import case, schedule, scope, stream, testing
@@ -757,6 +762,95 @@ def test_batch_applies_the_current_statement_transformer_to_each_statement(pg_se
             fx.provide_service(CurrentTransformer, plus_one)
         )
         assert results == ([{"value": 2}], [{"value": 4}])
+
+    yield from _with_pool(pg_server, body)
+
+
+@testing.effect
+def test_query_text_values_uses_the_active_transaction_and_preserves_column_names(
+    pg_server: PgServer,
+):
+    """queryTextValues uses the active transaction and preserves column names"""
+
+    def body():
+        sql = yield from pg.PgClient()
+        yield from sql("DROP TABLE IF EXISTS query_text")
+        yield from fx.acquire_release(
+            sql("CREATE TABLE query_text (recorded_at timestamptz)"),
+            lambda _, __: sql("DROP TABLE query_text").ignore(),
+        )
+        inside: list[pg.TextResult] = []
+
+        def transaction():
+            yield from sql("INSERT INTO query_text VALUES ('infinity')")
+            inside.append((yield from sql.query_text_values("SELECT recorded_at FROM query_text")))
+            return (yield from fx.fail("rollback"))
+
+        rollback = yield from sql.with_transaction(fx.gen(transaction)).flip()
+        assert rollback == "rollback"
+        outside = yield from sql.query_text_values("SELECT recorded_at FROM query_text")
+        assert inside[0].fields == (pg.Field("recorded_at", _TIMESTAMPTZ_OID),)
+        assert inside[0].values == [("infinity",)]
+        assert outside.values == []
+
+    yield from _with_pool(pg_server, body)
+
+
+_TIMESTAMPTZ_OID = 1184
+
+
+@testing.effect
+def test_reads_and_binds_built_in_ranges_and_multiranges(pg_server: PgServer):
+    """reads and binds built-in ranges and multiranges
+
+    Adapted: values are psycopg's ``Range`` / ``Multirange`` (Effect's
+    ``PgTypes.Range`` records): a discrete range reads normalized to
+    ``[)`` as in Effect, ``numeric`` bounds as ``Decimal`` (Effect's
+    strings), ``date`` as ``date``; ``DateRange`` and ``Int4Multirange``
+    type the bound values as ``PgTypes.daterange`` / ``int4multirange`` do."""
+    ts_lower = datetime(2026, 1, 1, tzinfo=UTC)
+    ts_upper = datetime(2026, 1, 2, 12, 30, tzinfo=UTC)
+    bound_date_range = DateRange(date(2026, 1, 1), None, "[)")
+    # Int4 bounds: psycopg dumps a bare int by its size, not as the range's int4.
+    bound_multirange = Int4Multirange([Int4Range(Int4(1), Int4(5)), Int4Range(Int4(10), Int4(21))])
+
+    def body():
+        sql = yield from pg.PgClient()
+        rows = yield from sql(
+            "SELECT daterange({}::date, null) AS r,"
+            " int4range(1, 5, '[]') AS int4_r,"
+            " int8range(10::int8, 20::int8, '(]') AS int8_r,"
+            " numrange(1.5, 2.5, '()') AS num_r,"
+            " tsrange('2026-01-01 00:00:00'::timestamp,"
+            " '2026-01-02 12:30:00'::timestamp, '[)') AS ts_r,"
+            " tstzrange('2026-01-01T00:00:00Z'::timestamptz,"
+            " '2026-01-02T12:30:00Z'::timestamptz, '(]') AS tstz_r,"
+            " 'empty'::int4range AS empty_r,"
+            " int4multirange(int4range(1, 5), int4range(10, 20, '[]')) AS mr,"
+            " ARRAY[int4range(1, 5), NULL] AS range_arr,"
+            " ARRAY[int4multirange(int4range(1, 5)), NULL] AS mr_arr,"
+            " {} AS param_r,"
+            " {} AS param_mr",
+            "2026-01-01",
+            bound_date_range,
+            bound_multirange,
+        )
+        assert rows == [
+            {
+                "r": bound_date_range,
+                "int4_r": Range(1, 6, "[)"),
+                "int8_r": Range(11, 21, "[)"),
+                "num_r": Range(Decimal("1.5"), Decimal("2.5"), "()"),
+                "ts_r": Range(ts_lower.replace(tzinfo=None), ts_upper.replace(tzinfo=None), "[)"),
+                "tstz_r": Range(ts_lower, ts_upper, "(]"),
+                "empty_r": Range(empty=True),
+                "mr": bound_multirange,
+                "range_arr": [Range(1, 5, "[)"), None],
+                "mr_arr": [Multirange([Range(1, 5, "[)")]), None],
+                "param_r": bound_date_range,
+                "param_mr": bound_multirange,
+            }
+        ]
 
     yield from _with_pool(pg_server, body)
 

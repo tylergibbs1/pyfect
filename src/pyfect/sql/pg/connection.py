@@ -41,6 +41,7 @@ from pyfect.sql.pg._session import (
     Notification,
     Result,
     Session,
+    TextResult,
     next_notification,
 )
 from pyfect.sql.pg.config import PgConnectionConfig
@@ -375,6 +376,15 @@ class PgConnection:
         values = tuple(params)
         return self._statement(lambda session: session.query_values(sql, values, prepare))
 
+    def query_text_values(
+        self, sql: str, params: Sequence[object] = (), prepare: bool = True
+    ) -> Effect[TextResult, SqlError]:
+        """``query``, with the columns and rows of each value as PostgreSQL's
+        text (``None`` for ``NULL``), skipping psycopg's loaders and
+        ``types``."""
+        values = tuple(params)
+        return self._statement(lambda session: session.query_text_values(sql, values, prepare))
+
     @property
     def interrupt(self) -> Effect[None]:
         """Ask PostgreSQL to cancel the running statement. Never fails;
@@ -705,5 +715,6 @@ __all__ = [
     "Result",
     "Row",
     "SqlError",
+    "TextResult",
     "make",
 ]

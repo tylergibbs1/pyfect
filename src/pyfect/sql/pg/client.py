@@ -48,6 +48,7 @@ from pyfect.sql.pg.connection import (
     Notification,
     PgConnection,
     Result,
+    TextResult,
 )
 from pyfect.sql.pg.connection import make as make_connection
 from pyfect.sql.pg.error import validate_channel_name
@@ -63,7 +64,7 @@ from pyfect.sql.statement import (
 from pyfect.sql.statement import (
     make_compiler as make_statement_compiler,
 )
-from pyfect.sql.statement._statement import driver_span_attributes
+from pyfect.sql.statement._statement import driver_span_attributes, execute_on_connection
 
 if TYPE_CHECKING:
     from pyfect.stream import Stream
@@ -223,6 +224,27 @@ class PgClientService(SqlClientService):
         check_capacity(capacity)
         return self._listen_acquirer.flat_map(
             lambda connection: connection.listen(channel, capacity=capacity)
+        )
+
+    def query_text_values(
+        self, sql: str, params: Sequence[object] = ()
+    ) -> Effect[TextResult, SqlError]:
+        """The columns and rows of ``sql``'s values as PostgreSQL's text
+        (``None`` for ``NULL``), skipping psycopg's loaders and ``types``.
+        Inside a transaction it runs on the transaction's session; it is
+        traced as a statement (``effect.sql.method`` ``executeTextValues``)."""
+        values = tuple(params)
+
+        def run(conn: Connection) -> Effect[TextResult, SqlError]:
+            return cast("PgSqlConnection", conn).connection.query_text_values(sql, values)
+
+        return execute_on_connection(
+            run,
+            method="executeTextValues",
+            query_text=sql,
+            acquirer=self.acquirer,
+            borrower=self.borrower,
+            span_attributes=self.span_attributes,
         )
 
     def notify(self, channel: str, payload: str) -> Effect[None, SqlError]:

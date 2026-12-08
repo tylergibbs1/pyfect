@@ -479,6 +479,37 @@ def execute_batch(
     return use_span(name, with_span, kind="client")
 
 
+def execute_on_connection[X](
+    f: Callable[[Connection], Effect[X, SqlError]],
+    /,
+    *,
+    method: str,
+    query_text: str,
+    acquirer: Acquirer,
+    borrower: Borrower | None,
+    span_attributes: SpanAttributes,
+) -> Effect[X, SqlError]:
+    """``f`` on a client's connection (its transaction's, inside one), routed
+    and traced as a statement: a client span named by ``SpanNameGenerator``
+    with the client's attributes, ``effect.sql.method`` and
+    ``db.query.text``, without the connection wait."""
+
+    def body(fiber: Fiber[Any, Any]) -> Effect[X, SqlError]:
+        def with_span(span: Span) -> Effect[X, SqlError]:
+            for key, value in span_attributes:
+                span.attribute(key, value)
+            span.attribute(_ATTR_SQL_METHOD, method)
+            span.attribute(_ATTR_DB_QUERY_TEXT, query_text)
+            execute: Effect[X, SqlError] = (
+                scoped(acquirer.flat_map(f)) if borrower is None else borrower(f)
+            )
+            return in_parent_span(execute, span) if _propagates(fiber) else execute
+
+        return use_span(fiber.get_ref(SpanNameGenerator)(span_attributes), with_span, kind="client")
+
+    return _WithFiber(body)
+
+
 class Constructor:
     """Builds statements for one client: call it with SQL text and values,
     and use its helpers for names, lists and records::

@@ -58,7 +58,7 @@ from pyfect.sql import pg
 from pyfect.sql.client import SqlClient
 from pyfect.sql.error import SqlError
 from pyfect.sql.pg.connection import PgConnection, Result
-from pyfect.sql.statement import SpanPropagationEnabled
+from pyfect.sql.statement import SpanNameGenerator, SpanPropagationEnabled
 
 from ._postgres import (
     CancelGate,
@@ -991,6 +991,40 @@ _SPAN_METADATA = [
         id="spanAttributes override connection defaults while preserving statement attributes",
     ),
 ]
+
+
+@testing.live
+def test_overrides_query_text_values_span_names_with_span_name_generator(pg_server: PgServer):
+    """PgPool connection spans / overrides queryTextValues span names with SpanNameGenerator
+    while keeping attributes"""
+    _ensure_span_metadata_databases(pg_server)
+    tracer, spans = _recording()
+    port = pg_server.port
+    config = pg.PgPoolConfig(
+        url=redacted.make(f"postgres://postgres:postgres@127.0.0.1:{port}/app"), prepare=False
+    )
+
+    def body():
+        sql = yield from pg.make(config)
+        yield from sql.query_text_values("SELECT 1")
+        yield from sql.query_text_values("SELECT 1").pipe(
+            fx.provide_service(SpanNameGenerator, lambda _: "sql.execute")
+        )
+        assert [
+            [
+                span.name,
+                span.attributes.get("db.namespace"),
+                span.attributes.get("server.address"),
+                span.attributes.get("server.port"),
+            ]
+            for span in spans
+            if "db.query.text" in span.attributes
+        ] == [
+            ["app", "app", "127.0.0.1", port],
+            ["sql.execute", "app", "127.0.0.1", port],
+        ]
+
+    yield from fx.scoped(fx.gen(body)).with_tracer(tracer).pipe(fx.provide(fx.reactivity.layer))
 
 
 @testing.live

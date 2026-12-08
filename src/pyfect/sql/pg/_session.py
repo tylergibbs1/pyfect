@@ -182,6 +182,18 @@ class Result:
 
 
 @dataclass(frozen=True, slots=True)
+class TextResult:
+    """``query_text_values``' result: the command tag, the columns, and
+    rows of each value as PostgreSQL's text (``None`` for ``NULL``)."""
+
+    command: str
+    row_count: int
+    oid: int | None
+    fields: tuple[Field, ...]
+    values: list[tuple[str | None, ...]]
+
+
+@dataclass(frozen=True, slots=True)
 class Notification:
     """A ``NOTIFY`` received on ``channel``, sent by the session
     ``process_id``."""
@@ -423,6 +435,29 @@ class Session:
             async with conn.cursor(row_factory=tuple_row) as cursor:
                 await cursor.execute(_text(sql), params, prepare=prepare and self.prepare)
                 return await cursor.fetchall() if cursor.description is not None else []
+
+        return await self._exclusive(run)
+
+    async def query_text_values(
+        self, sql: str, params: Sequence[object], prepare: bool
+    ) -> TextResult:
+        async def run(conn: psycopg.AsyncConnection[Any]) -> TextResult:
+            async with conn.cursor() as cursor:
+                await cursor.execute(
+                    _text(sql), params, prepare=prepare and self.prepare, binary=False
+                )
+                result = cursor.pgresult
+                encoding = conn.info.encoding
+                values: list[tuple[str | None, ...]] = []
+                if result is not None and cursor.description is not None:
+                    for row in range(result.ntuples):
+                        cells = (result.get_value(row, column) for column in range(result.nfields))
+                        values.append(
+                            tuple(None if c is None else bytes(c).decode(encoding) for c in cells)
+                        )
+                command, count, oid = parse_command_tag(cursor.statusmessage or "")
+                fields = tuple(Field(c.name, c.type_code) for c in cursor.description or ())
+                return TextResult(command, count, oid, fields, values)
 
         return await self._exclusive(run)
 
