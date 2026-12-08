@@ -299,9 +299,9 @@ def _reaper_probe_sharding(gate: Deferred[None]) -> Layer[Any]:
 
 
 @fx.fn
-def _send_as_reaper_wakes(budget: int):
+def send_as_reaper_wakes(budget: int, delay: int = 0):
     """Makes the entity idle, then sends ``Hold`` as the reaper wakes on its
-    5 second tick."""
+    5 second tick, ``delay`` yields after the clock reaches it."""
     gate = Deferred[None]()
 
     @fx.gen
@@ -314,6 +314,8 @@ def _send_as_reaper_wakes(budget: int):
         @fx.gen
         def hold():
             while (yield from current_time_millis()) < reap_at:
+                yield from fx.yield_now()
+            for _ in range(delay):
                 yield from fx.yield_now()
             return (yield from probe.hold())
 
@@ -338,7 +340,7 @@ def test_completes_a_request_sent_as_the_idle_reaper_wakes_at_every_interleaving
         failures: list[tuple[int, str]] = []
         # Each budget shifts where the sender and the reaper interleave.
         for budget in range(16, 48):
-            exit_ = yield from _send_as_reaper_wakes(budget)
+            exit_ = yield from send_as_reaper_wakes(budget)
             if isinstance(exit_, Failure):
                 failures.append((budget, str(exit_)))
         assert failures == []
