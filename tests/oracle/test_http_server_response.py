@@ -409,9 +409,7 @@ def test_from_client_response_preserves_status_headers_cookies_and_json() -> Non
     assert response.headers["content-type"] == "application/json"
     assert response.headers["x-test"] == "ok"
     assert response.headers.get("set-cookie") is None
-    session = response.cookies.get("session")
-    assert session is not None
-    assert session.value == "123"
+    assert response.cookies.get_value("session") == "123"
     assert fx.run_blocking(round_trip.json.or_die()) == {"foo": "bar"}
 
 

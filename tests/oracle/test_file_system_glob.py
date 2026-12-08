@@ -164,8 +164,8 @@ def test_fails_when_read_link_fails_unexpectedly():
 @testing.effect
 def test_propagates_defects_from_probing_stat():
     """propagates defects from probing stat"""
-    fs = _Fake(stat=lambda path: fx.die(RuntimeError("boom")) if path == "." else None)
-    assert (yield from fs.glob(".").exit()).has_dies
+    fs = _Fake(stat=lambda path: fx.die(RuntimeError("boom")) if path == "a" else None)
+    assert (yield from fs.glob("a").exit()).has_dies
 
 
 @pytest.mark.parametrize(

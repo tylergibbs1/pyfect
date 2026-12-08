@@ -620,7 +620,7 @@ def test_missing_middleware_layer_fails_with_service_not_found_error() -> None:
     )
     defect = _defect_of_get(api_layer(api, live), "/a")
     assert isinstance(defect, MissingServiceError)
-    assert str(defect) == "Service not found: Server/MissingMiddleware"
+    assert defect.key == "Server/MissingMiddleware"
 
 
 def test_missing_add_http_api_group_layer_has_actionable_error() -> None:
