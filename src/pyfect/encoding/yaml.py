@@ -493,10 +493,11 @@ class _FlowParser:
 
 
 class _Parser:
+    """One document's lines to its value; anchors are scoped to the document."""
+
     def __init__(self, lines: list[_Line]) -> None:
         self._lines = lines
         self._index = 0
-        self._document_started = False
         self._anchors: dict[str, object] = {}
 
     def _line(self, index: int) -> _Line | None:
@@ -506,8 +507,8 @@ class _Parser:
         self._skip_ignored()
         if self._index >= len(self._lines):
             return None
-        self._document_started = True
-        value = self._node(self._lines[self._index].indent)
+        # The root's parent is above the first column, wherever the root starts.
+        value = self._node(self._lines[self._index].indent, -1)
         self._skip_ignored()
         if self._index < len(self._lines):
             self._fail(self._lines[self._index], "Unexpected content")
@@ -630,9 +631,7 @@ class _Parser:
     def _flow_value(self, text: str, parent_indent: int) -> object:
         def next_line(depth: int) -> str | None:
             following = self._line(self._index)
-            if following is None or (
-                following.indent == 0 and _DOCUMENT_MARKER.match(following.text)
-            ):
+            if following is None:
                 return None
             # Continuation lines are more indented than the parent; a closing
             # bracket may sit at its indentation.
@@ -668,7 +667,7 @@ class _Parser:
             content = following.raw[following.indent :]
             comment = _CONTINUATION_COMMENT.search(content)
             text = trim_end(content if comment is None else content[: comment.start()])
-            if not text or (following.indent == 0 and _DOCUMENT_MARKER.match(text)):
+            if not text:
                 break
             if _COLON_SPACE.search(text):
                 self._fail(following, "Invalid colon in plain scalar")
@@ -780,30 +779,70 @@ class _Parser:
     def _skip_ignored(self) -> None:
         while self._index < len(self._lines):
             line = self._lines[self._index]
-            text = trim_end(line.text)
-            if not text or text.startswith("%"):
+            if _is_ignored(line):
                 self._index += 1
-            elif line.indent == 0 and text == "---":
-                if self._document_started:
-                    self._fail(line, "Multiple YAML documents are not supported")
-                self._document_started = True
-                self._index += 1
-            elif line.indent == 0 and text == "...":
-                self._index += 1
-                while self._index < len(self._lines) and not trim_end(
-                    self._lines[self._index].text
-                ):
-                    self._index += 1
-                if self._index < len(self._lines):
-                    self._fail(
-                        self._lines[self._index], "Multiple YAML documents are not supported"
-                    )
             else:
                 self._reject_tab_indent(line)
                 return
 
     def _fail(self, line: _Line, message: str) -> Never:
-        raise ValueError(f"{message} at line {line.number}")
+        _fail(line, message)
+
+
+def _fail(line: _Line, message: str) -> Never:
+    raise ValueError(f"{message} at line {line.number}")
+
+
+def _is_ignored(line: _Line) -> bool:
+    """A blank or comment line, or (as pyfect 0.7 reads them) a directive, anywhere."""
+    text = trim_end(line.text)
+    return not text or text.startswith("%")
+
+
+@dataclass(frozen=True, slots=True)
+class _Document:
+    lines: list[_Line]
+    first: _Line
+    """The line the document starts on: its ``---`` or its first content line."""
+
+
+def _documents(lines: list[_Line]) -> list[_Document]:
+    """The documents of a stream (YAML 1.2.2 §9.2): ``---`` at the start of a line starts
+    one, ``...`` ends one, and content after an end marker starts a bare one. Content on a
+    ``---`` line is the document's first line, at its own column. Between documents, a byte
+    order mark may start a line, and directives and comments are skipped."""
+    documents: list[_Document] = []
+    current: _Document | None = None
+    for read in lines:
+        line = (
+            _make_line(read.raw[1:], read.number - 1)
+            if current is None and read.raw.startswith("\ufeff")
+            else read
+        )
+        marker = _DOCUMENT_MARKER.match(line.raw)
+        if marker is not None and current is not None:
+            # The document's text ends with the line break before the marker.
+            current.lines.append(_make_line("", line.number - 1))
+        if marker is not None and line.raw.startswith("..."):
+            if _strip_comment(trim(line.raw[3:])):
+                _fail(line, "Unexpected content after document end marker")
+            current = None
+        elif marker is not None:
+            current = _Document([], line)
+            documents.append(current)
+            rest = line.raw[3:]
+            content = trim_start(rest)
+            if _strip_comment(content):
+                start = _make_line(" " * (len(line.raw) - len(content)) + content, line.number - 1)
+                if _is_sequence_entry(start.text) or _mapping_separator(start.text) != -1:
+                    _fail(line, "Block collections cannot start on a document start line")
+                current.lines.append(start)
+        elif current is not None:
+            current.lines.append(line)
+        elif not _is_ignored(line):
+            current = _Document([line], line)
+            documents.append(current)
+    return documents
 
 
 def _make_line(raw: str, index: int) -> _Line:
@@ -819,15 +858,42 @@ def _make_line(raw: str, index: int) -> _Line:
     )
 
 
+def _stream(text: str) -> list[_Document]:
+    source = re.sub(r"\r\n?", "\n", text.removeprefix("\ufeff"))
+    return _documents([_make_line(raw, i) for i, raw in enumerate(source.split("\n"))])
+
+
 def parse(text: str) -> object:
     """One YAML document as Python values: mappings are ``dict[str, ...]``,
     sequences ``list``, scalars ``None``, ``bool``, ``int``, ``float`` or
-    ``str``. Raises ``ValueError`` for malformed or unsupported text, and for
-    text nested past Python's recursion limit (Effect's throws ``RangeError``
-    past JavaScript's stack)."""
-    source = re.sub(r"\r\n?", "\n", text.removeprefix("\ufeff"))
-    lines = [_make_line(raw, i) for i, raw in enumerate(source.split("\n"))]
-    return parse_nested(_Parser(lines).parse)
+    ``str``; empty or comment-only text is ``None``. Raises ``ValueError`` for
+    malformed or unsupported text, for more than one document (``parse_all``
+    reads a stream), and for text nested past Python's recursion limit
+    (Effect's throws ``RangeError`` past JavaScript's stack)."""
+    documents = _stream(text)
+    if len(documents) > 1:
+        _fail(
+            documents[1].first,
+            "Expected a single YAML document, use parse_all to parse a document stream",
+        )
+    return parse_nested(_Parser(documents[0].lines).parse) if documents else None
+
+
+def parse_all(text: str, /) -> Result[list[object], EncodingError]:
+    """Each document of a YAML stream, read as ``parse`` reads one, or an
+    ``EncodingError`` for the first that cannot be read. Documents are
+    separated by ``---`` and ``...`` at the start of a line; an empty document
+    is ``None``, and text holding none is ``[]``. Anchors are scoped to their
+    document.
+
+    Unlike ``parse``, which raises ``ValueError`` until pyfect 0.8.0, this
+    returns a ``Result``, as Effect's ``parse`` and ``parseAll`` do."""
+    try:
+        return Ok(
+            parse_nested(lambda: [_Parser(document.lines).parse() for document in _stream(text)])
+        )
+    except ValueError as error:
+        return Err(EncodingError(kind="Decode", module="Yaml", input=text, message=str(error)))
 
 
 def _printed(value: object, print: Callable[[], str]) -> Result[str, EncodingError]:
@@ -874,4 +940,4 @@ def stringify_all(values: Iterable[object], /, *, indent: int = 2) -> Result[str
     )
 
 
-__all__ = ["MAX_INTEGER_DIGITS", "parse", "stringify", "stringify_all"]
+__all__ = ["MAX_INTEGER_DIGITS", "parse", "parse_all", "stringify", "stringify_all"]

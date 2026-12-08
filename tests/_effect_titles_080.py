@@ -8,10 +8,11 @@ pyfect keeps its own tests of the 0.7.x behaviour until then.
 from __future__ import annotations
 
 TITLES: dict[int, dict[str, tuple[str, ...]]] = {
-    # Effect 4.2.0's YAML parser rejects text pyfect's 0.7.x `parse` reads (content after a
-    # quoted key, flow indicators in plain flow scalars, tabs after a dash, tags, merges past
-    # 100,000 copied keys, nesting past 1000) and resolves plain scalars case-sensitively
-    # (`tRuE` is a string), so a document that parses today could fail or change.
+    # Effect 4.2.0's YAML parser rejects text pyfect's 0.7.x `parse` and `parse_all` read
+    # (content after a quoted key, flow indicators in plain flow scalars, a plain scalar
+    # continuing after a comment, tabs after a dash, tags, directives other than `%YAML 1.2`,
+    # merges past 100,000 copied keys, nesting past 1000) and resolves plain scalars
+    # case-sensitively (`tRuE` is a string), so a document that parses today could fail or change.
     #
     # Cookies are keyed by name alone today (a Mapping), so a later same-name cookie for
     # another domain or path replaces the first. Effect keys them by name, domain and path and
@@ -35,6 +36,7 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
         ),
         "effect/test/encoding/Yaml.test.ts": (
             "rejects block keys with content after their closing quote",
+            "rejects a plain scalar continuing after a comment on a document start line",
             "rejects %s with parse and parseAll",
             "rejects an empty key without a value",
             "resolves plain scalars with the core schema",

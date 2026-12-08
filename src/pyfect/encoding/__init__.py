@@ -5,8 +5,9 @@
 - ``json_array``: the elements of one JSON array, streamed.
 - ``sse``: Server-Sent Events.
 - ``ini``: INI text to nested dicts (``parse``).
-- ``yaml``: one YAML document to Python values (``parse``) and values to YAML
-  (``stringify``, ``stringify_all``, a ``Result``).
+- ``yaml``: one YAML document to Python values (``parse``), a stream of them
+  (``parse_all``, a ``Result``), and values to YAML (``stringify``,
+  ``stringify_all``, a ``Result``).
 - ``toml``: TOML text to nested dicts (``parse``, a ``Result``).
 - ``json5``, ``jsonc``: JSON5, and JSON with comments, to Python values
   (``parse``, a ``Result``).

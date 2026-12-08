@@ -3,8 +3,7 @@
 ``it.each`` table is a parametrized test.
 
 Effect checks each output with the ``yaml`` package and then with ``parse``;
-here ``parse`` reads it back. ``parseAll`` is not ported yet, so a printed
-stream is read back one document at a time. Python mappings: ``undefined`` has
+here ``parse`` and ``parse_all`` read it back. Python mappings: ``undefined`` has
 no counterpart (``None`` is ``null``), so the ``undefined`` cases are left out;
 a value's ``toJSON`` is its class's ``to_json``, as in ``JSON.stringify``'s
 port; a ``bigint`` is an ``int``, which prints; a ``Map`` is a ``dict``, which
@@ -352,7 +351,7 @@ def test_prints_a_document_stream_the_reference_parser_reads_back():
     assert isinstance(result, Ok)
     output = result.value
     assert output == 'a: 1\n---\nnull\n---\n- x\n---\n"---"\n'
-    assert [yaml.parse(text) for text in output.split("\n---\n")] == documents
+    assert yaml.parse_all(output) == Ok(documents)
 
 
 def test_prints_an_empty_stream_as_an_empty_string_and_forwards_the_indent_option():
@@ -426,7 +425,9 @@ def test_stringify_all_keeps_float_types():
     """(pyfect) ``stringify_all`` prints whole floats as floats too"""
     result = yaml.stringify_all([1.0, 1, {"x": 1e20}])
     assert isinstance(result, Ok)
-    documents = [yaml.parse(text) for text in result.value.split("\n---\n")]
+    parsed = yaml.parse_all(result.value)
+    assert isinstance(parsed, Ok)
+    documents = parsed.value
     assert all(map(_same_number, documents[:2], [1.0, 1]))
     assert _same_number(cast("dict[str, object]", documents[2])["x"], 1e20)
 

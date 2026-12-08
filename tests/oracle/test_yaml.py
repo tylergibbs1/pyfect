@@ -586,29 +586,14 @@ def test_preserves_indented_marker_as_a_mapping_value(marker: str, suffix: str):
 
 
 @pytest.mark.parametrize(
-    ("name", "source"),
-    [
-        ("mappings", "a: 1\n---\nb: 2\n"),
-        ("sequences", "- one\n---\n- two\n"),
-        ("plain scalars", "one\n---\ntwo\n"),
-        ("explicit initial marker", "---\na: 1\n--- # second document\nb: 2\n"),
-        ("empty first document", "---\n---\nb: 2\n"),
-        ("empty trailing document", "a: 1\n---\n"),
-    ],
-)
-def test_rejects_a_document_stream_containing(name: str, source: str):
-    """rejects a document stream containing %s"""
-    with pytest.raises(ValueError):
-        yaml.parse(source)
-
-
-@pytest.mark.parametrize(
     ("name", "source", "expected"),
     [
         ("mapping", "# before\n--- # start\na: 1\n... # end\n# after\n", {"a": 1}),
         ("sequence", "---\n- one\n- two\n...\n", ["one", "two"]),
         ("plain scalar", "---\none\n...\n", "one"),
         ("empty document", "---\n...\n", None),
+        ("anchored empty document", "--- &a\n...\n", None),
+        ("%YAML 1.2 directive", "%YAML 1.2\n---\nDocument\n... # Suffix\n", "Document"),
     ],
 )
 def test_preserves_single_document_markers_around_a(name: str, source: str, expected: object):
