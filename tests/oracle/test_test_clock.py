@@ -341,6 +341,40 @@ def test_layer_can_adjust_when_provided_without_an_ambient_scope() -> None:
     fx.run_blocking(testing.adjust("1 second").pipe(fx.provide(TestClock.layer())))
 
 
+class _Blocks:
+    """A supervisor recording what each fiber blocks on."""
+
+    def __init__(self) -> None:
+        self.blocks: dict[int, object | None] = {}
+
+    def on_start(self, fiber: fx.Fiber[Any, Any], parent: fx.Fiber[Any, Any] | None, /) -> None:
+        pass
+
+    def on_end(self, fiber: fx.Fiber[Any, Any], exit: fx.Exit[Any, Any], /) -> None:
+        pass
+
+    def on_block(self, fiber: fx.Fiber[Any, Any], blocked_on: object | None, /) -> None:
+        self.blocks[id(fiber)] = blocked_on
+
+    def on_unblock(self, fiber: fx.Fiber[Any, Any], /) -> None:
+        pass
+
+
+@testing.effect
+def test_state_unsafe_lists_pending_sleeps_soonest_first_with_each_sleepers_latch():
+    """effect/test/TestClock.test.ts "stateUnsafe lists the pending sleeps soonest first, with the Latch each sleeper blocks on"."""  # noqa: E501
+    recorder = _Blocks()
+    later, sooner = yield from fx.for_each(
+        ["2 minutes", "1 minute"],
+        lambda duration: fx.sleep(duration).fork(start_immediately=True),
+    ).pipe(fx.provide_service(CurrentSupervisor, recorder))
+    state = yield from testing.test_clock_with(lambda clock: fx.sync(clock.state_unsafe))
+    assert [deadline for deadline, _ in state.sleeps] == [60_000, 120_000]
+    assert state.sleeps[0][1] is recorder.blocks[id(sooner)]
+    assert state.sleeps[1][1] is recorder.blocks[id(later)]
+    assert isinstance(state.sleeps[0][1], fx.Latch)
+
+
 class _Starts:
     """A supervisor recording the fibers that start."""
 

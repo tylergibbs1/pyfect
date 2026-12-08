@@ -8,6 +8,7 @@ import math
 import sys
 import warnings
 from collections.abc import Callable, Generator
+from dataclasses import dataclass
 from functools import partial
 from typing import Any, Never, cast
 
@@ -129,6 +130,17 @@ def _void() -> Effect[None]:
     return _Succeed(None)
 
 
+@dataclass(frozen=True, slots=True)
+class TestClockState:
+    """A snapshot of a ``TestClock`` (Effect's ``TestClock.State``): the time in
+    milliseconds since the epoch and the pending sleeps, soonest first."""
+
+    __test__ = False  # not a pytest test class
+
+    timestamp: float
+    sleeps: tuple[tuple[float, Latch], ...]
+
+
 class TestClock:
     """A clock that only moves when told to, with ``adjust`` or
     ``set_time``. Each move wakes due sleepers in order and waits for the
@@ -161,7 +173,7 @@ class TestClock:
         self._wall_ns = start_ns
         self._monotonic_ns = start_ns
         # Wake-ups by deadline; an interrupted sleep's lets go of its fiber at once.
-        self._sleepers: TimerHeap[Callable[[], None]] = TimerHeap()
+        self._sleepers: TimerHeap[Latch] = TimerHeap()
         self._warning_delay = from_input_unsafe(warning_delay)
         self._live = live or LiveClock()
         self._not_advanced = _NotAdvanced()
@@ -220,12 +232,12 @@ class TestClock:
 
         return _Suspend(body)
 
-    def _add_sleeper(self, end: float) -> tuple[Latch, TimerEntry[Callable[[], None]]]:
+    def _add_sleeper(self, end: float) -> tuple[Latch, TimerEntry[Latch]]:
         # Run by ``sleep`` on its fiber.
         fiber = cast("Fiber[Any, Any]", current_fiber())
         self._not_advanced.arm(fiber._scheduler, self._warning_delay)
         latch = Latch()
-        return latch, self._sleepers.push(end, partial(_open, latch))
+        return latch, self._sleepers.push(end, latch)
 
     # --- moving time ------------------------------------------------------------------
 
@@ -259,6 +271,18 @@ class TestClock:
         """How many fibers are sleeping on this clock."""
         return len(self._sleepers)
 
+    def state_unsafe(self) -> TestClockState:
+        """The current time and the pending sleeps, soonest first: each deadline
+        (milliseconds since the epoch) with the ``Latch`` its sleeping fiber
+        waits on, which is what that fiber's ``Supervisor`` sees it blocked on.
+        Each call returns a fresh snapshot (Effect's ``stateUnsafe``)."""
+        return TestClockState(
+            timestamp=self.current_time_millis_unsafe(),
+            sleeps=tuple(
+                (when / _NANOS_PER_MILLI, latch) for when, latch in self._sleepers.pending()
+            ),
+        )
+
     def _stop_waiting(self) -> Effect[None]:
         self._not_advanced.disarm()
         return _Succeed(None)
@@ -278,7 +302,7 @@ class TestClock:
             popped = self._sleepers.pop()
             assert popped is not None
             self._advance_to(when)
-            yield from self._wake(scheduler, popped[1])
+            yield from self._wake(scheduler, partial(_open, popped[1]))
         self._advance_to(end)
 
     def _wake(self, scheduler: Scheduler, wake: Callable[[], None]) -> Effect[None]:

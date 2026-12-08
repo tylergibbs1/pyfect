@@ -34,9 +34,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "follows nested spans and stack frames, then restores the outer cache",
         "reads every cached service when one changes together with a span",
     ),
-    "effect/test/TestClock.test.ts": (
-        "stateUnsafe lists the pending sleeps soonest first, with the Latch each sleeper blocks on",
-    ),
     "effect/test/Tracer.test.ts": (
         "ends its span under the caller's tracer context and restores the caller's frame",
     ),

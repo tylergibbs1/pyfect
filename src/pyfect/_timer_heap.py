@@ -88,6 +88,15 @@ class TimerHeap[T]:
             if entry.value is not None:
                 yield entry.value
 
+    def pending(self) -> list[tuple[float, T]]:
+        """Every entry not cancelled with its deadline, earliest first (ties in
+        push order)."""
+        return [
+            (when, entry.value)
+            for when, _, entry in sorted(self.entries, key=lambda e: (e[0], e[1]))
+            if entry.value is not None
+        ]
+
     def __len__(self) -> int:
         return len(self.entries) - self._cancelled
 
