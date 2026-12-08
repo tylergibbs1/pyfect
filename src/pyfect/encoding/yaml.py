@@ -26,6 +26,7 @@ import math
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from enum import Enum
 from typing import Never, cast
 
 from pyfect._binary_codecs import EncodingError
@@ -46,7 +47,9 @@ _ANCHOR_NAME_END = re.compile(f"[{SPACE},\\[\\]{{}}]")
 _ALIAS_END = re.compile(f"[,\\]}}{SPACE}]")
 _BLANKS = " \t"
 _FLOW_SCALAR_END = re.compile(r"[,\]}]")
-_FLOW_KEY_END = re.compile(":")
+_KEY_WITHOUT_VALUE = re.compile(r"[\[\]{}:]")
+"""What a plain flow key without a value cannot hold: a flow indicator, or the ``:`` of a
+JSON-like pair (``{a:1}``)."""
 _OPEN_BRACKET = re.compile(r"[\[{]")
 _CLOSE_BRACKET = re.compile(r"[\]}]")
 _NULL = re.compile(r"(?:null|~)", re.IGNORECASE)
@@ -344,6 +347,14 @@ def _fold_block(content: list[str]) -> str:
     return output
 
 
+class _PlainEnd(Enum):
+    """Where a plain scalar in a flow collection ends, besides a ``:`` that separates a pair:
+    the characters that end it."""
+
+    PAIR_COLON = ",]}"
+    KEY = ",}"
+
+
 class _FlowParser:
     def __init__(
         self, text: str, anchors: dict[str, object], next_line: Callable[[int], str | None]
@@ -414,12 +425,35 @@ class _FlowParser:
         if self._close("]"):
             return output
         while True:
-            output.append(self._value())
+            output.append(self._sequence_entry())
             if self._close("]"):
                 return output
             self._expect(",")
             if self._close("]"):
                 return output
+
+    def _sequence_entry(self) -> object:
+        """A value, or a single ``key: value`` pair read as a one-entry mapping (YAML 1.2.2
+        §7.4.1): a quoted scalar followed by ``:``, or a plain one ending at a ``:`` that
+        white space, a line break or a flow indicator follows."""
+        self._skip_whitespace()
+        character = self._peek()
+        if character in ('"', "'"):
+            text = self._read_quoted(character)
+            self._skip_whitespace()
+            if self._peek() != ":":
+                return _parse_scalar(text)
+            key, quoted = _parse_key(text), True
+        elif character == "" or character in "[{*&":
+            return self._value()
+        else:
+            key, at_colon = self._read_plain(_PlainEnd.PAIR_COLON)
+            if not at_colon:
+                return _parse_scalar(key)
+            quoted = False
+        mapping = _MappingBuilder()
+        self._entry_value(mapping, key, quoted)
+        return mapping.output
 
     def _mapping(self) -> _Record:
         self._expect("{")
@@ -428,26 +462,77 @@ class _FlowParser:
             return mapping.output
         while True:
             self._skip_whitespace()
-            quoted = self._peek() in ('"', "'") and self._peek() != ""
-            key = self._key()
-            self._skip_whitespace()
-            self._expect(":")
-            if not quoted and key == "<<":
-                mapping.merge(self._value(), self._fail)
-            else:
-                mapping.set(key, self._value(), self._fail)
+            key, quoted = self._key()
+            self._entry_value(mapping, key, quoted)
             if self._close("}"):
                 return mapping.output
             self._expect(",")
             if self._close("}"):
                 return mapping.output
 
-    def _key(self) -> str:
+    def _entry_value(self, mapping: _MappingBuilder, key: str, quoted: bool) -> None:
+        """The value after ``key``; a key followed by ``,`` or the end of the collection has
+        an empty one (YAML 1.2.2 §7.4)."""
+        self._skip_whitespace()
+        if self._peek() in (",", "}", "]"):
+            if not quoted and (key == "" or _KEY_WITHOUT_VALUE.search(key)):
+                self._fail("Expected ':'")
+            value = None
+        else:
+            self._expect(":")
+            value = self._value()
+        if not quoted and key == "<<":
+            mapping.merge(value, self._fail)
+        else:
+            mapping.set(key, value, self._fail)
+
+    def _key(self) -> tuple[str, bool]:
+        """A mapping key and whether it was quoted."""
         self._skip_whitespace()
         character = self._peek()
         if character in ('"', "'"):
-            return _parse_key(self._read_quoted(character))
-        return trim(_fold_flow_lines(self._read_until(_FLOW_KEY_END)))
+            return _parse_key(self._read_quoted(character)), True
+        return self._read_plain(_PlainEnd.KEY)[0], False
+
+    def _read_plain(self, end: _PlainEnd) -> tuple[str, bool]:
+        """A plain scalar's text, folded and trimmed, and whether a ``:`` ended it.
+
+        It ends at ``,``, ``]`` or ``}`` (a key only at ``,`` or ``}``), or at a ``:`` that
+        white space, a line break or a flow indicator follows. A key also ends at its first
+        ``:`` when that starts a JSON-like value, as pyfect 0.7 reads ``{a:1}``: one directly
+        before a flow collection or a quote, or with no ending ``:`` after it on its line."""
+        pieces: list[str] = []
+        self._token, self._token_start = pieces, self._index
+        at_colon = False
+        first_colon = end is _PlainEnd.KEY
+        while True:
+            character = self._peek()
+            if character == "" or character in end.value:
+                break
+            if character == ":":
+                if self._separates(self._index + 1) or (
+                    first_colon and self._json_value_follows(self._index + 1)
+                ):
+                    at_colon = True
+                    break
+                first_colon = False
+            self._index += 1
+        self._token = None
+        pieces.append(self._input[self._token_start : self._index])
+        return trim(_fold_flow_lines("".join(pieces))), at_colon
+
+    def _separates(self, index: int) -> bool:
+        following = self._input[index : index + 1]
+        return following == "" or following in ",]}" or _is_space(following)
+
+    def _json_value_follows(self, index: int) -> bool:
+        if self._input[index : index + 1] in ("[", "{", '"', "'"):
+            return True
+        while index < len(self._input) and self._input[index] not in ",}[{":
+            if self._input[index] == ":" and self._separates(index + 1):
+                return False
+            index += 1
+        return True
 
     def _read_quoted(self, quote: str) -> str:
         start = self._index

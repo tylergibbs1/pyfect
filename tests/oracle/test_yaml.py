@@ -9,6 +9,7 @@ from typing import Any, cast
 import pytest
 
 from pyfect.encoding import yaml
+from pyfect.result import Err, Ok
 
 
 def test_parses_nested_block_and_flow_collections():
@@ -785,3 +786,141 @@ def test_allows_1000_nested_collections(nested: Any):
 def test_parses_a_dash_followed_by_content_or_a_key_s_colon():
     """parses a dash followed by content or a key's colon"""
     assert yaml.parse("a: {-: [-1, -x, b - c]}\n") == {"a": {"-": [-1, "-x", "b - c"]}}
+
+
+def _parse_all(source: str) -> list[object]:
+    result = yaml.parse_all(source)
+    assert isinstance(result, Ok), result
+    return result.value
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "expected"),
+    [
+        ("single pairs in a flow sequence", "x: [a: 1, b]\n", {"x": [{"a": 1}, "b"]}),
+        (
+            "quoted pair keys followed directly by a colon",
+            "x: [\"a\": 1, 'b':2]\n",
+            {"x": [{"a": 1}, {"b": 2}]},
+        ),
+        ("a pair with an empty value", "x: [a: ]\n", {"x": [{"a": None}]}),
+        ("a pair with a flow value", "x: [a: [1, 2]]\n", {"x": [{"a": [1, 2]}]}),
+        ("colons that do not separate a pair", "x: [a:1, http://x]\n", {"x": ["a:1", "http://x"]}),
+        (
+            "flow mapping keys without values",
+            "x: {enabled, debug: true}\n",
+            {"x": {"enabled": None, "debug": True}},
+        ),
+        ("a multi-word key without a value", "x: {a b, c: 1}\n", {"x": {"a b": None, "c": 1}}),
+        ("a last key without a value", "x: {a: 1, b}\n", {"x": {"a": 1, "b": None}}),
+        (
+            "a key without a value before a continuation line",
+            "x: {a: 1, b\n  , c: 2}\n",
+            {"x": {"a": 1, "b": None, "c": 2}},
+        ),
+    ],
+)
+def test_flow_implicit_pairs_and_keys_without_values_parses(
+    name: str, source: str, expected: object
+):
+    """flow implicit pairs and keys without values parses %s"""
+    assert yaml.parse(source) == expected, name
+
+
+def test_rejects_an_empty_key_without_a_value():
+    """rejects an empty key without a value"""
+    with pytest.raises(ValueError):
+        yaml.parse("x: {, a: 1}\n")
+    assert isinstance(yaml.parse_all("x: {, a: 1}\n"), Err)
+
+
+def test_keeps_flow_indicators_and_colons_in_quoted_keys_and_values():
+    """keeps flow indicators and colons in quoted keys and values"""
+    source = 'x: {"a[", \'b{\', "c:1", d: 1, http://e: 2}\ny: ["a[": 1]\nz: ["a[", {b: \'c{\'}]\n'
+    expected = {
+        "x": {"a[": None, "b{": None, "c:1": None, "d": 1, "http://e": 2},
+        "y": [{"a[": 1}],
+        "z": ["a[", {"b": "c{"}],
+    }
+    assert yaml.parse(source) == expected
+    assert _parse_all(source) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("x: {a:1}\n", {"x": {"a": 1}}),
+        ("x: {a:[1, 2], b:'c, d'}\n", {"x": {"a": [1, 2], "b": "c, d"}}),
+        ("x: {a: b: c}\n", {"x": {"a": "b: c"}}),
+        ("x: [a: b: c]\n", {"x": [{"a": "b: c"}]}),
+        ("x: [a[: 1]\n", {"x": [{"a[": 1}]}),
+    ],
+)
+def test_keeps_pyfect_0_7_json_like_flow_pairs(source: str, expected: object):
+    """(pyfect) until 0.8.0 a flow key's first ``:`` still splits a JSON-like pair when no
+    ``: `` follows it on its line, and a ``: `` in a flow value is text; Effect 4.2 rejects
+    these"""
+    assert yaml.parse(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("x: {http://e: 2}\n", {"x": {"http://e": 2}}),
+        ("x: {a:b: c}\n", {"x": {"a:b": "c"}}),
+        ("x: [a: 1, b:c: d]\n", {"x": [{"a": 1}, {"b:c": "d"}]}),
+    ],
+)
+def test_ends_a_flow_key_at_the_colon_that_separates_it(source: str, expected: object):
+    """(pyfect) pyfect 0.7 split a flow key at its first ``:`` (``{http://e: 2}`` was
+    ``{"http": "//e: 2"}``); a ``:`` followed by a space ends it, as in YAML"""
+    assert yaml.parse(source) == expected
+
+
+@pytest.mark.parametrize("source", ["x: {a[}\n", "x: {a]}\n", "x: {a{, b: 1}\n"])
+def test_rejects_a_flow_indicator_in_a_key_without_a_value(source: str):
+    """(pyfect) a key without a value cannot hold a flow indicator, as pyfect 0.7 already
+    refused these (it read a key up to its ``:``)"""
+    with pytest.raises(ValueError):
+        yaml.parse(source)
+
+
+def test_reads_a_key_s_json_like_colon_in_linear_time():
+    """(pyfect) only a key's first ``:`` looks ahead along its line, so a key of 100,000
+    colons before its ``: `` is read once"""
+    key = "a:" * 100_000
+    assert yaml.parse(f"{{{key}b: 1}}") == {f"{key}b": 1}
+
+
+def test_reads_quoted_keys_that_start_with_a_property_indicator_as_text():
+    """reads quoted keys that start with a property indicator as text"""
+    source = (
+        '"&a": 1\n\'*k\': 2\n"!x": 3\nflow: {"&b": 4, \'*c\': 5, "!!str": 6}\npair: ["&d": 7]\n'
+    )
+    expected = {
+        "&a": 1,
+        "*k": 2,
+        "!x": 3,
+        "flow": {"&b": 4, "*c": 5, "!!str": 6},
+        "pair": [{"&d": 7}],
+    }
+    assert yaml.parse(source) == expected
+    assert _parse_all(source) == [expected]
+    printed = {"&a": 1, "*k": 2, "!x": 3, "!!str": {"&b": 4}}
+    result = yaml.stringify(printed)
+    assert isinstance(result, Ok)
+    assert yaml.parse(result.value) == printed
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("?: 1\n", {"?": 1}),
+        ("x: {?: 1}\n", {"x": {"?": 1}}),
+        ("x: [?: 1]\n", {"x": [{"?": 1}]}),
+    ],
+)
+def test_reads_before_an_adjacent_colon_as_a_plain_key_in(source: str, expected: object):
+    """reads ? before an adjacent colon as a plain key in %j"""
+    assert yaml.parse(source) == expected
+    assert _parse_all(source) == [expected]

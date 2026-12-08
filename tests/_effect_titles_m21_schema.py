@@ -9,9 +9,6 @@ from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/encoding/Yaml.test.ts": (
-        "keeps flow indicators and colons in quoted keys and values",
         "parses YAML 1.2.2 example 8.15 (block sequence entry types)",
-        "reads quoted keys that start with a property indicator as text",
-        "reads ? before an adjacent colon as a plain key in %j",
     ),
 }

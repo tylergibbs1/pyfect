@@ -38,7 +38,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "rejects block keys with content after their closing quote",
             "rejects a plain scalar continuing after a comment on a document start line",
             "rejects %s with parse and parseAll",
-            "rejects an empty key without a value",
             "resolves plain scalars with the core schema",
             "rejects a tab before a %s",
             "rejects a sequence on the %s",
