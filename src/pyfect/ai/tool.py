@@ -87,13 +87,23 @@ type NeedsApproval = bool | Callable[[Any, NeedsApprovalContext], bool | Effect[
 SS_contra = TypeVar("SS_contra", contravariant=True)
 
 
+def _model_output_ignored(_parts: Sequence[ToolModelOutputPart]) -> Effect[None]:
+    from pyfect.effect import void
+
+    return void
+
+
 @dataclass(frozen=True)
 class HandlerContext(Generic[SS_contra]):
-    """What a handler gets besides its parameters: the call's id and
-    ``preliminary``, which streams a progress value before the result."""
+    """What a handler gets besides its parameters: the call's id,
+    ``preliminary``, which streams a progress value before the result, and
+    ``model_output``, which sets the parts the model sees of the final
+    successful result in place of the tool's ``to_model_output`` and the encoded
+    result (the last call wins; preliminary results and failures ignore it)."""
 
     tool_call_id: str | None
     preliminary: Callable[[SS_contra], Effect[None]]
+    model_output: Callable[[Sequence[ToolModelOutputPart]], Effect[None]] = _model_output_ignored
 
 
 @dataclass(frozen=True)

@@ -29,6 +29,7 @@ from pyfect import schema as S
 from pyfect import testing
 from pyfect.ai import ai_error as E
 from pyfect.ai import language_model as lm
+from pyfect.ai import prompt as Pr
 from pyfect.ai import response as R
 from pyfect.ai import tool as T
 from pyfect.ai import toolkit as K
@@ -357,6 +358,112 @@ def test_reason_raises_ai_error_in_error_mode():
         toolkit, handler, "FailureModeError", {"testParam": "test-param"}
     ).flip()
     assert error == E.make(module="Toolkit", method="FailureModeError.handle", reason=reason)
+
+
+# --- Model Output ------------------------------------------------------------------------
+
+
+class _LookupParams(TypedDict):
+    mode: Literal["override", "fail", "default"]
+
+
+class _LookupSuccess(TypedDict):
+    id: float
+
+
+class _PlainParams(TypedDict):
+    override: bool
+
+
+class _PlainSuccess(TypedDict):
+    id: str
+
+
+_LOOKUP = T.make(
+    "Lookup",
+    parameters=S.Struct(_LookupParams),
+    success=S.Struct(_LookupSuccess, id=S.FiniteFromString),
+    failure=S.String,
+    failure_mode="return",
+    to_model_output=lambda result: [Pr.TextPart(text=f"mapped {result['id']:g}")],
+)
+_PLAIN = T.make("Plain", parameters=S.Struct(_PlainParams), success=S.Struct(_PlainSuccess))
+_MODEL_OUTPUT_KIT = K.make(_LOOKUP, _PLAIN)
+
+
+def _lookup(params: _LookupParams, ctx: T.HandlerContext[_LookupSuccess]) -> Any:
+    def run() -> Any:
+        if params["mode"] == "override":
+            yield from ctx.model_output([Pr.TextPart(text="first")])
+            yield from ctx.preliminary({"id": 0})
+            yield from ctx.model_output([Pr.TextPart(text="second")])
+        elif params["mode"] == "fail":
+            yield from ctx.model_output([Pr.TextPart(text="from handler")])
+            return (yield from fx.fail("nope"))
+        return {"id": 1}
+
+    return fx.gen(run)
+
+
+def _plain(params: _PlainParams, ctx: T.HandlerContext[_PlainSuccess]) -> Any:
+    set_output = ctx.model_output([Pr.TextPart(text="from handler")])
+    return (set_output if params["override"] else fx.void).as_({"id": "b"})
+
+
+def _model_output_handlers() -> fx.Effect[Any]:
+    layer = _MODEL_OUTPUT_KIT.to_layer(_LOOKUP.handler(_lookup), _PLAIN.handler(_plain))
+    return _MODEL_OUTPUT_KIT.pipe(fx.provide(layer))
+
+
+def _collect(handlers: Any, name: str, params: object) -> fx.Effect[list[K.HandlerResult]]:
+    def collect(results: Any) -> fx.Effect[list[K.HandlerResult]]:
+        return results.run_collect()
+
+    return handlers.handle(name, params).flat_map(collect)
+
+
+@testing.effect
+def test_model_output_overrides_final_result():
+    """Model Output / overrides final modelOutput with the last call without affecting encoding or preliminary results"""  # noqa: E501
+    handlers = yield from _model_output_handlers()
+    lookup = yield from _collect(handlers, "Lookup", {"mode": "override"})
+    assert len(lookup) == 2
+    assert lookup[0].preliminary
+    assert lookup[0].model_output is None
+    assert lookup[1].model_output == (Pr.TextPart(text="second"),)
+    assert lookup[1].result == {"id": 1}
+    assert lookup[1].encoded_result == {"id": "1"}
+
+    plain = yield from _collect(handlers, "Plain", {"override": True})
+    assert len(plain) == 1
+    assert plain[0].model_output == (Pr.TextPart(text="from handler"),)
+    assert plain[0].result == {"id": "b"}
+    assert plain[0].encoded_result == {"id": "b"}
+
+
+@testing.effect
+def test_model_output_ignored_on_failure():
+    """Model Output / ignores modelOutput on failure and falls back per call when unset"""
+    handlers = yield from _model_output_handlers()
+    failed = yield from _collect(handlers, "Lookup", {"mode": "fail"})
+    assert len(failed) == 1
+    assert failed[0].is_failure
+    assert failed[0].model_output is None
+    assert failed[0].encoded_result == "nope"
+
+    lookup = yield from _collect(handlers, "Lookup", {"mode": "default"})
+    assert lookup[0].model_output == (Pr.TextPart(text="mapped 1"),)
+    assert lookup[0].encoded_result == {"id": "1"}
+
+    plain = yield from _collect(handlers, "Plain", {"override": False})
+    assert plain[0].model_output is None
+
+
+def test_handler_context_without_model_output():
+    """Not an Effect title: a ``HandlerContext`` built by hand needs no ``model_output``
+    (Effect 4.2 requires one); its default does nothing."""
+    ctx = T.HandlerContext[object]("call_1", lambda _: fx.void)
+    assert fx.run_sync(ctx.model_output([Pr.TextPart(text="ignored")])) is None
 
 
 _PROGRESS = T.make("Progress", success=S.Finite, failure=S.String)

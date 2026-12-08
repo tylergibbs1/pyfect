@@ -71,10 +71,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/ai/McpServer/v2026_07_28.test.ts": (
         "should preserve elicitation schema extensions and reject malformed enum fields",
     ),
-    "effect/test/ai/Tool.test.ts": (
-        "overrides final modelOutput with the last call without affecting encoding or preliminary results",  # noqa: E501
-        "ignores modelOutput on failure and falls back per call when unset",
-    ),
     "effect/test/ai/TranscriptionModel.test.ts": (
         "transcribe defaults usage and metadata",
         "transcribeLive fails when the provider only transcribes recordings",

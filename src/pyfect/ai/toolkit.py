@@ -21,7 +21,7 @@ needs ``Handlers[N_co]``, which ``to_layer`` provides.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Generic, LiteralString, Never, TypeVar, cast, final, overload
 
@@ -171,6 +171,8 @@ class _Output:
     is_failure: bool
     preliminary: bool
     failure_origin: FailureOrigin | None = None
+    model_output: tuple[ToolModelOutputPart, ...] | None = None
+    """What the handler set with ``HandlerContext.model_output``, on a final success."""
 
 
 def _origin(error: object) -> FailureOrigin:
@@ -245,7 +247,11 @@ def _handle(
 
     def model_output(output: _Output) -> Effect[tuple[ToolModelOutputPart, ...] | None]:
         to_parts = to_model_output
-        if output.is_failure or output.preliminary or to_parts is None:
+        if output.is_failure or output.preliminary:
+            return fx.succeed(None)
+        if output.model_output is not None:
+            return fx.succeed(output.model_output)
+        if to_parts is None:
             return fx.succeed(None)
         return fx.sync(lambda: tuple(to_parts(output.result)))
 
@@ -316,12 +322,19 @@ def _handle(
         def start(
             queue: Queue[_Output, Any],
         ) -> Effect[Stream[HandlerResult, Any, Any], Never, Any]:
+            # The parts the handler last set with `model_output`, for its final result.
+            set_parts: list[tuple[ToolModelOutputPart, ...] | None] = [None]
+
+            def set_model_output(parts: Sequence[ToolModelOutputPart]) -> Effect[None]:
+                return fx.sync(lambda: set_parts.__setitem__(0, tuple(parts)))
+
             context = HandlerContext[Any](
                 tool_call_id,
                 lambda value: queue.offer(_Output(value, False, True)).as_(None),
+                set_model_output,
             )
             body = fx.suspend(lambda: registered.handler.run(decoded, context)).flat_map(
-                lambda result: queue.offer(_Output(result, False, False))
+                lambda result: queue.offer(_Output(result, False, False, model_output=set_parts[0]))
             )
             # The handler's own tool calls are not the one counted for it.
             provided = fx.context().flat_map(

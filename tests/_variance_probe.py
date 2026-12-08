@@ -2386,6 +2386,12 @@ class Fields81(Protocol[T81_0_contra]):
     def preliminary(
         self,
     ) -> collections.abc.Callable[[T81_0_contra], pyfect._core.Effect[None]]: ...
+    @property
+    def model_output(
+        self,
+    ) -> collections.abc.Callable[
+        [collections.abc.Sequence[pyfect.ai.prompt.ToolModelOutputPart]], pyfect._core.Effect[None]
+    ]: ...
     def declared(self, _0: T81_0_contra) -> tuple[()]: ...
 
 
