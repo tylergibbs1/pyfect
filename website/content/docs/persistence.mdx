@@ -84,6 +84,15 @@ That wait is `lock_expiration`, 120 seconds on `layer_store_sql` and 90 on
 `layer_store_redis`, as in Effect, so a job whose worker was killed sits for that long while
 others finish. A worker that is alive renews its lock every `lock_refresh_interval` (30
 seconds on both), so lowering the expiration only costs anything if it gets close to that.
+The SQL store schedules no refreshes while it holds no claimed values, so an idle worker
+does not wake every interval.
+
+`layer_store_sql` runs the queue table's migrations when it is built. To keep schema changes
+away from the workers, run them once at deployment with a schema owner's connection,
+`persisted_queue.layer_migrations_sql()` (or `migrations_sql()` with your own migrator), and
+give the workers `layer_storage_sql`, which runs none. Its connection then needs only
+`SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table, and `USAGE` on its sequence on
+PostgreSQL.
 
 <CodeOutput>
 

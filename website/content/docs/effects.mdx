@@ -17,7 +17,10 @@ Chains of `flat_map` get hard to read. Write the effect as a generator instead: 
 an effect to get its value. `@fx.gen` makes an effect from a generator; `@fx.fn` makes a
 function that returns one. A failure's trace names a plain `@fx.fn` function `at Effect.fn`, as
 Effect does; `@fx.fn("check_urls")` names it `at check_urls` and runs each call in a span of
-that name (see [Tracing](/docs/observability#tracing)).
+that name (see [Tracing](/docs/observability#tracing)). Each call reads its call site for that
+trace; `@fx.fn(capture_stack_trace=False)` or `@fx.fn("check_urls", capture_stack_trace=False)`
+skips the read, so the trace shows only where the function is defined, and a named function
+keeps its span.
 
 <include meta='title="generators.py"'>../../snippets/effects/generators.py</include>
 

@@ -50,6 +50,21 @@ try:
 except ValueError as error:
     print("invalid YAML:", error)
 
+# A stream of documents: parse_all returns a Result with one value per document.
+match yaml.parse_all("name: api\nreplicas: 2\n---\nname: worker\nreplicas: 1\n"):
+    case Ok(documents):
+        print([d["name"] for d in documents])
+    case Err(error):
+        raise AssertionError(error)
+
+# stringify quotes a string parse would read as another type.
+match yaml.stringify({"version": "1.0", "debug": False, "hosts": ["a", "b"]}):
+    case Ok(text):
+        print(text, end="")
+        assert yaml.parse(text) == {"version": "1.0", "debug": False, "hosts": ["a", "b"]}
+    case Err(error):
+        raise AssertionError(error)
+
 # INI: never fails. Quotes are removed before true / false / null are read.
 parsed = ini.parse('debug = true\nname = "true"\n[db.main]\nhost = localhost\nflag')
 print(parsed)

@@ -92,7 +92,9 @@ interrupts the fiber and waits for its cleanup.
 ## Limits per key
 
 A `Semaphore` caps how many fibers run a section at once; waiting fibers are served in the
-order they asked, so one that gives its permits back and asks again goes behind them. A
+order they asked, so one that gives its permits back and asks again goes behind them.
+`semaphore.with_permits_traced(eff, "wait for slot")` traces only the wait, in a span made
+only when the request has to queue; `eff` runs in the caller's span. A
 `PartitionedSemaphore[K]` is one pool of permits shared by keys, such as hosts: each fiber
 waits in its key's line, and freed permits go round-robin across the keys, each turn serving
 one waiter's whole request, so a key with many waiters can't starve the others.
@@ -135,7 +137,34 @@ subscription.
 
 </CodeOutput>
 
+## Watching fibers
+
+A supervisor observes fibers: `pyfect.supervisor` (Effect's `Supervisor`) calls an object's
+`on_start`, `on_end`, `on_block` and `on_unblock` for each fiber created where it is
+installed, and `on_block` gets what a parked fiber waits on (the `Deferred`, `Queue`,
+`Semaphore` or fiber; a set of fibers for a race; the `TxRef`s a retried transaction read;
+`None` for I/O or a live timer). `eff.with_supervisor(s)` runs `eff` in a child fiber that
+`s` sees, with everything it forks; `supervisor.layer(s)` installs one for a runtime, and
+`supervisor.combine` adds two together. A hook that raises goes to `sys.unraisablehook` and
+changes nothing else. An `fx.callback` of your own reports its `blocked_on` argument.
+
+`pyfect.fiber_diagnostics` is a supervisor that keeps the live fibers it sees. `snapshot`
+gives each one's state (`Running`, `Blocked` on something the program completes, or
+`Pending` on something outside it), `stats` counts them, and `unjoined_defects` lists the
+defects of fibers that died with nobody waiting for them. `settle` waits, a scheduler turn
+at a time, until the fibers stop changing, and `watch(d, quiet_for=..., on_stall=...)`
+calls back with a snapshot once they have not changed for `quiet_for`: a hang.
+
+<CodeOutput>
+
+<include meta='title="fiber_diagnostics.py"'>../../snippets/concurrency/fiber_diagnostics.py</include>
+
+<include lang="text">../../snippets/concurrency/fiber_diagnostics.out</include>
+
+</CodeOutput>
+
 Reference: [`Fiber`](/docs/reference/Fiber), [`pyfect.queue`](/docs/reference/queue), [`pyfect.pubsub`](/docs/reference/pubsub),
+[`pyfect.supervisor`](/docs/reference/supervisor), [`pyfect.fiber_diagnostics`](/docs/reference/fiber_diagnostics),
 [`for_each`](/docs/reference), [`pyfect.fiber_set`](/docs/reference/fiber_set),
 [`pyfect.fiber_handle`](/docs/reference/fiber_handle),
 [`pyfect.partitioned_semaphore`](/docs/reference/partitioned_semaphore).

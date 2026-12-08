@@ -44,7 +44,9 @@ the endpoint's declared errors as values of their own classes. `get_group` is ty
 group you name, and a group the API lacks is a pyright error. A method's `response_only`
 gives the raw response; `client.decode_response(api, Users, Users.get_user)` decodes it
 later, as the method would have. Two endpoints with the same method and path are an error
-when the routes are built.
+when the routes are built. `client.from_group(Users, base_url=...)` builds the client of a
+group declared without an `HttpApi`, sending through the `HttpClient` service with the client
+middleware found in the context.
 
 <CodeOutput>
 
@@ -123,6 +125,12 @@ services of the group's layer, as a handler does, so provide `Tokens` to the gro
 On the client side, `middleware.layer_client(Authorization, send)` runs `send` around every
 request to the middleware's endpoints: it gets a `ClientMiddlewareOptions` and sends the
 request on with `options.next(...)`, here with the token added. Provide it to `client.make`.
+When all it adds is a credential, `middleware.layer_client_security(Authorization, "bearer",
+credential)` makes that layer: it runs the `credential` effect for each request and sets the
+result where the security scheme named `"bearer"` declares it (a `Redacted` string, or
+`Credentials` for `security.basic`). `client.security_encode(request, security, credential)`
+does the same to one request: an `Authorization` header for `basic`, `http` and `bearer`, and
+the named header, query parameter or cookie for `api_key`.
 
 <CodeOutput>
 

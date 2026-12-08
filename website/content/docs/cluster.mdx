@@ -39,7 +39,10 @@ stored: if that runner dies before answering, the sender sends it again to the r
 takes the shard, so its handler can run twice, as in Effect. Keep volatile handlers safe to
 repeat, or annotate the RPC `Persisted`. Handlers read their own address from `CurrentAddress` and their runner's
 from `CurrentRunnerAddress`. `to_layer` takes the handlers directly, `to_layer_effect` the
-effect that builds them, and `to_layer_queue` gives a mailbox to read messages from instead.
+effect that builds them, and `to_layer_queue` gives a mailbox to read messages from instead,
+answered through a `Replier`; work on a request piped through
+`replier.with_parent_span(request)` runs under the request's parent span, usually its RPC
+server span, and is left unchanged when the request is not traced.
 `entity.make_test_client` calls an entity's handlers without a cluster, for unit tests. It
 reads `ShardingConfig` to place each entity id on a shard, so provide
 `sharding_config.layer()`, as Effect's `makeTestClient` needs it too.

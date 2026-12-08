@@ -115,7 +115,10 @@ commits when the effect succeeds and rolls back when it fails, dies or is interr
 error raised half way through undoes the half that ran. A rollback that fails itself, as on
 a lost connection, is a defect, as in Effect, so the transaction then dies and
 `catch_tag(SqlError)` doesn't see it. Nested, it uses a savepoint.
-`sql.after_commit(effect)` runs `effect` only once the outermost transaction commits.
+`sql.after_commit(effect)` runs `effect` only once the outermost transaction commits. A
+transaction the database ends itself, as SQLite does after `INSERT OR ROLLBACK`, fails its
+later statements and savepoints with a `SqlError` ("the transaction has already ended")
+instead of running them outside it.
 
 The SQLite client has one connection, as in Effect, so a transaction holds it from start to
 end and every other query on that client waits for it. Keep slow work, such as reading an
@@ -127,6 +130,25 @@ first, then open the transaction to write it.
 <include meta='title="transfer.py"'>../../snippets/sql/transfer.py</include>
 
 <include lang="text">../../snippets/sql/transfer.out</include>
+
+</CodeOutput>
+
+## Several statements at once
+
+`sql.batch((a, b, c))` runs statements in order on one connection, the open transaction's if
+there is one, under one span, and gives each one's rows in a tuple; pyright types each
+position. With no statements it gives `()` without taking a connection. PostgreSQL and
+libSQL send the batch in one round trip and, outside `with_transaction`, run it as one
+transaction, so a failing statement keeps nothing. The other drivers run the statements one
+at a time: wrap the batch in `with_transaction` when it must be atomic. A driver's
+connection that implements `execute_batch` (`pyfect.sql.connection.BatchConnection`) runs
+the whole batch in one call.
+
+<CodeOutput>
+
+<include meta='title="batch.py"'>../../snippets/sql/batch.py</include>
+
+<include lang="text">../../snippets/sql/batch.out</include>
 
 </CodeOutput>
 

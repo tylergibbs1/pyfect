@@ -29,6 +29,11 @@ timeout that left time out reports it: `test timed out after 5.0 s of running ti
 elapsed; host froze the process 2.9 s, not counted)`. Count only freezes of the whole process: a
 call that holds the GIL also stops other threads, but it is the test's own time.
 
+To see what is waiting on the clock, `state_unsafe()` on the `TestClock` that
+`testing.test_clock()` gives returns a `testing.TestClockState`: the time (`timestamp`, epoch milliseconds) and the pending sleeps,
+soonest first, each a deadline with the `Latch` its fiber waits on, which is what a
+[supervisor](/docs/concurrency#watching-fibers) sees that fiber blocked on.
+
 <include meta='title="test_retry.py"'>../../snippets/testing/test_retry.py</include>
 
 ### What the test clock waits for

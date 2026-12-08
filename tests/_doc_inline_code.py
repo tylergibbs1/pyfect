@@ -14,6 +14,12 @@ schedule.spaced("50 millis")
 schedule.max(schedule.exponential("10 millis"), schedule.recurs(5))
 # asyncio-apps.mdx
 layer.MemoMap()
+# cli.mdx
+testing.TestTerminal.layer()
+# cli.mdx
+testing.input_text("demo\r")
+# cli.mdx
+testing.input_key("down")
 # cluster.mdx
 fx.yield_now()
 # effects.mdx
@@ -48,6 +54,8 @@ S.NullOr(S.Int)
 S.is_greater_than(0)
 # streams.mdx
 S.field(S.String, key="primaryKey")
+# testing.mdx
+testing.test_clock()
 # testing.mdx
 fx.sleep("10 seconds")
 # testing.mdx

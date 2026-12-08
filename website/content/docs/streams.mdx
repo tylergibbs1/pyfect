@@ -182,7 +182,8 @@ Each operator below matches Effect's, including the rules that are easy to miss.
 **Rates.** `throttle(cost=..., units=n, duration=...)` spends tokens from a bucket that refills
 `n` per `duration` and holds up to `units + burst`. It starts with `units` tokens, not the
 full `units + burst`. `"shape"` delays a chunk until it can pay; `"enforce"` drops it, so a
-whole chunk is kept or dropped, never part of one.
+whole chunk is kept or dropped, never part of one. `"enforce"` refills by monotonic time, so
+moving the wall clock back admits nothing early.
 
 <CodeOutput>
 
@@ -332,12 +333,21 @@ names in a path match as written.
 
 Matching doesn't change any names. Collected elements keep theirs as written, so one match can
 have children named `title`, `a:title` and `m:title`, and your code has to handle those prefixes.
+An element collected from `namespaces="strict"` events also has `namespaces`, the bindings in
+scope at it, inherited ones included. `xml.attribute(element, namespace, local_name)` reads an
+attribute by namespace URI, whatever its prefix, and `xml.resolve_qname(element, value)` resolves
+a qualified name inside a value, such as `xsi:type="tns:Order"`, to a `QName`, as Effect's
+`Xml.attribute` and `Xml.resolveQName` do. Both return an `Option`: `Some` with the value, or
+`None` for a missing attribute, an invalid name or an undeclared prefix. They
+raise `ValueError` for an element collected without `namespaces="strict"`.
 
 ## Zip and tar
 
 `pyfect.encoding.zip` and `pyfect.encoding.tar` read an archive as a stream of entries, each with a
 header and a `body` stream, and write entries back to archive bytes. Bodies are streamed in both
-directions, so an archive does not have to fit in memory.
+directions, so an archive does not have to fit in memory. `tar.encode(omit_end_of_archive=True)`
+leaves out the two zero blocks that end an archive, for every fragment of a concatenated archive
+but the last.
 
 <include meta='title="archives.py"'>../../snippets/streams/archives.py</include>
 

@@ -90,9 +90,12 @@ and the others ask the user in the terminal; a prompt is an effect, so a handler
 `with_fallback_prompt(prompt)` asks for a flag only when it was left out and the terminal can
 prompt; in a script or a pipe, the flag is required instead.
 
-Prompts read key presses from the `Terminal` service, so a test provides a terminal whose
-user types a fixed string. `terminal.decode` turns the string, escape sequences included,
-into key presses.
+Prompts read key presses from the `Terminal` service, so a test provides
+`testing.TestTerminal.layer()` (with `columns`, `rows` and `open`) and scripts the user:
+`testing.input_text("demo\r")` types text and `testing.input_key("down")` presses a key
+(with `ctrl`, `meta` or `shift`). `testing.terminal_output` gives everything displayed.
+Input ends with the script, so a prompt that still needs input fails with `QuitError`;
+with `open=True` it waits for more until `testing.end_input`.
 
 <include meta='title="test_init.py"'>../../snippets/cli/test_init.py</include>
 

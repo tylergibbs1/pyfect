@@ -46,6 +46,11 @@ transactions use savepoints. A few things work differently than on the other dri
   expose declared types.
 - A failure's `reason` comes from SQLite's primary code, as in Effect. A unique violation
   is a `ConstraintError`, not a `UniqueViolation`.
+- [`sql.batch(...)`](/docs/sql#several-statements-at-once) is one SDK `batch`: a local
+  database runs it in one `BEGIN IMMEDIATE` transaction, and a remote server gets one Hrana
+  batch request, so a failing statement keeps nothing. A client of your own whose SDK object
+  has no `batch` method (the `LibsqlSdkBatch` protocol) runs the statements in a transaction
+  of their own.
 - Streams aren't supported, and `BeginTransaction` is ignored.
 - A local database that can't be opened is a defect, not a `SqlError`.
 - `libsql.layer` opens no connection, as in Effect. A layer for a server that is down builds

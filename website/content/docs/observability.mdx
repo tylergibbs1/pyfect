@@ -31,7 +31,9 @@ The native tracer keeps spans in memory. To export them, install the OpenTelemet
 `resource` names the service; each signal is on once it has somewhere to go: spans with a
 `span_processor`, metrics with a `metric_reader`, logs with a `log_record_processor`. The
 providers flush and shut down when the layer is released, so spans still buffered when the
-program ends are sent.
+program ends are sent. A span made with `sampled=False` is not recorded or exported, whatever
+the SDK's sampler decides; it still carries its parent's trace context, with unsampled flags,
+for propagation.
 
 <include meta='title="otel_sdk.py"'>../../snippets/observability/otel_sdk.py</include>
 
@@ -68,6 +70,15 @@ percent-encoding is a defect here, while the OpenTelemetry bridge's
 as well as the `HttpClient`: provide `otlp_serialization.layer_json` (or `layer_protobuf`).
 `otlp_proxy.layer(base_url=..., headers=...)` mounts the same routes on your `HttpRouter` and
 forwards browser exports to the collector, adding the credentials on the server.
+
+Without a sampler every sampled span is exported. `otlp_tracer.Sampler(ratio)`, passed as
+`tracer_sampler` to `otlp.layer_json`, `layer_protobuf` or `layer` (or as `sampler` to
+`otlp_tracer.make` and `otlp_tracer.layer`), keeps the
+share `ratio` of traces, decided from the trace ID so every span of a trace gets the same
+decision. With `parent_based=True`, the default, a span with a parent follows the parent's
+`sampled` flag and only root spans use `ratio`. A sampler only drops spans: one pyfect left
+unsampled is never exported. `layer_from_config` does not read `OTEL_TRACES_SAMPLER` until
+0.8.0.
 
 ## Metrics
 

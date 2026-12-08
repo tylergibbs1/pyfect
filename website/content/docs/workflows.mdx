@@ -44,8 +44,27 @@ stores, under a name unique in its workflow. pyright checks `execute` against th
 schemas. A replay gets the stored result, so code with side effects (a charge, an email)
 belongs in an activity, and plain code between activities runs again on each replay.
 An activity interrupted by a replay runs again; `activity.retry(times=n)` retries a failed
-one with a fresh attempt, and `activity.idempotency_key(name)` gives a key, stable across
-replays, to send to the system it calls.
+one at once with a fresh attempt (`activity.CurrentAttempt` counts them from 1), and
+`activity.idempotency_key(name)` gives a key, stable across replays, to send to the system
+it calls.
+
+`activity.retry(schedule=..., name=...)` retries on a [schedule](/docs/schedules), and the
+waits are durable: each is a `durable_clock.sleep`, so a wait over 60 seconds suspends the
+workflow instead of holding it in memory. The time of each attempt is stored, so a replay
+steps the schedule at the recorded times, with randomness (`jittered`) seeded from the
+execution and the retry's name, and gets the same delays. `name` identifies the retry in
+the workflow; it defaults to the activity's name, so only an activity may go without one.
+`times`, `while_` and `until` limit it as they do an effect's `.retry`. As there, a
+failure holding a defect is not retried. Effects inside the schedule run again on each
+replay, so read the time from its metadata, not the clock.
+
+<CodeOutput>
+
+<include meta='title="durable_retry.py"'>../../snippets/workflows/durable_retry.py</include>
+
+<include lang="text">../../snippets/workflows/durable_retry.out</include>
+
+</CodeOutput>
 
 Activities run at least once, not exactly once. Only a stored result keeps an activity from
 running again, and a run can stop between an activity's side effect and the save of its

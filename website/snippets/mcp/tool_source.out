@@ -1,0 +1,3 @@
+['divide', 'echo', 'shout']
+[{'type': 'text', 'text': 'HI'}]
+True {'kind': 'failure', 'tag': 'DivideByZero'}

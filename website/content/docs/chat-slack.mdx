@@ -90,6 +90,28 @@ plus `commands` for slash commands. Subscribe it to `message.channels`,
 reply needs the app declared as an agent; without that, the adapter stops setting the
 session status after Slack's first `not_authorized`.
 
+## Metadata, custom senders and blocks
+
+`SlackPostOptions` also sets what a write carries besides its text. `metadata`, a
+`SlackMetadata(event_type, payload)`, is sent as Slack's message metadata on `post` and
+`edit`; every app and member of the workspace can read it, so it holds no secret.
+`slack_chat.metadata(message)` reads it back, and `fetch_message` and `history` ask Slack
+for it. To find out whether a post that failed with `retry == "uncertain"` was made, stamp
+it with metadata that identifies it, then call `SlackChatService.find_posts(thread, stamp,
+after=...)`: the app's own messages whose metadata equals `stamp`, oldest first, from one
+history request with no retry (the replies after `after` in a thread, or the newest messages
+in a channel). Slack's `metadata_too_large` is `TooLarge`.
+
+`author`, a `SlackAuthor(name, icon_url)`, posts under a custom name and avatar (`username`
+and `icon_url` on `post` and a native stream's start; it needs the `chat:write.customize`
+scope). Slack sends such posts with the app's `bot_id` and no `user`.
+`SlackChatService.bot_id` reads the app's `bot_id` from `auth.test`, and
+`slack_chat.normalize(..., bot_id=...)` makes such a message the bot's own (`is_self`).
+`blocks` adds Block Kit blocks after the adapter's own on `post` and `edit`; more than 50
+blocks in all fail `TooLarge` before the call, and an edit without them removes them, so
+scope them to the write that needs them. While `metadata` or non-empty `blocks` are set,
+`chat_markdown.stream` posts and edits instead of streaming natively.
+
 ## Testing
 
 `slack_chat.normalize` and `slack_chat.normalize_interaction` are pure functions from

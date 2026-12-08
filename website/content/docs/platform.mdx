@@ -20,7 +20,10 @@ removed, with everything in it, when its scope closes. `fs.glob` finds the paths
 root that match a pattern (`**` crosses directories, `{a,b}` and `[a-z]` choose, `dot=True`
 includes names starting with `.`). `exclude=` takes patterns of paths to leave out; a
 directory that matches one is not read at all, so excluding `.venv` or `node_modules` saves
-walking them. `pyfect.glob` matches the same patterns against a path string.
+walking them. `pyfect.glob` matches the same patterns against a path string. `fs.copy` copies
+a directory tree with each symbolic link's target as written, so a relative link in the copy
+points into the copy. `fs.remove` removes a file or an empty directory; a directory with entries
+needs `recursive=True`.
 
 Interrupting or timing out a read on a FIFO (named pipe) does not stop that read: it keeps its
 worker thread and the file's descriptor until it ends, and it can take bytes that arrive later,
@@ -32,6 +35,40 @@ positions, so `offset` in `fs.stream` doesn't skip any of its bytes.
 <include meta='title="files.py"'>../../snippets/platform/files.py</include>
 
 <include lang="text">../../snippets/platform/files.out</include>
+
+</CodeOutput>
+
+### Path filters
+
+`pyfect.path_filter` decides which `/`-separated paths to keep from an ordered list of rules,
+without touching the file system, as Effect's `PathFilter`. `path_filter.select(patterns)`
+keeps only what a pattern includes, and a pattern starting with `!` excludes; `make(rules)`
+keeps every path no rule decides. `exclude(pattern)` and `include(pattern)` build rules, with
+a `scope` directory they apply below and a `subtree` that says what matching a directory means
+for what is inside: an exclusion's default, `"barrier"`, excludes everything inside for good,
+as Git does; `"inherit"` lets later rules include paths inside again, as Docker does; an
+inclusion's default, `"self"`, leaves them to their own rules. When several rules match a
+path, the last one wins. `concat` appends one filter's rules to another's, `restrict(a, b)`
+keeps what passes both, and `excludes(filter, path)` and `match(filter, path)` (the deciding
+rule, or `None`) test a path.
+
+`pyfect.ignore_file` reads ignore files into filters, as Effect's `IgnoreFile`:
+`gitignore(text, scope=...)` with Git's rules, a file's `scope` being its directory, and
+`dockerignore(text)` with BuildKit's, which returns a `Result` whose `Err` is a `ParseError`
+for a pattern Docker would read as regular expression syntax. You find and read the files;
+combine several `.gitignore` files with `concat`, from the lowest precedence to the highest.
+
+`fs.glob` takes a filter, or a list of patterns and rules, in place of a pattern string. The
+results are relative to `root` and never `root` itself, a directory is read only where a rule
+could keep something inside, rules see each entry's own type (so `link/` never matches a link),
+and an invalid pattern makes the effect die. Such a filter takes no `exclude` or `dot`; restrict
+it instead. A string pattern keeps its meaning, with `exclude` and `dot`, until 0.8.0.
+
+<CodeOutput>
+
+<include meta='title="path_filters.py"'>../../snippets/platform/path_filters.py</include>
+
+<include lang="text">../../snippets/platform/path_filters.out</include>
 
 </CodeOutput>
 
@@ -87,7 +124,9 @@ lookup fails with a `NotFound` `PlatformError`.
 `process.make(command, args)` describes a process. Running it in a scope starts the process
 and gives a handle whose `stdout` and `stderr` are byte streams and whose `stdin` is a sink.
 As in Node, `stdin` closes as soon as the process exits, before `exit_code` reports the exit,
-and a write still in progress then fails, as does any write after it. When the scope closes, a process still running is killed. The spawner's `string`, `lines`
+and a write still in progress then fails, as does any write after it. `exit_code` fails for a
+process a signal ended; `exit_status` gives `process.Exited(code)` or `process.Signaled(signal)`
+instead. When the scope closes, a process still running is killed. The spawner's `string`, `lines`
 and `stream_lines` start a command, read its output and clean up in one call.
 
 <CodeOutput>
@@ -98,7 +137,10 @@ and `stream_lines` start a command, read its output and clean up in one call.
 
 </CodeOutput>
 
-`pipe_to` feeds one command's output into the next, as `|` does in a shell.
+`pipe_to` feeds one command's output into the next, as `|` does in a shell. An earlier
+command's output that is not piped on is dropped, or fed in the background to the sink given
+for it, so it never fills up and stalls the pipeline. A failure of that sink, or of a stream
+feeding any command's input, fails the pipeline's `exit_code`.
 
 A command can also be a template, written as in a shell: `process.make(["git commit -m ", ""],
 message)` gives its text parts and the values between them, as a tagged template does (on
@@ -127,7 +169,10 @@ script or escape them for `cmd.exe` yourself.
 
 </CodeOutput>
 
-`StdoutConfig` and `StderrConfig` wrap an output option, and `StdinConfig` sets how standard
+`stdin`, `stdout`, `stderr` and `additional_fds` also take an open descriptor of the
+parent's (an `int`), which the child reads or writes directly; the handle's sink for it then
+drains, and its stream is empty. A negative one fails with `BadArgument`, and one that is not open with the spawn's
+`PlatformError`. `StdoutConfig` and `StderrConfig` wrap an output option, and `StdinConfig` sets how standard
 input ends and the `encoding` text written to the handle's `stdin` is encoded with. A
 `DuplexFd` is an extra descriptor both sides read and write, a socket pair; ending its input
 shuts down only the writing half, so the child can still answer on it.
@@ -297,6 +342,7 @@ is virtual, so a test of a five-second timeout finishes at once.
 <include meta='title="test_todos.py"'>../../snippets/platform/test_todos.py</include>
 
 Reference: [`pyfect.file_system`](/docs/reference/file_system),
-[`pyfect.glob`](/docs/reference/glob),
+[`pyfect.glob`](/docs/reference/glob), [`pyfect.path_filter`](/docs/reference/path_filter),
+[`pyfect.ignore_file`](/docs/reference/ignore_file),
 [`pyfect.process`](/docs/reference/process), [`pyfect.http`](/docs/reference/http),
 [`pyfect.platform`](/docs/reference/platform), [`pyfect.net`](/docs/reference/net).

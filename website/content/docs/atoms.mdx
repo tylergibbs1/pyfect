@@ -123,7 +123,10 @@ refresh the query to connect again.
 state to an Effect client and back. `hydration.hydrate(registry, entries)` preloads another
 registry by key before its atoms are read. An effect atom still runs once it is built
 unless it is marked `skip_initial_run=True`, which keeps the hydrated value until the
-atom is refreshed or a dependency changes.
+atom is refreshed or a dependency changes. `registry.has(atom)` (or a serialization key) tells
+whether the registry holds a hydrated or computed value for an atom without reading it or
+running anything. A `with_server_value(read)` callback gets an `atom.ServerValueContext`:
+call it with an atom to read that atom, and its `registry` to ask `has`.
 
 While that first run goes on, the atom shows the hydrated value, and it is not marked
 waiting: `get_result(atom, suspend_on_waiting=True)` returns it at once. A result that

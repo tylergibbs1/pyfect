@@ -50,6 +50,9 @@ only once tool search finds it.
 
 </CodeOutput>
 
+A finish part from `generate_text` or `stream_text` carries Anthropic's refusal category
+and explanation in `metadata["anthropic"]["stopDetails"]`, `None` when Anthropic sends none.
+
 Tools are strict by default on models with structured outputs, and a strict tool's
 parameters can't be recursive. Set `"strict_json_schema": False` in `config`, or annotate
 the tool with `pyfect.ai.tool.Strict` set to `False`, to send such a schema as it is.
@@ -199,7 +202,11 @@ its handler runs, so a replay gets the recorded result, or is told the outcome i
 `prompt.FilePart` values that the model sees instead of the encoded result, such as a
 screenshot. The response keeps the typed result. Anthropic and OpenAI send the parts as
 native content; OpenAI-compatible providers and OpenRouter send them as text, with each
-file replaced by a placeholder.
+file replaced by a placeholder. A handler gets a `tool.HandlerContext` as its second
+argument: `context.preliminary(value)` streams a progress value before the result, and
+`context.model_output(parts)` sets the parts the model sees of this call's final result,
+in place of `to_model_output` and the encoded result. The last call wins; a preliminary
+result or a failure ignores it.
 
 <Diagram name="ai-tool-call" title="The model's tool calls are decoded and handled by the toolkit's handlers, and their results join the response" />
 
@@ -208,6 +215,43 @@ file replaced by a placeholder.
 <include meta='title="tools.py"'>../../snippets/ai/tools.py</include>
 
 <include lang="text">../../snippets/ai/tools.out</include>
+
+</CodeOutput>
+
+## Transcription
+
+`transcription_model.transcribe(recording, language=...)` needs a `TranscriptionModel` and
+turns a `Recording` (a media type and the audio as bytes, base64 text or a `Url`) into a
+`TranscribeResponse`: its `text`, `language`, `duration`, `segments`, `usage` and provider
+`metadata`. `transcription_model.transcribe_live(audio, format=...)` sends a stream of raw
+audio bytes in an `AudioFormat` (`"pcm16"`, `"mulaw"` or `"alaw"`, with its sample rate and
+channels) and gives a stream of `SegmentUpdate`s. An update holds the whole text of its
+segment so far, so keep one entry per `id` and replace it; a segment gets no update after
+one with `final` set. The session lasts as long as the stream, and a dropped connection
+fails it.
+
+`transcription_model.transcribe_live_buffered(audio, format=..., max_duration=...,
+strategy=..., schedule=...)` reconnects instead. It keeps the audio since the last final
+segment, and when a session fails with a retryable `AiError`, opens a new one after the
+schedule's next delay and sends that audio again; the stream fails with the last error once
+the schedule is done. When the buffer would pass `max_duration`, `"sliding"` drops the
+oldest audio and emits an `AudioDiscarded`, and `"error"` fails the stream. Segment ids are
+issued by the buffered stream, so they stay unique across sessions, and times stay
+relative to the start of the audio.
+
+`transcription_model.make(transcribe=..., transcribe_live=...)` builds the service from a
+provider's functions, as here. `pyfect.ai.openai.transcription_model` sends recordings to
+OpenAI's transcriptions endpoint; its `layer_realtime` and `model_realtime` also send live
+audio to a Realtime transcription session over a WebSocket, which commits the tail when the
+audio ends and fails with a retryable `AiError` when transcripts are still due
+`flush_timeout` (30 seconds) later. `pyfect.ai.openrouter.transcription_model` transcribes
+recordings only, and passes a `Url` on for the upstream provider to download.
+
+<CodeOutput>
+
+<include meta='title="transcription.py"'>../../snippets/ai/transcription.py</include>
+
+<include lang="text">../../snippets/ai/transcription.out</include>
 
 </CodeOutput>
 
@@ -427,6 +471,7 @@ Reference: [`pyfect.ai`](/docs/reference/ai),
 [`ag_ui_server`](/docs/reference/ai/ag_ui_server),
 [`ag_ui_schema`](/docs/reference/ai/ag_ui_schema),
 [`tokenizer`](/docs/reference/ai/tokenizer),
+[`transcription_model`](/docs/reference/ai/transcription_model),
 [`pyfect.ai.anthropic`](/docs/reference/ai/anthropic),
 [`pyfect.ai.openai`](/docs/reference/ai/openai),
 [`pyfect.ai.openrouter`](/docs/reference/ai/openrouter),

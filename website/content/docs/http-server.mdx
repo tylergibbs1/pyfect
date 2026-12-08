@@ -95,6 +95,14 @@ answers preflight requests and adds the CORS headers. Each request is logged unl
 and gives them to every request of those routes, removing their `Requires[...]`, as Effect's
 `HttpRouter.provideRequest` (see [Adopting in an asyncio app](/docs/asyncio-apps#routes-mounted-in-the-app)).
 
+W3C baggage is opt-in, as in Effect. `middleware.baggage` (from `pyfect.http`) sets
+`trace_context.CurrentBaggage` from a request's `baggage` header, a mapping of names to
+`BaggageEntry` values; baggage is caller input, so don't trust it. A client made with
+`with_baggage()` sends the current baggage as each request's `baggage` header unless the
+request sets one, and `follow_redirects` drops that header on a hop to another origin, as it
+drops credentials. `trace_context.baggage_from_header` and `baggage_to_header` read and write
+the header text.
+
 <Callout title="serve(middleware=...) can't change the response">
 
 `serve(..., middleware=...)` wraps the whole request, sending included, so the response it
@@ -162,6 +170,21 @@ requests, as with Effect's `fromWebHandler`). Mounted under a path, its route ne
 `router.prefix_route(...)`, which makes the path the app's `root_path`.
 [Adopting in an asyncio app](/docs/asyncio-apps#serving-with-hypercorn) moves such an app to
 pyfect step by step, and [serves over TLS](/docs/asyncio-apps#serving-over-tls).
+
+## Web handlers
+
+`router.to_web_handler(App)` turns the routes into an asyncio handler,
+`async (WebRequest) -> WebResponse`, for a host that speaks Web requests and responses
+(`pyfect.http.web`), as Effect's `HttpRouter.toWebHandler`. It returns a `WebHandlerLayer`
+holding the `handler`, `dispose()`, which releases the layers, and `ready()`. The layers start
+building at once and requests wait for them; await `ready()` before accepting requests, and it
+raises the build's error if the build failed. `web_handler.to_web_handler_layer(app, layer)`
+and `to_web_handler_layer_with` do the same for an app and its layer. Each request runs on its
+own fiber, and its signal interrupts it as a client abort (499).
+
+`web_handler.response_from_web(response)` sends a `WebResponse` from a route, reading its body
+when the response is sent. With `raw=True` a streamed body is handed on as it is: the host's
+reader owns closing it, and the client aborting no longer stops it.
 
 ## WebSockets
 

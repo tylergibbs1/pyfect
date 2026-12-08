@@ -55,7 +55,36 @@ out, and retries a `429` after its `Retry-After`. `client.with_circuit_breaker(b
 gives each origin its own circuit, and `circuit_breaker_classifier` counts timeouts,
 transport errors and 408, 500, 502, 503 and 504 responses as failures and leaves 429s
 to the limiter. Apply the breaker last, after `retry_transient`, so it sees each
-request's final outcome.
+request's final outcome. A failure of the limiter itself, such as its store being
+unreachable, stays a `RateLimiterError`; with `fails_with="HttpClientError"` it is an
+`HttpClientError` whose `TransportError` carries the request and the limiter's error as its
+cause, so `retry_transient` and the breaker treat it as a transport failure.
+
+`retry_transient` sleeps for as long as a `Retry-After` asks. To give up instead when it asks
+for too long, end its schedule with `client.retry_after_at_most(max_delay)`, a predicate for
+`while_`: `retry_transient(schedule=policy.while_(client.retry_after_at_most("30 seconds")))`.
+
+## HTTP servers
+
+`middleware.rate_limit(limiter=..., limit=..., window=..., key=...)` from `pyfect.http`
+charges each request to a key before the app runs. `key` gets the request and returns the
+whole store key (or an effect making it), so prefix it per rule (`login:`): rules that share
+a key share a counter. A request over the quota skips the app and gets `exceeded_response`,
+an empty 429 by default: a function of the `RateLimitExceeded` and the request that returns
+a response, or an effect making one, which may fail with a declared
+[HttpApi](/docs/http-api) error.
+Every response, error responses included, carries `RateLimit-Limit`, `RateLimit-Remaining`
+and `RateLimit-Reset` (seconds, rounded up), and a rejected one `Retry-After`. With several
+`rate_limit` middlewares the headers are those of the rule with the fewest tokens left. A
+failing store or `key` stays in the error channel, as a `RateLimiterError`.
+
+<CodeOutput>
+
+<include meta='title="rate_limit.py"'>../../snippets/http_server/rate_limit.py</include>
+
+<include lang="text">../../snippets/http_server/rate_limit.out</include>
+
+</CodeOutput>
 
 ## Sharing them through Redis
 

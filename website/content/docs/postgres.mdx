@@ -22,7 +22,11 @@ and timeouts, and the session settings. `pg.layer(config)` opens connections as 
 need them and closes them when the layer's scope closes. To read the settings from the
 environment instead, use `pg.layer_config({"url": fx.config.redacted("DATABASE_URL")})`.
 `sql.pool_stats` gives a `PoolStats` snapshot of the sessions (idle, used, pending, `min`,
-`max`); a `make_client` client always reports its one session as used.
+`max`, and `acquiring`, the acquisitions under way); a `make_client` client always reports
+its one session as used. `PgPoolConfig(connect_retry_schedule=...)` retries a checkout whose
+connect failed with a retryable error (a socket error, `connect_timeout`, SQLSTATE class `08`;
+never authentication) on that schedule, within `acquire_timeout`. Statements are never
+replayed.
 
 Put the user name in the URL (`postgres://app@db:5432/app`) or in `PgPoolConfig(username=...)`.
 Without one, the client falls back to the `USER` (or `USERNAME`) environment variable, and
@@ -52,7 +56,12 @@ PostgreSQL or easy to miss:
 A statement's `.stream` is its rows as a `Stream`, read from PostgreSQL as the stream is
 pulled, so an export of millions of rows never holds them all in memory. The stream holds one
 session until it ends. Ending it early, with `take` or by interrupting it (a client that
-hangs up on a streamed HTTP response, for example), cancels the query in PostgreSQL.
+hangs up on a streamed HTTP response, for example), cancels the query in PostgreSQL: once
+the statement has had 10 milliseconds to finish on its own, pyfect sends the cancel and reads
+the rest of the stream to learn whether PostgreSQL confirmed it. A confirmed cancel keeps the
+session in the pool. A session whose cancel was not confirmed is retired: its later
+statements fail with a `ConnectionError`, since the late cancel could hit one of them, and
+the pool replaces it.
 
 <CodeOutput>
 
@@ -108,8 +117,23 @@ driver's error in the reason's `cause`: psycopg's `cause.diag.constraint_name` a
 Each statement's span records `db.namespace`, `server.address` and `server.port` from the
 config's `database` (else `username`, else `postgres`), `host` (else `localhost`) and `port`
 (else 5432), as Effect's driver does. They are not read from `url`, so a client configured by
-URL alone reports the defaults; give `database` and `host` as well, or add the attributes you
-want with `span_attributes`.
+URL alone reports the defaults; give `database` and `host` as well, or set the attributes you
+want with `span_attributes`, which replace the driver's own attributes of the same name.
+
+## Batches and text values
+
+`sql.batch(...)` (see [Several statements at once](/docs/sql#several-statements-at-once))
+sends its statements in one pipeline closed by a single `Sync`, so outside a transaction
+PostgreSQL runs them as one: a failing statement keeps nothing. On a `PgConnection`,
+`batch([pg.BatchStatement(sql, params), ...])` does the same with `$1`-style parameters and
+gives each statement's `Result`; an anonymous record in its results comes back as text.
+`query_text_values(sql, params)`, on a `PgConnection` and on the client, gives a
+`pg.TextResult`: the columns and each value as PostgreSQL's text (`None` for `NULL`),
+skipping psycopg's loaders. The client's runs on the open transaction's session.
+
+A session a `pin` holds that is released inside a transaction it began is closed and
+replaced, so the next checkout never gets that open transaction; a transaction open before
+the pin is still the caller's.
 
 ## LISTEN and NOTIFY
 

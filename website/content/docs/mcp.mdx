@@ -20,7 +20,9 @@ destructive; any other tool is listed as destructive unless annotated otherwise.
 model can read, and any other failure as an internal error that leaks no details. The
 2025 revisions allow only an object as a structured result, so on them, as in Effect, a
 tool whose result is another kind of value, such as a list, sends it as text content only,
-with no `structuredContent` and no output schema in its listing.
+with no `structuredContent` and no output schema in its listing. A tool whose result is
+always absent (no `success=`, which is `S.Void`, or `S.Undefined`) lists no output schema
+and answers with no content; declare `success=S.Null` for a tool whose result is `null`.
 A tool decodes its arguments with its parameters schema as it is, but lists that schema's
 JSON form, as Effect does, so a parameter such as `S.HashSet` is listed as a JSON array yet
 refuses one unless the tool's `parameters=` is wrapped in `S.to_codec_json(...)`.
@@ -39,7 +41,10 @@ It returns when the input ends, so `run_main` exits 0. `mcp_server.layer_stdio(.
 Effect's form: the end of input interrupts the fiber that built the layer, so `.launch()`
 under `run_main` exits 130, as Effect's does. Put the layer below your other layers with
 `layer.provide_merge`. Under `layer.merge` it builds on a fiber of its own, which has finished
-by then, so the program keeps running after the input ends, in Effect as well.
+by then, so the program keeps running after the input ends, in Effect as well. By default
+(`on_stdin_end="drain"`) both answer the requests still running when the input ends, so a
+handler that never completes keeps the server up. With `on_stdin_end="interrupt"` they write
+what is queued, end the output and interrupt those requests, answering none of them.
 
 <Diagram name="mcp-session" title="The client's requests reach the server's toolkit handlers over HTTP or stdio, and each tool call comes back as a structured result" />
 
@@ -196,6 +201,33 @@ changes. The schema can't decode, because text doesn't carry the whole error.
 
 </CodeOutput>
 
+## Tool sources
+
+`mcp_server.tool_source(list=..., call=...)` serves tools the server does not register,
+such as those of another system, listed and called on each request. `list` runs on every
+`tools/list`, with nothing cached, and gives `mcp_schema.Tool` values. `call(name,
+arguments)` gives a `CallToolResult` (or an `InputRequired`) for each name that no tool is
+registered under and that `owns` accepts (every name without `owns`), and fails with
+`NoSuchElementException` for a tool it does not know, which the client gets as an unknown
+tool. The server has no input schema for these tools, so `call` checks its own arguments.
+Middleware runs around both, and visibility checks filter each tool listed.
+`register_tool_source` is the effect form.
+
+The tool error results the server makes carry how it classified them in
+`_meta[mcp_schema.TOOL_ERROR_META_KEY]`, which `mcp_schema.TOOL_ERROR_INFO` decodes:
+`{"kind": "failure"}` for a toolkit tool's declared failure, with its `_tag` as `tag`;
+`{"kind": "invalidInput"}` for arguments that do not decode or a handler's `InvalidParams`
+(from 2025-11-25, where these are results); and `{"kind": "internal"}` otherwise. A result
+a handler marks `isError` itself is not classified.
+
+<CodeOutput>
+
+<include meta='title="tool_source.py"'>../../snippets/mcp/tool_source.py</include>
+
+<include lang="text">../../snippets/mcp/tool_source.out</include>
+
+</CodeOutput>
+
 ## Strict tools
 
 A tool annotated `tool.Strict` lists a closed input schema (`additionalProperties: false`
@@ -288,7 +320,10 @@ retries with its answers, which the handler reads from `McpRequestContext`'s `in
 and `request_state`. Requests go out in 2026-07-28's form, so keys it does not carry (such as a
 URL elicitation's `elicitationId`) are dropped and a malformed one is error -32603. A request whose capabilities the client did not declare gets a 400 with
 error -32021 and the missing `requiredCapabilities`; on earlier revisions a tool's
-`InputRequired` is invalid params. A 2026-07-28 HTTP request must also mirror each parameter
+`InputRequired` is invalid params. A toolkit tool asks the same way when it declares
+`failure=mcp_schema.INPUT_REQUIRED` (or a union holding it) and fails with an
+`InputRequired`; `mcp_schema.MCP_INPUT_REQUEST` is the schema of one keyed request. A
+2026-07-28 HTTP request must also mirror each parameter
 annotated `x-mcp-header` in its `Mcp-Param-<name>` header, plain or as `=?base64?...?=`, or it
 gets a 400 with error -32020 before the tool runs.
 

@@ -236,7 +236,11 @@ example with a schema whose nesting is bounded.
 and writes, in draft 2020-12. Checks become keywords where JSON Schema has one. `S.is_pattern`
 takes a Python `re` pattern, which JSON Schema's ECMAScript `pattern` can't carry, so it writes
 none; `S.is_ecma_pattern` (Effect's `isPattern`) checks with the ECMAScript pattern and writes it.
-`pyfect.json_schema` converts documents to draft-07, draft-04 and OpenAPI.
+`pyfect.json_schema` converts documents to draft-07, draft-04 and OpenAPI, and reads OpenAPI
+3.1 and 3.0 schemas into draft 2020-12 (`from_schema_open_api_3_1`, `from_schema_open_api_3_0`).
+Their unstable `on_reference` callback is called with each `$ref` (and `$dynamicRef` on 3.1)
+the conversion visits, as written, and its keyword, to collect the referenced schemas to
+look up without a second walk.
 `pyfect.schema.representation.from_json_schema_document` goes the other way: it turns a
 JSON Schema document into a schema that validates, and `codegen.Module` writes it out as Python
 source (below).
@@ -295,7 +299,8 @@ parser shares (`S.decode_unknown_sync`, `S.is_`, `S.make`, ...). Importing
 interpreter's results and issues: when its fast check fails, the interpreter reports why.
 `pyfect.schema.aot_compiler.compile(targets)` writes the same code as a module ahead of time, and
 `aot_compiler.build.build(...)` writes one that installs itself, so nothing is generated at run
-time. On a nested struct with ten rows the compiled decoder is about six times faster; an invalid input costs more, since the interpreter then runs to report the issue.
+time. Installing a generated module replaces only the entries of the targets that request an
+operation, and keeps a dependency's entry that is already compiled. On a nested struct with ten rows the compiled decoder is about six times faster; an invalid input costs more, since the interpreter then runs to report the issue.
 
 <CodeOutput>
 
