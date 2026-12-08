@@ -687,6 +687,75 @@ def test_writes_typed_event():
     yield from fx.scoped(fx.gen(body)).pipe(fx.provide(_user_log_layer(handled)))
 
 
+class _ReversedEntries:
+    """A journal whose ``entries`` come in reverse, since journals promise
+    no read order (Effect's ``entries.slice().reverse()``)."""
+
+    def __init__(self, journal: J.EventJournalService) -> None:
+        self._journal = journal
+
+    @property
+    def entries(self) -> fx.Effect[list[Entry], J.EventJournalError]:
+        return self._journal.entries.map(lambda entries: entries[::-1])
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._journal, name)
+
+
+@testing.effect
+def test_replay_rebuilds_fresh_projection():
+    """replay rebuilds a fresh projection from a persisted journal in id order, through compactors, before the layer is ready"""  # noqa: E501
+    # Shared by both logs, like storage persisted across a reload.
+    journal = yield from J.make_memory
+    journal_layer = fx.layer.succeed(
+        J.EventJournal, cast("J.EventJournalService", _ReversedEntries(journal))
+    )
+    handled: list[int] = []
+
+    def record(i: L.HandlerInput[ItemPayload]) -> fx.Effect[None]:
+        return fx.sync(lambda: handled.append(i.payload["item"]))
+
+    item_schema = L.schema(ItemGroup, UncompactedItemGroup)
+
+    def last_only(c: L.Compaction) -> fx.Effect[None]:
+        return c.write(c.events[-1].tag, c.events[-1].payload)
+
+    handlers = _merge(
+        L.group(ItemGroup, lambda h: h.handle(ItemAdded, record)),
+        L.group(UncompactedItemGroup, lambda h: h.handle(ItemObserved, record)),
+        # Spans both groups, so replaying only one of them skips it.
+        L.group_compaction(ItemGroup.add(ItemObserved), last_only),
+    ).pipe(fx.layer.provide(L.layer_registry))
+
+    def make_layer(*, replay: bool = False):
+        return (
+            L.layer(item_schema, handlers, replay=replay)
+            .pipe(fx.layer.provide(journal_layer))
+            .pipe(fx.layer.provide(fx.layer.succeed(L.Identity, test_identity("test"))))
+        )
+
+    yield from fx.scoped(
+        L.EventLog().flat_map(
+            lambda log: log.write_many(
+                [
+                    Ev.Write(ItemAdded, {"list": "a", "item": 1}),
+                    Ev.Write(ItemAdded, {"list": "a", "item": 2}),
+                    Ev.Write(ItemObserved, {"list": "a", "item": 3}),
+                ]
+            )
+        )
+    ).pipe(fx.provide(make_layer()))
+    handled.clear()
+
+    def body():
+        assert handled == [3]
+        log = yield from L.EventLog()
+        yield from log.replay(groups=[ItemGroup])
+        assert handled == [3, 1, 2]
+
+    yield from fx.scoped(fx.gen(body)).pipe(fx.provide(make_layer(replay=True)))
+
+
 def _transaction_then(after: fx.Effect[object]) -> L.Transaction:
     def transaction[A, E, R](effect: fx.Effect[A, E, R], /) -> fx.Effect[A, E, R]:
         return effect.ensuring(after)
@@ -967,6 +1036,64 @@ def test_resumes_remote_changes_from_committed_sequence():
             "offered": [["user-1", "user-2"]],
             "invalidations": 1,
             "handled": ["user-1", "user-2"],
+        }
+
+    yield from fx.scoped(fx.gen(body)).pipe(fx.provide(layer))
+
+
+@testing.effect
+def test_invalidates_entries_another_tab_commits_once():
+    """invalidates entries another tab commits once, without running their handlers"""
+    handled: list[str] = []
+    memory = yield from J.make_memory
+    external = yield from fx.PubSub[Entry].unbounded()
+    journal = _override_journal(memory, external_changes=external.subscribe())
+    layer = fx.layer.merge(
+        _user_log_layer(handled, fx.layer.succeed(J.EventJournal, journal)).pipe(
+            fx.layer.provide(
+                L.group_reactivity(UserGroup, ["users"]).pipe(fx.layer.provide(L.layer_registry))
+            )
+        ),
+        reactivity_layer,
+    )
+
+    def body():
+        registry = yield from L.Registry()
+        reactivity = yield from Reactivity()
+        invalidated = yield from fx.Queue[None].unbounded()
+        invalidations = [0]
+
+        def on_invalidate() -> None:
+            invalidations[0] += 1
+            invalidated.offer_unsafe(None)
+
+        reactivity.register_unsafe(["users"], on_invalidate)
+        sibling = yield from make_compaction_entry({"id": "user-1"})
+        remote_entry = RemoteEntry(remote_sequence=0, entry=sibling)
+
+        # Another tab commits an entry to the shared journal and announces it.
+        yield from memory.write_from_remote(
+            remote_id=J.make_remote_id_unsafe(), entries=[remote_entry], effect=lambda _: fx.void
+        )
+        yield from external.publish(sibling)
+        yield from invalidated.take()
+
+        # The remote then echoes it and disconnects.
+        changes = yield from _changes_queue()
+        yield from changes.offer(remote_entry)
+        yield from changes.fail(EventLogRemoteError(method="changes", cause="offline"))
+        connections = yield from fx.Queue[None].unbounded()
+        yield from registry.register_remote(
+            _remote(lambda **_: connections.offer(None).as_(changes))
+        )
+        yield from connections.take()
+        # The reconnection is a barrier: the echo has been processed.
+        yield from testing.adjust("200 millis")
+        yield from connections.take()
+
+        assert {"invalidations": invalidations[0], "handled": handled} == {
+            "invalidations": 1,
+            "handled": [],
         }
 
     yield from fx.scoped(fx.gen(body)).pipe(fx.provide(layer))

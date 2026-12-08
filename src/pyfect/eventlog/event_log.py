@@ -44,7 +44,7 @@ from pyfect.effect import (
 from pyfect.encoding.schema_binary import to_codec_strict
 from pyfect.errors import TaggedError
 from pyfect.eventlog._compactor import CompactFn, CompactWrite, RegisteredCompactor
-from pyfect.eventlog._conflicts import set_anchor
+from pyfect.eventlog._conflicts import ConflictIndex, set_anchor
 from pyfect.eventlog._identity import Identity, IdentityService
 from pyfect.eventlog._log_compaction import CompactOutcome, CompactResult, LogCompaction
 from pyfect.eventlog._own_acks import OwnAcks
@@ -62,6 +62,7 @@ from pyfect.eventlog.event_journal import (
     RemoteId,
     StoreId,
     WithLock,
+    entry_order,
     make_entry_id_unsafe,
 )
 from pyfect.eventlog.event_log_encryption import EventLogEncryption
@@ -782,6 +783,13 @@ class EventLogDestroyedError(TaggedError):
     so it can never be in sync."""
 
 
+def _replay_unsupported(
+    groups: Sequence[EventGroup[AnyEvent]] | None,
+) -> Effect[None, EventJournalError]:
+    del groups
+    return die(NotImplementedError("This EventLogService was built without replay"))
+
+
 class EventLogService:
     """What an event log does (Effect's ``EventLog`` service)."""
 
@@ -794,8 +802,12 @@ class EventLogService:
         compact: Callable[
             [RemoteId | None], Effect[list[CompactOutcome], EventJournalError | EventLogRemoteError]
         ],
+        *,
+        replay: Callable[[Sequence[EventGroup[AnyEvent]] | None], Effect[None, EventJournalError]]
+        | None = None,
     ) -> None:
         self._write_events = write_events
+        self._replay = replay or _replay_unsupported
         self._compact = compact
         self.entries = entries
         self.destroy = destroy
@@ -806,6 +818,19 @@ class EventLogService:
         A remote that cannot tell its latest sequence is only uploaded to. Fails
         with ``EventLogDestroyedError`` once ``destroy`` has run on this log; a
         journal destroyed directly, not through the log, is not noticed."""
+
+    def replay(
+        self, *, groups: Sequence[EventGroup[AnyEvent]] | None = None
+    ) -> Effect[None, EventJournalError]:
+        """Run the registered handlers over the journal, or only over the
+        events of ``groups``, to rebuild a projection, writing nothing to the
+        journal or a remote. Entries are applied as a new replica applies one
+        remote batch: compacted, in id order, with no conflicts, under the
+        journal lock and in one ``HandlerTransaction``. Compactors that also
+        cover events outside ``groups`` are skipped. Handler and decode
+        failures are defects. The projection must start empty, or
+        accumulating handlers apply every entry again."""
+        return self._replay(groups)
 
     def compact(
         self, *, remote_id: RemoteId | None = None
@@ -844,28 +869,30 @@ class EventLog(Tag[EventLogService], key="effect/eventlog/EventLog"):
     """The event log."""
 
 
-def _compact_remote(
+def _compact(
     compactors: Mapping[str, RegisteredCompactor],
-) -> Callable[[Sequence[RemoteEntry]], Effect[list[Entry], Any]]:
-    """Run the compactors over a remote batch, anchoring each output to its
-    source entry."""
+) -> Callable[[Sequence[Entry], frozenset[str] | None], Effect[list[Entry], Any]]:
+    """Run the compactors over ``input``, anchoring each output to its
+    source entry. With ``selected`` event tags, a compactor covering events
+    outside them would see a partial group, so its entries pass through."""
 
-    def compact_remote(remote_entries: Sequence[RemoteEntry]) -> Effect[list[Entry], Any]:
-        # The journal sorts the batch by anchor, so output order is irrelevant.
+    def compact(
+        input: Sequence[Entry], selected: frozenset[str] | None
+    ) -> Effect[list[Entry], Any]:
+        # Callers sort the output by anchor, so output order is irrelevant.
         def body():
             output: list[Entry] = []
             inputs: dict[bytes, Entry] = {}
             output_counts: dict[int, int] = {}
             compactable: dict[int, tuple[CompactFn, list[Entry]]] = {}
-            for remote_entry in remote_entries:
-                entry = remote_entry.entry
+            for entry in input:
                 inputs[entry.id] = entry
                 compactor = compactors.get(entry.event)
-                if compactor is None:
+                if compactor is None or (selected is not None and not compactor.events <= selected):
                     output.append(entry)
                     continue
                 compactable.setdefault(id(compactor), (compactor.effect, []))[1].append(entry)
-            for compact, entries in compactable.values():
+            for effect, entries in compactable.values():
 
                 def write(
                     entry: Entry, source: Entry | None, entries: list[Entry] = entries
@@ -883,12 +910,12 @@ def _compact_remote(
 
                     return sync(record)
 
-                yield from compact(entries, write)
+                yield from effect(entries, write)
             return output
 
         return gen(body)
 
-    return compact_remote
+    return compact
 
 
 type _Upload = Callable[
@@ -979,6 +1006,108 @@ def _synced(
     return suspend(lambda: for_each(list(registry.remotes.values()), sync_remote).as_void())
 
 
+def _log_replay(
+    registry: RegistryService,
+    store_id: StoreId,
+    identity: IdentityService,
+    reactivity: ReactivityService,
+    effect: str,
+) -> Callable[[Sequence[EntryWithConflicts]], Effect[None, object]]:
+    return make_replay_from_remote(
+        handlers=registry.handlers,
+        store_id=store_id,
+        identity=identity,
+        reactivity=reactivity,
+        reactivity_keys=registry.reactivity_keys,
+        log_annotations={"service": "EventLog", "effect": effect},
+    )
+
+
+def _invalidate_all(
+    reactivity: ReactivityService, keys: Mapping[str, Sequence[str]]
+) -> Callable[[Sequence[Entry]], Effect[None]]:
+    def invalidate_all(entries: Sequence[Entry]) -> Effect[None]:
+        def body():
+            for entry in entries:
+                yield from _invalidate_entry(reactivity, keys, entry)
+
+        return gen(body)
+
+    return invalidate_all
+
+
+def _compact_remote(
+    compact: Callable[[Sequence[Entry], frozenset[str] | None], Effect[list[Entry], Any]],
+) -> Callable[[Sequence[RemoteEntry]], Effect[list[Entry], Any]]:
+    return lambda remote_entries: compact([item.entry for item in remote_entries], None)
+
+
+def _ignore_entries(entries: Sequence[Entry]) -> Effect[None]:
+    del entries
+    return succeed(None)
+
+
+def _invalidate_external(
+    journal: EventJournalService,
+    reactivity: ReactivityService,
+    invalidate_all: Callable[[Sequence[Entry]], Effect[None]],
+) -> Effect[None, Never, Scope]:
+    """Invalidates the entries other journals on the same storage commit,
+    without running their handlers, which already ran in the committing
+    tab."""
+    external_changes = journal.external_changes
+    if external_changes is None:
+        return succeed(None)
+
+    def body():
+        subscription = yield from external_changes
+        yield from (
+            subscription.take_all()
+            .flat_map(lambda entries: reactivity.with_batch(invalidate_all(entries)))
+            .forever()
+            .fork_scoped()
+        )
+
+    return gen(body)
+
+
+def _replayer(
+    *,
+    journal: EventJournalService,
+    registry: RegistryService,
+    compact: Callable[[Sequence[Entry], frozenset[str] | None], Effect[list[Entry], Any]],
+    replay_batch: Callable[[Sequence[EntryWithConflicts]], Effect[None, object]],
+    transaction: Transaction,
+    with_lock: WithLock,
+    reactivity: ReactivityService,
+) -> Callable[[Sequence[EventGroup[AnyEvent]] | None], Effect[None, EventJournalError]]:
+    """``EventLogService.replay``: the journal's entries of the groups'
+    events, compacted, applied as one remote batch with no conflicts."""
+
+    def replay(groups: Sequence[EventGroup[AnyEvent]] | None) -> Effect[None, EventJournalError]:
+        tags = None if groups is None else frozenset(tag for g in groups for tag in g.events)
+
+        def body():
+            stored = yield from journal.entries
+            # The journal promises no read order, and compactors expect id order.
+            entries = sorted(
+                (entry for entry in stored if tags is None or entry.event in tags),
+                key=entry_order,
+            )
+            if registry.compactors:
+                entries = yield from compact(entries, tags)
+            if not entries:
+                return
+            # With no stored entries, the index only sorts by anchor.
+            yield from transaction(replay_batch(ConflictIndex(entries).to_batch())).or_die()
+
+        # Outside the lock, so queries re-run after the handler transaction
+        # and the journal lock is released.
+        return reactivity.with_batch(with_lock(gen(body)))
+
+    return replay
+
+
 def _make():
     store_id = yield from CurrentStoreId()
     identity = yield from Identity()
@@ -986,24 +1115,13 @@ def _make():
     registry = yield from Registry()
     reactivity = yield from Reactivity()
     transaction = yield from HandlerTransaction()
-    replay_from_remote = make_replay_from_remote(
-        handlers=registry.handlers,
-        store_id=store_id,
-        identity=identity,
-        reactivity=reactivity,
-        reactivity_keys=registry.reactivity_keys,
-        log_annotations={"service": "EventLog", "effect": "writeFromRemote"},
-    )
+    replay_from_remote = _log_replay(registry, store_id, identity, reactivity, "writeFromRemote")
     with_lock = journal.with_lock(store_id)
+    invalidate_all = _invalidate_all(reactivity, registry.reactivity_keys)
+    compact = _compact(registry.compactors)
 
-    def invalidate_all(entries: Sequence[Entry]) -> Effect[None]:
-        def body():
-            for entry in entries:
-                yield from _invalidate_entry(reactivity, registry.reactivity_keys, entry)
-
-        return gen(body)
-
-    compact_remote = _compact_remote(registry.compactors)
+    # The tab that committed a duplicate already announced it.
+    invalidate_duplicates = invalidate_all if journal.external_changes is None else _ignore_entries
     own_acks = OwnAcks()
     upload_to = _uploader(journal, identity, store_id, with_lock, own_acks)
     log_compaction = LogCompaction(journal, store_id, identity, registry.compactors)
@@ -1023,11 +1141,11 @@ def _make():
                 written = journal.write_from_remote(
                     remote_id=remote.id,
                     entries=entries,
-                    compact=compact_remote if registry.compactors else None,
+                    compact=_compact_remote(compact) if registry.compactors else None,
                     # A failed batch is not committed, so the remote
                     # redelivers it on retry.
                     effect=lambda batch: transaction(replay_from_remote(batch)).or_die(),
-                ).flat_map(invalidate_all)
+                ).flat_map(invalidate_duplicates)
                 # Outside the lock, so queries re-run after the journal
                 # transaction commits.
                 yield from reactivity.with_batch(with_lock(written))
@@ -1088,6 +1206,7 @@ def _make():
 
         return gen(body)
 
+    yield from _invalidate_external(journal, reactivity, invalidate_all)
     yield from registry.handle_remote(run_remote)
     return EventLogService(
         write_events,
@@ -1104,6 +1223,15 @@ def _make():
         lambda remote_id: suspend(
             lambda: log_compaction.compact(list(registry.remotes.values()), remote_id)
         ),
+        replay=_replayer(
+            journal=journal,
+            registry=registry,
+            compact=compact,
+            replay_batch=_log_replay(registry, store_id, identity, reactivity, "replay"),
+            transaction=transaction,
+            with_lock=with_lock,
+            reactivity=reactivity,
+        ),
     )
 
 
@@ -1117,22 +1245,42 @@ layer_event_log: Layer[EventLog | Registry, Never, EventJournal | Identity] = (
 
 @overload
 def layer[E = Never](
-    schema: EventLogSchema[EventGroup[AnyEvent]], handlers: Layer[Never, E, Registry | EventLog]
+    schema: EventLogSchema[EventGroup[AnyEvent]],
+    handlers: Layer[Never, E, Registry | EventLog],
+    *,
+    replay: bool = False,
 ) -> Layer[EventLog | Registry, E, EventJournal | Identity]: ...
 @overload
 def layer[E = Never, R = Never](
-    schema: EventLogSchema[EventGroup[AnyEvent]], handlers: Layer[Never, E, R | Registry | EventLog]
+    schema: EventLogSchema[EventGroup[AnyEvent]],
+    handlers: Layer[Never, E, R | Registry | EventLog],
+    *,
+    replay: bool = False,
 ) -> Layer[EventLog | Registry, E, R | EventJournal | Identity]: ...
 def layer[E = Never, R = Never](
-    schema: EventLogSchema[EventGroup[AnyEvent]], handlers: Layer[Never, E, R | Registry | EventLog]
+    schema: EventLogSchema[EventGroup[AnyEvent]],
+    handlers: Layer[Never, E, R | Registry | EventLog],
+    *,
+    replay: bool = False,
 ) -> Layer[EventLog | Registry, E, R | EventJournal | Identity]:
     """The event log of ``schema`` with the group ``handlers`` (layers of
     ``group``), which get the log's ``Registry`` (and ``EventLog``): the
     result needs what else they need (Effect's ``Exclude<R, EventLog |
-    Registry>``)."""
+    Registry>``).
+
+    With ``replay``, the layer runs ``EventLogService.replay`` before it is
+    ready, so remotes and writers provided on top of it start afterwards. Use
+    it only for projections that start empty, such as in-memory ones: a
+    persisted one would apply every entry again on each start. ``handlers``
+    is built before the replay, so events it writes or remotes it registers
+    are applied twice; provide them on top of the result. A journal failure
+    dies."""
     require_layer(handlers, "handlers")
     del schema
-    return handlers.pipe(provide_merge(layer_event_log))
+    log = handlers.pipe(provide_merge(layer_event_log))
+    if not replay:
+        return log
+    return log.tap(lambda services: services.get(EventLog).replay().or_die())
 
 
 class WriteClient(Protocol):

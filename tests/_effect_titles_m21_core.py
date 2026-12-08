@@ -7,9 +7,4 @@ Only this area's packages edit this file: each deletes the titles it ports.
 
 from __future__ import annotations
 
-TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/eventlog/EventLog.test.ts": (
-        "replay rebuilds a fresh projection from a persisted journal in id order, through compactors, before the layer is ready",  # noqa: E501
-        "invalidates entries another tab commits once, without running their handlers",
-    ),
-}
+TITLES: dict[str, tuple[str, ...]] = {}
