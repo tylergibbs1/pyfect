@@ -10,7 +10,7 @@ Omitted, with the reason:
   owned by a streamed body``: a Python body is pulled only when read, so
   there is no buffered unread state; the abort of an unread body is
   covered by ``an abort before the body is read ...`` below.
-- ``a failing layer rejects every request without an unhandled
+- ``a failing layer rejects ready and every request without an unhandled
   rejection``: ported without the unhandled-rejection listener, which
   asyncio has no equivalent of (an unretrieved task exception is logged,
   not raised).
@@ -443,8 +443,30 @@ def test_builds_the_layer_when_the_handler_is_created() -> None:
     assert _aio(main) == "420"
 
 
-def test_a_failing_layer_rejects_every_request() -> None:
-    """a failing layer rejects every request without an unhandled rejection"""
+def test_ready_and_early_requests_wait_for_an_asynchronous_layer_build() -> None:
+    """ready and early requests wait for an asynchronous layer build"""
+
+    async def main() -> str:
+        gate: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        made = to_web_handler_layer(
+            Value420().map(lambda value: server_response.text(str(value))),
+            layer.effect(Value420, effect.try_async(lambda: gate).map(lambda _: 420).or_die()),
+        )
+        readied = asyncio.ensure_future(made.ready())
+        response = asyncio.ensure_future(made.handler(_request()))
+        await asyncio.sleep(0)
+        assert not readied.done()
+        gate.set_result(None)
+        await readied
+        text = await (await response).text()
+        await made.dispose()
+        return text
+
+    assert _aio(main) == "420"
+
+
+def test_a_failing_layer_rejects_ready_and_every_request() -> None:
+    """a failing layer rejects ready and every request without an unhandled rejection"""
     error = ValueError("boom")
 
     async def main() -> list[BaseException]:
@@ -453,6 +475,10 @@ def test_a_failing_layer_rejects_every_request() -> None:
         )
         await asyncio.sleep(0)
         rejected: list[BaseException] = []
+        try:
+            await made.ready()
+        except ValueError as raised:
+            rejected.append(raised)
         for _ in range(2):
             try:
                 await made.handler(_request())
@@ -460,7 +486,7 @@ def test_a_failing_layer_rejects_every_request() -> None:
                 rejected.append(raised)
         return rejected
 
-    assert _aio(main) == [error, error]
+    assert _aio(main) == [error, error, error]
 
 
 # --- fromWebHandler -------------------------------------------------------------

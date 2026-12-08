@@ -13,8 +13,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     ),
     "effect/test/http/HttpEffect.test.ts": (
         "runs a failing pre-response handler once and sends a 500 when the %s",
-        "ready and early requests wait for an asynchronous layer build",
-        "a failing layer rejects ready and every request without an unhandled rejection",
     ),
     "effect/test/http/HttpMiddleware.test.ts": (
         "admits requests within the quota and rejects the rest without running the app",

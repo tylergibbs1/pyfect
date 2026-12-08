@@ -375,14 +375,20 @@ def to_web_handler[E](
     return to_web_handler_with(Context.empty())(app, middleware)
 
 
+async def _built() -> None:
+    """``WebHandlerLayer.ready`` of a handler made without a build to wait for."""
+
+
 @dataclass(frozen=True, slots=True)
 class WebHandlerLayer:
-    """A handler whose services a layer built, and ``dispose`` releasing
-    them."""
+    """A handler whose services a layer built, ``dispose`` releasing them
+    and ``ready`` waiting for the build."""
 
     handler: WebHandler
     dispose: Callable[[], asyncio.Future[None]]
     """Release the services; calls while releasing share one future."""
+    ready: Callable[[], Awaitable[None]] = _built
+    """Wait until the handler is installed; raises the build's error if it failed."""
 
 
 async def _settled(closing: Awaitable[Exit[None, Never]]) -> None:
@@ -397,9 +403,9 @@ def to_web_handler_layer_with[E, LE](
     memo_map: MemoMap | None = None,
 ) -> WebHandlerLayer:
     """Build ``layer`` now (on the running loop), then handle requests with
-    the app ``to_handler`` makes of its services. If the build fails, every
-    request raises its error. Handlers built with one ``memo_map`` share
-    the layers they have in common."""
+    the app ``to_handler`` makes of its services. Requests and ``ready()``
+    wait for the build; if it fails, they raise its error. Handlers built
+    with one ``memo_map`` share the layers they have in common."""
     require_layer(layer, "layer")
     scope = CloseableScope()
 
@@ -416,11 +422,17 @@ def to_web_handler_layer_with[E, LE](
     building = asyncio.ensure_future(await_fiber(built))
     disposing: list[asyncio.Future[None]] = []
 
-    async def handler(request: WebRequest, extra: Context[Any] | None = None) -> WebResponse:
+    async def installed() -> WebHandler:
         exit = await await_uncancelled(building)
         if not isinstance(exit, Success):
             raise exit.cause.raisable()
-        return await exit.value(request, extra)
+        return exit.value
+
+    async def ready() -> None:
+        await installed()
+
+    async def handler(request: WebRequest, extra: Context[Any] | None = None) -> WebResponse:
+        return await (await installed())(request, extra)
 
     def dispose() -> asyncio.Future[None]:
         if not disposing:
@@ -428,7 +440,7 @@ def to_web_handler_layer_with[E, LE](
             disposing.append(asyncio.ensure_future(_settled(closing)))
         return disposing[0]
 
-    return WebHandlerLayer(handler, dispose)
+    return WebHandlerLayer(handler, dispose, ready)
 
 
 def to_web_handler_layer[E, LE](
