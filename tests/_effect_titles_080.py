@@ -8,6 +8,24 @@ pyfect keeps its own tests of the 0.7.x behaviour until then.
 from __future__ import annotations
 
 TITLES: dict[int, dict[str, tuple[str, ...]]] = {
+    # Effect 4.2.0's YAML parser rejects text pyfect's 0.7.x `parse` reads (content after a
+    # quoted key, flow indicators in plain flow scalars, tabs after a dash, tags, merges past
+    # 100,000 copied keys, nesting past 1000) and resolves plain scalars case-sensitively
+    # (`tRuE` is a string), so a document that parses today could fail or change.
+    10149: {
+        "effect/test/encoding/Yaml.test.ts": (
+            "rejects block keys with content after their closing quote",
+            "rejects %s with parse and parseAll",
+            "rejects an empty key without a value",
+            "resolves plain scalars with the core schema",
+            "rejects a tab before a %s",
+            "rejects a sequence on the %s",
+            "rejects a document whose merges copy more than 100,000 keys",
+            "rejects content that does not match %s in %j",
+            "counts a sequence item's mapping before its first value",
+            "rejects deeper %s nesting",
+        ),
+    },
     10818: {
         "effect/test/workflow/Workflow.test.ts": (
             "captures compensation defects in Complete results by default",

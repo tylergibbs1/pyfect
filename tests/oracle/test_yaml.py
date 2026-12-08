@@ -4,7 +4,7 @@ Effect test title; an ``it.each`` table is a parametrized test."""
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -760,3 +760,43 @@ def test_merge_and_indentation_errors_give_effect_s_message(source: str, message
     with pytest.raises(ValueError) as raised:
         yaml.parse(source)
     assert str(raised.value) == message
+
+
+# Effect 4.2.1 titles the 0.7.x parser already meets.
+
+
+def test_merges_within_the_budget():
+    """merges within the budget"""
+    keys = ", ".join(f"k{i}: {i}" for i in range(50))
+    lines = [f"base: &base {{{keys}}}", *(f"m{i}: {{<<: *base}}" for i in range(500))]
+    result = cast("dict[str, dict[str, int]]", yaml.parse("\n".join(lines) + "\n"))
+    assert len(result["m499"]) == 50
+
+
+def test_keeps_ampersands_inside_plain_scalars():
+    """keeps ampersands inside plain scalars"""
+    assert yaml.parse("a: x &\nb: [y &]\n") == {"a": "x &", "b": ["y &"]}
+
+
+def test_keeps_exclamation_marks_inside_plain_scalars():
+    """keeps exclamation marks inside plain scalars"""
+    assert yaml.parse("a: x!y\nb: hello!\n") == {"a": "x!y", "b": "hello!"}
+
+
+def _flow(depth: int) -> str:
+    return "[" * depth + "]" * depth
+
+
+def _block(depth: int) -> str:
+    return "\n".join(f"{' ' * i}k:" for i in range(depth))
+
+
+@pytest.mark.parametrize("nested", [_flow, _block], ids=["flow", "block"])
+def test_allows_1000_nested_collections(nested: Any):
+    """allows 1000 nested %s collections"""
+    yaml.parse(nested(1000))
+
+
+def test_parses_a_dash_followed_by_content_or_a_key_s_colon():
+    """parses a dash followed by content or a key's colon"""
+    assert yaml.parse("a: {-: [-1, -x, b - c]}\n") == {"a": {"-": [-1, "-x", "b - c"]}}
