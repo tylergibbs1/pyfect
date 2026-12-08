@@ -105,6 +105,77 @@ def test_a_file_that_leaves_a_signal_handler_installed_fails_naming_the_signal(
     result.stdout.fnmatch_lines(["*this file left signal handlers (SIGUSR1) changed*"])
 
 
+_CONTEXT_VAR = """
+import contextvars
+
+import pytest
+
+flag = contextvars.ContextVar("pyfect_test_flag", default=None)
+counter = contextvars.ContextVar("pyfect_test_counter")
+counter.set(0)
+
+{tests}
+"""
+
+
+def test_a_file_that_leaves_a_context_var_set_fails_naming_the_test(pytester: pytest.Pytester):
+    # PR #469: a test set a ContextVar in the test thread's own context, and the tests after it
+    # in the same process saw the value, so they failed in some random orders only.
+    pytester.makepyfile(
+        test_leak=_CONTEXT_VAR.format(
+            tests="""
+def test_sets():
+    flag.set("left")
+    counter.set(1)
+
+def test_reads():
+    assert flag.get() == "left"
+"""
+        ),
+        test_after=_CONTEXT_VAR.format(tests="def test_reads():\n    assert counter.get() == 0\n"),
+    )
+    result = pytester.runpytest_subprocess("-p", "_parallel", "-p", "no:randomly")
+    result.assert_outcomes(passed=3, errors=1)
+    result.stdout.fnmatch_lines(
+        [
+            (
+                "*this file left contextvars [[]pyfect_test_counter (set by test_sets), "
+                "pyfect_test_flag (set by test_sets; unset before, so it stays set)[]] changed; "
+                "it is put back now*"
+            )
+        ]
+    )
+
+
+def test_a_file_that_sets_context_vars_in_a_copied_context_or_resets_them_passes(
+    pytester: pytest.Pytester,
+):
+    pytester.makepyfile(
+        test_copied=_CONTEXT_VAR.format(
+            tests="""
+def test_copies():
+    contextvars.copy_context().run(flag.set, "inside")
+    assert flag.get() is None
+
+def test_resets():
+    token = counter.set(5)
+    counter.reset(token)
+
+@pytest.fixture(scope="module")
+def shared():
+    token = flag.set("module")
+    yield
+    flag.reset(token)
+
+def test_in_a_module_fixture(shared):
+    assert flag.get() == "module"
+"""
+        )
+    )
+    result = pytester.runpytest_subprocess("-p", "_parallel", "-p", "no:randomly")
+    result.assert_outcomes(passed=3)
+
+
 def test_a_quiet_random_parallel_run_prints_the_seed_that_repeats_it(pytester: pytest.Pytester):
     # CI runs with -q on top of addopts' -q, where pytest drops the header randomly prints in.
     pytester.makepyfile(test_some=_independent(3))

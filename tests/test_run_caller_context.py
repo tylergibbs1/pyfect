@@ -320,8 +320,12 @@ def test_a_forked_fiber_set_runner_reads_its_callers_context() -> None:
                 release.set()
         caller.join(5)
 
-    request_id.set("driver")
-    fx.run_blocking(fx.scoped(program))
+    def driver() -> None:
+        request_id.set("driver")
+        fx.run_blocking(fx.scoped(program))
+
+    # In a context of its own: ``request_id`` must not stay set for the tests after this one.
+    contextvars.Context().run(driver)
     assert seen.values == _expected("caller", waits=True)
 
 

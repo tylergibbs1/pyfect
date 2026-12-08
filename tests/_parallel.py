@@ -2,7 +2,9 @@
 
 - Each test file starts from the process state the last one found: environment, working
   directory, ``sys.path``, signal handlers, the root logger and the default socket timeout are
-  put back after every file, and a file that changed one fails, naming it (CLAUDE.md).
+  put back after every file, and a file that changed one fails, naming it (CLAUDE.md). So does
+  a file that leaves a ``ContextVar`` set in the main thread's context, naming the tests whose
+  body set it: every later test in the process would run with that value.
 - A random order run prints its seed at every verbosity.
 - A module marked ``in_order`` (ports of describe blocks whose tests share state in file order,
   as vitest runs them) keeps its order under pytest-randomly and runs on one worker.
@@ -18,6 +20,7 @@ the marks are dropped without a word. The scheduler works from test ids and file
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import logging
 import os
@@ -25,7 +28,7 @@ import re
 import signal
 import socket
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -219,11 +222,62 @@ PARTS = (
 )
 
 
+type _ContextValues = dict[contextvars.ContextVar[Any], object]
+
+
+def _context_values() -> _ContextValues:
+    return dict(contextvars.copy_context().items())
+
+
+def _changed_vars(
+    before: _ContextValues, after: _ContextValues
+) -> list[contextvars.ContextVar[Any]]:
+    """The variables set to another value, by identity: a value's ``==`` may be anything."""
+    missing = object()
+    changed = [var for var, value in after.items() if before.get(var, missing) is not value]
+    return sorted(changed, key=lambda var: var.name)
+
+
+_set_by: dict[contextvars.ContextVar[Any], list[str]] = {}
+"""The tests of the running file whose body left each variable set to a new value."""
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Generator[None]:
+    before = _context_values()
+    try:
+        yield
+    finally:
+        for var in _changed_vars(before, _context_values()):
+            _set_by.setdefault(var, []).append(item.name)
+
+
+def _put_back_context(before: _ContextValues) -> str | None:
+    """The variables the file left set in the main thread's context, and the tests whose body
+    set each. One that had a value gets it back; one that had none can't be unset again."""
+    changed = _changed_vars(before, _context_values())
+    for var in changed:
+        if var in before:
+            var.set(before[var])
+    if not changed:
+        return None
+
+    def described(var: contextvars.ContextVar[Any]) -> str:
+        notes = [f"set by {', '.join(_set_by[var])}"] if var in _set_by else []
+        if var not in before:
+            notes.append("unset before, so it stays set")
+        return var.name + (f" ({'; '.join(notes)})" if notes else "")
+
+    return f"contextvars [{', '.join(map(described, changed))}]"
+
+
 @pytest.fixture(autouse=True, scope="module")
 def process_state_is_put_back() -> Iterator[None]:
     """The state every test file starts from, put back after it; a file that left a change
     fails here (CLAUDE.md, "Tests run in parallel")."""
     saved = [(part, part.read()) for part in PARTS]
+    context = _context_values()
+    _set_by.clear()
     yield
     changed: list[str] = []
     for part, before in saved:
@@ -231,5 +285,12 @@ def process_state_is_put_back() -> Iterator[None]:
         if after != before:
             changed.append(part.describe(before, after))
             part.restore(before)
+    hint = ""
+    if left := _put_back_context(context):
+        changed.append(left)
+        hint = (
+            " (set a variable inside contextvars.copy_context().run(...), or reset it with the "
+            "token set() returns)"
+        )
     if changed:
-        pytest.fail(f"this file left {', '.join(changed)} changed; it is put back now")
+        pytest.fail(f"this file left {', '.join(changed)} changed; it is put back now{hint}")
