@@ -171,6 +171,7 @@ EXPECTED: dict[str, tuple[Variance, ...]] = {
     "pyfect.crypto.schema.Getter": ("out", "in", "out"),
     "pyfect.crypto.signature.Ecdsa": ("out",),
     "pyfect.crypto.signature.KeyPair": ("inv",),
+    "pyfect.crypto.signature.MlDsa": ("out",),
     "pyfect.crypto.signature.PrivateKey": ("inv",),
     "pyfect.crypto.signature.PublicKey": ("inv",),
     "pyfect.effect.TagLike": ("inv", "out"),

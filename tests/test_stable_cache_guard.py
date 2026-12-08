@@ -53,6 +53,7 @@ FUNCTOOLS_CACHES_ALLOWED = {
     "_whatwg_url/_unicode.py::_tables",
     "_whatwg_url/_unicode.py::compositions",
     "case.py::_defaults",
+    "crypto/_subtle.py::_ml_dsa_classes",
     "chat/slack/_emoji.py::_table",
     "cluster/runner.py::_key_hash",
     "date_time/_intl/_data.py::_diff",

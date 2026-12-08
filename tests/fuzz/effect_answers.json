@@ -349,7 +349,13 @@ null
 [
 "ini",
 "'[]'\n'[1,[2,null]]'\n'{\"a\":1}'=x\n['{}']\nk=1",
-null
+{
+"": true,
+"1,2,": true,
+"[object Object]": {
+"k": "1"
+}
+}
 ],
 [
 "ini",
