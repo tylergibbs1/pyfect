@@ -108,8 +108,8 @@
     "sha256": "e81af303146ca172b470847a6b80ce8e833082ba10502ba944456b7ef8a02c75"
   },
   "eventlog": {
-    "date": "2026-11-24",
-    "sha256": "e8b6e99cf136b3319f1962a9900a7227db705f7a9127bf4c2faffc3c9c541326"
+    "date": "2026-12-08",
+    "sha256": "29f4e05f6a10aefc16a60535af2cd7d92b6d99fd4e0c8edff644c6dc98c2e596"
   },
   "eventlog-upgrade": {
     "date": "2026-11-25",

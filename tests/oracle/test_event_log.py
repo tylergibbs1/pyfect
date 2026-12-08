@@ -40,6 +40,7 @@ from pyfect.eventlog.event_log_remote import (
 )
 from pyfect.layer import Layer
 from pyfect.logger._refs import CurrentLogAnnotations
+from pyfect.pubsub import Subscription
 from pyfect.reactivity import Reactivity
 from pyfect.reactivity import layer as reactivity_layer
 from pyfect.rpc import test as rpc_test
@@ -702,6 +703,22 @@ class _ReversedEntries:
         return getattr(self._journal, name)
 
 
+class _SharedStorage:
+    """A journal whose storage another tab shares, announcing that tab's
+    commits on ``external`` (Effect's ``{ ...memory, externalChanges }``)."""
+
+    def __init__(self, journal: J.EventJournalService, external: fx.PubSub[Entry]) -> None:
+        self._journal = journal
+        self._external = external
+
+    @property
+    def external_changes(self) -> fx.Effect[Subscription[Entry], Never, fx.Scope]:
+        return self._external.subscribe()
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._journal, name)
+
+
 @testing.effect
 def test_replay_rebuilds_fresh_projection():
     """replay rebuilds a fresh projection from a persisted journal in id order, through compactors, before the layer is ready"""  # noqa: E501
@@ -1047,7 +1064,7 @@ def test_invalidates_entries_another_tab_commits_once():
     handled: list[str] = []
     memory = yield from J.make_memory
     external = yield from fx.PubSub[Entry].unbounded()
-    journal = _override_journal(memory, external_changes=external.subscribe())
+    journal = cast("J.EventJournalService", _SharedStorage(memory, external))
     layer = fx.layer.merge(
         _user_log_layer(handled, fx.layer.succeed(J.EventJournal, journal)).pipe(
             fx.layer.provide(

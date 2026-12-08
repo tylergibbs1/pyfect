@@ -292,13 +292,15 @@ type ReplayBatch = Callable[[Sequence[EntryWithConflicts]], Effect[None, EventJo
 class EventJournalService(ABC):
     """What a journal does (Effect's ``EventJournal`` service)."""
 
-    external_changes: Effect[Subscription[Entry], Never, Scope] | None = None
-    """A subscription to the entries other journals sharing this storage
-    commit, announced after they commit (best effort, apart from
-    ``changes``); ``None`` for a journal whose storage nothing else writes.
-    ``EventLog`` invalidates their reactivity keys without running their
-    handlers, which ran where the entries were committed, and does not
-    invalidate them again when a remote echoes them."""
+    @property
+    def external_changes(self) -> Effect[Subscription[Entry], Never, Scope] | None:
+        """A subscription to the entries other journals sharing this storage
+        commit, announced after they commit (best effort, apart from
+        ``changes``); ``None`` for a journal whose storage nothing else writes.
+        ``EventLog`` invalidates their reactivity keys without running their
+        handlers, which ran where the entries were committed, and does not
+            invalidate them again when a remote echoes them."""
+        return None
 
     @property
     @abstractmethod
