@@ -8,10 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/Fiber.test.ts": (
-        "follows nested spans and stack frames, then restores the outer cache",
-        "reads every cached service when one changes together with a span",
-    ),
     "effect/test/Tracer.test.ts": (
         "ends its span under the caller's tracer context and restores the caller's frame",
     ),

@@ -15,7 +15,14 @@ import pytest
 
 import pyfect as fx
 from pyfect import testing
-from pyfect.tracer import CurrentStackFrame, InterruptorStackTrace, StackFrame, StackTrace
+from pyfect.tracer import (
+    CurrentStackFrame,
+    ExternalSpan,
+    InterruptorStackTrace,
+    ParentSpan,
+    StackFrame,
+    StackTrace,
+)
 
 from ._custom_scheduler import Custom
 
@@ -275,3 +282,57 @@ def test_cancelling_a_wait_does_not_interrupt_an_independently_owned_fiber(name:
     assert observed.poll_unsafe() is None
     yield from release.succeed(42)
     assert (yield from observed.await_exit()) == fx.Success(42)
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+# Effect's ``fiber.cache`` is its fiber's private copy of a few services; these titles check
+# what the fiber reads through ``get_ref``, which is what the cache serves in Effect.
+
+
+def _reads(fiber: fx.Fiber[Any, Any]) -> tuple[Any, StackFrame | None, Any]:
+    return (
+        fiber.get_ref(ParentSpan),
+        fiber.get_ref(CurrentStackFrame),
+        fiber.get_ref(fx.CurrentLogLevel),
+    )
+
+
+def test_follows_nested_spans_and_stack_frames_then_restores_the_outer_cache():
+    """follows nested spans and stack frames, then restores the outer cache"""
+    read = fx.with_fiber(lambda fiber: fx.succeed(_reads(fiber)))
+
+    @fx.fn("inner")
+    def inner():
+        return (yield from read)
+
+    @fx.fn("outer")
+    def outer():
+        return ((yield from read), (yield from inner()), (yield from read))
+
+    before, nested, after = fx.run_sync(
+        outer().pipe(fx.provide_service(fx.CurrentLogLevel, fx.LogLevel.DEBUG))
+    )
+    for (span, frame, level), name in ((before, "outer"), (nested, "inner")):
+        assert span.name == name
+        assert frame is not None and frame.name == name
+        assert level == fx.LogLevel.DEBUG
+    assert after[0] is before[0]
+    assert after[1] is before[1]
+    assert after[2] == before[2]
+
+
+def test_reads_every_cached_service_when_one_changes_together_with_a_span():
+    """reads every cached service when one changes together with a span"""
+    span = ExternalSpan(span_id="span", trace_id="trace")
+    read = fx.with_fiber(lambda fiber: fx.succeed(_reads(fiber)))
+    for context in (
+        fx.Context.empty().add(fx.CurrentLogLevel, fx.LogLevel.ERROR),
+        fx.Context.make(fx.CurrentLogLevel, fx.LogLevel.ERROR),
+    ):
+        reads = fx.run_sync(
+            read.pipe(fx.set_context(context.add(ParentSpan, span))).pipe(
+                fx.set_context(fx.Context.empty())
+            )
+        )
+        assert reads[0] is span
+        assert reads[2] == fx.LogLevel.ERROR
