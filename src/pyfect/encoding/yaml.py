@@ -111,15 +111,15 @@ class _Line:
     tab_indent: bool
 
 
-def trim(text: str) -> str:
+def _trim(text: str) -> str:
     return text.strip(_SEPARATION)
 
 
-def trim_start(text: str) -> str:
+def _trim_start(text: str) -> str:
     return text.lstrip(_BLANKS)
 
 
-def trim_end(text: str) -> str:
+def _trim_end(text: str) -> str:
     return text.rstrip(_BLANKS)
 
 
@@ -184,7 +184,7 @@ def _find_indicator(  # noqa: PLR0912
 
 def _strip_comment(text: str, depth: int = 0, *, token_start: bool = True) -> str:
     index = _find_indicator(text, "#", depth, token_start=token_start)
-    return text if index == -1 else trim_end(text[:index])
+    return text if index == -1 else _trim_end(text[:index])
 
 
 def _mapping_separator(text: str) -> int:
@@ -242,11 +242,11 @@ def _fold_quoted(lines: list[str], quote: str) -> str:
             output.append(current[:-1])
         else:
             blank_lines = 0
-            while index < len(lines) - 1 and not trim(lines[index]):
+            while index < len(lines) - 1 and not _trim(lines[index]):
                 blank_lines += 1
                 index += 1
             output.append(_trim_folded_end(current, quote) + _fold_line_break(blank_lines))
-        current = trim_start(lines[index])
+        current = _trim_start(lines[index])
         index += 1
     output.append(current)
     return "".join(output)
@@ -281,7 +281,7 @@ def _parse_double_quoted(text: str) -> str:
 
 
 def _parse_scalar(text: str) -> object:  # noqa: PLR0911 - one return per scalar kind
-    value = trim(text)
+    value = _trim(text)
     if not value:
         return None
     if value.startswith('"') and value.endswith('"'):
@@ -472,7 +472,9 @@ class _FlowParser:
             value = self._value()
             self._anchors[name] = value
             return value
-        return _parse_scalar(trim(_fold_flow_lines(self._read_until(_FLOW_SCALAR_END, plain=True))))
+        return _parse_scalar(
+            _trim(_fold_flow_lines(self._read_until(_FLOW_SCALAR_END, plain=True)))
+        )
 
     def _close(self, bracket: str) -> bool:
         self._skip_whitespace()
@@ -583,7 +585,7 @@ class _FlowParser:
             self._index += 1
         self._token, self._plain = None, False
         pieces.append(self._input[self._token_start : self._index])
-        return trim(_fold_flow_lines("".join(pieces))), at_colon
+        return _trim(_fold_flow_lines("".join(pieces))), at_colon
 
     def _separates(self, index: int) -> bool:
         following = self._input[index : index + 1]
@@ -717,8 +719,8 @@ class _Parser:
     def _mapping_entry(
         self, mapping: _MappingBuilder, text: str, separator: int, indent: int, line: _Line
     ) -> None:
-        raw_key = trim(text[:separator])
-        raw_value = trim_start(text[separator + 1 :])
+        raw_key = _trim(text[:separator])
+        raw_value = _trim_start(text[separator + 1 :])
         value = self._node_value(raw_value, indent, allow_indentless=True)
 
         def fail(message: str) -> Never:
@@ -783,7 +785,7 @@ class _Parser:
         return value
 
     def _value(self, value: str, parent_indent: int, allow_indentless: bool) -> object:  # noqa: PLR0911
-        text = trim_end(value)
+        text = _trim_end(value)
         if not text:
             self._skip_ignored()
             following = self._line(self._index)
@@ -804,7 +806,7 @@ class _Parser:
         if value.startswith(('"', "'")):
             return self._quoted_value(value, parent_indent)
         if text.startswith("*"):
-            name = trim(text[1:])
+            name = _trim(text[1:])
             if name not in self._anchors:
                 raise ValueError(f"Unknown YAML alias '*{name}'")
             return self._anchors[name]
@@ -821,7 +823,7 @@ class _Parser:
             # Continuation lines are more indented than the parent; a closing
             # bracket may sit at its indentation, but not inside a quoted scalar.
             quoted = continuation is _Continuation.QUOTED
-            content = len(trim(following.raw if quoted else following.text)) > 0
+            content = len(_trim(following.raw if quoted else following.text)) > 0
             if content and following.indent < parent_indent:
                 return None
             if (
@@ -856,7 +858,7 @@ class _Parser:
             # Quotes in plain continuations are literal.
             content = following.raw[following.indent :]
             comment = _CONTINUATION_COMMENT.search(content)
-            text = trim_end(content if comment is None else content[: comment.start()])
+            text = _trim_end(content if comment is None else content[: comment.start()])
             if not text:
                 break
             if _COLON_SPACE.search(text):
@@ -875,7 +877,7 @@ class _Parser:
             end = _closing_quote(line, quote, 0)
             if end != -1:
                 rest = line[end + 1 :]
-                if trim(rest) and not _COMMENT_AFTER_QUOTE.match(rest):
+                if _trim(rest) and not _COMMENT_AFTER_QUOTE.match(rest):
                     raise ValueError("Unexpected content after quoted YAML scalar")
                 return _parse_scalar(output + line[: end + 1])
             if quote == '"' and _ends_with_escape(line):
@@ -889,9 +891,9 @@ class _Parser:
             if following is None:
                 raise ValueError("Unterminated quoted YAML scalar")
             self._reject_tab_indent(following)
-            if trim(following.raw) and following.indent <= parent_indent:
+            if _trim(following.raw) and following.indent <= parent_indent:
                 self._fail(following, "Invalid quoted scalar indentation")
-            line = trim_start(following.raw)
+            line = _trim_start(following.raw)
 
     def _block_scalar(self, indicator: str, parent_indent: int) -> str:
         style = indicator[0]
@@ -962,7 +964,7 @@ class _Parser:
 
     def _skip_blank_lines(self) -> int:
         start = self._index
-        while self._index < len(self._lines) and not trim(self._lines[self._index].raw):
+        while self._index < len(self._lines) and not _trim(self._lines[self._index].raw):
             self._index += 1
         return self._index - start
 
@@ -985,7 +987,7 @@ def _fail(line: _Line, message: str) -> Never:
 
 def _is_ignored(line: _Line) -> bool:
     """A blank or comment line, or (as pyfect 0.7 reads them) a directive, anywhere."""
-    text = trim_end(line.text)
+    text = _trim_end(line.text)
     return not text or text.startswith("%")
 
 
@@ -1014,14 +1016,14 @@ def _documents(lines: list[_Line]) -> list[_Document]:
             # The document's text ends with the line break before the marker.
             current.lines.append(_make_line("", line.number - 1))
         if marker is not None and line.raw.startswith("..."):
-            if _strip_comment(trim(line.raw[3:])):
+            if _strip_comment(_trim(line.raw[3:])):
                 _fail(line, "Unexpected content after document end marker")
             current = None
         elif marker is not None:
             current = _Document([], line)
             documents.append(current)
             rest = line.raw[3:]
-            content = trim_start(rest)
+            content = _trim_start(rest)
             if _strip_comment(content):
                 start = _make_line(" " * (len(line.raw) - len(content)) + content, line.number - 1)
                 if _is_sequence_entry(start.text) or _mapping_separator(start.text) != -1:
