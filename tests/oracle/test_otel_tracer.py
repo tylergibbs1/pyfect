@@ -1,4 +1,5 @@
-"""Ports of ``@effect/opentelemetry``'s ``OtelTracer.test.ts``.
+"""Ports of ``@effect/opentelemetry``'s ``OtelTracer.test.ts``, and of ``WebSdk.test.ts``,
+whose browser SDK layer is ``otel.sdk.layer`` here: Python has one OpenTelemetry SDK.
 
 Each test's docstring is the Effect test title. ``OtelTracer.layer`` is
 ``otel.tracer.layer``, ``NodeSdk.layerTracerProvider`` is
@@ -46,6 +47,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_OFF, ALWAYS_ON, Sampler
 from opentelemetry.trace import (
     NonRecordingSpan,
     SpanContext,
@@ -496,3 +498,123 @@ def test_with_span_not_provided():
     """withSpan (not provided)"""
     span = yield from fx.current_span().with_span("ok")
     assert not isinstance(span, OtelSpan)
+
+
+@pytest.mark.parametrize(
+    ("sampler", "expected"),
+    [(ALWAYS_ON, ["default"]), (ALWAYS_OFF, [])],
+    ids=["AlwaysOnSampler", "AlwaysOffSampler"],
+)
+@testing.effect
+def test_honors_sampled_false_and_delegates_default_spans_to(
+    sampler: Sampler, expected: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    """honors sampled: false and delegates default spans to $name"""
+    exporter = InMemorySpanExporter()
+    tracing = otel.tracer.layer.pipe(
+        layer.provide(
+            otel.sdk.layer_tracer_provider(SimpleSpanProcessor(exporter), sampler=sampler)
+        )
+    ).pipe(layer.provide(otel.resource.layer_empty))
+    parent_trace_id = "0af7651916cd43dd8448eb211c80319c"
+    parent_span_id = "b7ad6b7169203331"
+    parent = otel.tracer.make_external_span(
+        trace_id=parent_trace_id,
+        span_id=parent_span_id,
+        trace_flags=TraceFlags.SAMPLED,
+        trace_state="vendor=1",
+    )
+
+    def both() -> fx.Effect[tuple[Span, trace.Span], Any, Any]:
+        return fx.all([fx.current_span(), otel.tracer.current_otel_span()])
+
+    @fx.gen
+    def program():
+        # Ids drawn as 0, the invalid id, are replaced.
+        with monkeypatch.context() as patched:
+            patched.setattr("random.getrandbits", lambda _: 0)
+            root, root_otel = yield from both().with_span("unsampled-root", sampled=False)
+        root_context = root_otel.get_span_context()
+        assert root.sampled is False
+        assert root_context.is_valid
+        assert root_context.trace_flags == TraceFlags.DEFAULT
+
+        @fx.gen
+        def nested():
+            outer = yield from both()
+            inner = yield from both().with_span("unsampled-grandchild")
+            return outer, inner
+
+        (child, child_otel), (grandchild, grandchild_otel) = yield from nested.with_span(
+            "unsampled-child", sampled=False, parent=parent
+        )
+        for span, otel_span in [(child, child_otel), (grandchild, grandchild_otel)]:
+            span_context = otel_span.get_span_context()
+            assert span.sampled is False
+            assert span_context.is_valid
+            assert span_context.trace_flags == TraceFlags.DEFAULT
+            assert format_trace_id(span_context.trace_id) == parent_trace_id
+            assert span_context.trace_state.to_header() == "vendor=1"
+        assert child.span_id != parent_span_id
+        assert grandchild.span_id != child.span_id
+
+        yield from fx.void.with_span("default")
+        assert [span.name for span in exporter.get_finished_spans()] == expected
+
+    yield from program.pipe(fx.provide(tracing))
+
+
+@testing.effect
+def test_reuses_the_opentelemetry_context_within_a_span_until_the_active_context_changes():
+    """provided / reuses the OpenTelemetry context within a span until the active context changes
+
+    Adapted: the other active context is attached around a nested ``run_blocking``."""
+    active_context = fx.sync(otel_context.get_current)
+
+    @fx.gen
+    def program():
+        first = yield from active_context
+        assert (yield from active_context) is first
+
+        inner, inner_context = yield from fx.all(
+            [otel.tracer.current_otel_span(), active_context]
+        ).with_span("inner")
+        assert trace.get_current_span(inner_context) is inner
+        assert (yield from active_context) is first
+
+        key = otel_context.create_key("test/other")
+        services = yield from fx.context()
+
+        def elsewhere() -> otel_context.Context:
+            token = otel_context.attach(otel_context.set_value(key, "kept", otel_context.Context()))
+            try:
+                return fx.run_blocking(active_context, context=services)
+            finally:
+                otel_context.detach(token)
+
+        other = yield from fx.sync(elsewhere)
+        assert other.get(key) == "kept"
+
+    yield from program.with_span("outer").pipe(fx.provide(_tracing()))
+
+
+@testing.effect
+def test_web_sdk_exports_spans_with_the_configured_service_resource():
+    """WebSdk / exports spans with the configured service resource"""
+    exporter = InMemorySpanExporter()
+    sdk = otel.sdk.layer(
+        otel.sdk.Configuration(
+            resource=otel.sdk.ResourceConfig(service_name="web-service"),
+            span_processor=SimpleSpanProcessor(exporter),
+        )
+    )
+
+    @fx.gen
+    def program():
+        yield from fx.void.with_span("test")
+        spans = exporter.get_finished_spans()
+        assert len(spans) == 1
+        assert spans[0].name == "test"
+        assert spans[0].resource.attributes["service.name"] == "web-service"
+
+    yield from program.pipe(fx.provide(sdk))

@@ -71,11 +71,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "fails with a typed PlatformError for an unopened file descriptor",
     ),
     "effect/test/workers/Worker.test.ts": ("run discards messages buffered for a failed run",),
-    "opentelemetry/test/OtelTracer.test.ts": (
-        "honors sampled: false and delegates default spans to $name",
-        "reuses the OpenTelemetry context within a span until the active context changes",
-    ),
-    "opentelemetry/test/WebSdk.test.ts": ("exports spans with the configured service resource",),
     "platform/node-shared/test/NodeChildProcessSpawner.test.ts": (
         "keeps a proxy process whose reply waits behind a blocked event loop",
         "rejects numeric file descriptors with BadArgument",

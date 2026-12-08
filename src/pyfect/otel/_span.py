@@ -3,6 +3,7 @@ conversions between pyfect spans and OpenTelemetry span contexts."""
 
 from __future__ import annotations
 
+import random
 from collections.abc import Mapping, Sequence
 from typing import Final
 
@@ -68,6 +69,26 @@ def is_sampled(flags: int) -> bool:
     return bool(flags & TraceFlags.SAMPLED)
 
 
+def _random_id(bits: int) -> int:
+    """A random id, never 0 (the invalid id)."""
+    return random.getrandbits(bits) or 1
+
+
+def _unsampled_span(parent: SpanContext) -> trace.Span:
+    """A span that records nothing, in the parent's trace (a new one without a valid parent),
+    with its own id and the trace flags of an unsampled span."""
+    valid = parent.is_valid
+    return NonRecordingSpan(
+        SpanContext(
+            parent.trace_id if valid else _random_id(128),
+            _random_id(64),
+            False,
+            TraceFlags(TraceFlags.DEFAULT),
+            parent.trace_state if valid else None,
+        )
+    )
+
+
 class OtelSpan:
     """A pyfect span recording into ``span``, an OpenTelemetry span started
     with ``tracer``. With no parent given (and not a root), the active
@@ -76,6 +97,7 @@ class OtelSpan:
 
     __slots__ = (
         "_attributes",
+        "_installed",
         "annotations",
         "kind",
         "links",
@@ -105,13 +127,22 @@ class OtelSpan:
             parent_context = active
         else:
             parent_context = populate_context(active, self.parent, request.annotations)
-        self.span: trace.Span = tracer.start_span(
-            request.name,
-            context=parent_context,
-            kind=_KINDS[request.kind],
-            links=[_link(link) for link in request.links] or None,
-            start_time=request.start_time,
+        # An unsampled span is not recorded, whatever the SDK's sampler says; it carries a
+        # valid trace context for propagation.
+        self.span: trace.Span = (
+            tracer.start_span(
+                request.name,
+                context=parent_context,
+                kind=_KINDS[request.kind],
+                links=[_link(link) for link in request.links] or None,
+                start_time=request.start_time,
+            )
+            if request.sampled
+            else _unsampled_span(trace.get_current_span(parent_context).get_span_context())
         )
+        self._installed: tuple[otel_context.Context, otel_context.Context] | None = None
+        """The OpenTelemetry context a fiber step under this span was last entered with, and
+        the context it then ran in, reused while the entered context stays the same."""
         span_context = self.span.get_span_context()
         self.span_id: str = format_span_id(span_context.span_id)
         self.trace_id: str = format_trace_id(span_context.trace_id)

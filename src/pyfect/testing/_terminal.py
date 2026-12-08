@@ -7,8 +7,8 @@ import threading
 from collections.abc import Generator
 from typing import Any, Never, cast, final
 
-from pyfect._core import Effect, _Succeed
-from pyfect.effect import die, gen, sync
+from pyfect._core import Effect
+from pyfect.effect import die, gen, succeed, sync
 from pyfect.errors import Done
 from pyfect.layer import Layer
 from pyfect.layer import effect as layer_effect
@@ -71,8 +71,8 @@ class TestTerminal(TerminalService):
             ),
         )
         super().__init__(
-            columns=_Succeed(columns),
-            rows=_Succeed(rows),
+            columns=succeed(columns),
+            rows=succeed(rows),
             size=size,
             read_input=cast("Effect[Dequeue[UserInput, Done], Never, Scope]", read_input),
             read_line=scoped(read_input.flat_map(_read_line)),
@@ -179,7 +179,7 @@ def _text_input(char: str) -> UserInput:
 
 def _check(service: TerminalService) -> Effect[TestTerminal]:
     if isinstance(service, TestTerminal):
-        return _Succeed(service)
+        return succeed(service)
     return die(
         TypeError(
             f"the current terminal is a {type(service).__name__}, not a TestTerminal; provide "

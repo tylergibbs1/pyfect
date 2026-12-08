@@ -14,6 +14,7 @@ parent, a span started by other OpenTelemetry code is the parent.
 Nothing is exported unless the tracer provider has span processors (see
 ``otel.sdk``).
 """
+# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
@@ -82,8 +83,17 @@ def _context_hook[T](run: Callable[[], T], fiber: Fiber[Any, Any], /) -> T:
     span = propagated_parent_span(fiber)
     if span is None:
         return run()
-    context = populate_context(otel_context.get_current(), span)
-    context = otel_context.set_value(EFFECT_SPAN_KEY, trace.get_current_span(context), context)
+    active = otel_context.get_current()
+    installed = span._installed if isinstance(span, OtelSpan) else None
+    if installed is not None and installed[1] is active:
+        return run()
+    if installed is not None and installed[0] is active:
+        context = installed[1]
+    else:
+        context = populate_context(active, span)
+        context = otel_context.set_value(EFFECT_SPAN_KEY, trace.get_current_span(context), context)
+        if isinstance(span, OtelSpan):
+            span._installed = (active, context)
     token = otel_context.attach(context)
     try:
         return run()

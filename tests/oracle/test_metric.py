@@ -83,7 +83,7 @@ def _in(registry: metric.Registry):
     return fx.provide_service(metric.MetricRegistry, registry)
 
 
-def _with_attributes(attributes: dict[str, str]):
+def _with_attributes(attributes: Mapping[str, str]):
     return fx.provide_service(metric.CurrentMetricAttributes, attributes)
 
 
@@ -928,7 +928,11 @@ def test_with_attributes_resolves_the_series_of_each_wrapper_when_wrappers_alter
         counter = metric.counter(_next_id())
         users = counter.with_attributes({"route": "/users"})
         ok = users.with_attributes({"outcome": "ok"})
-        error = users.with_attributes({"outcome": "error"}).map_input(lambda n: n * 2)
+
+        def double(n: float) -> float:
+            return n * 2
+
+        error = users.with_attributes({"outcome": "error"}).map_input(double)
 
         for _ in range(3):
             yield from ok.update(1)
