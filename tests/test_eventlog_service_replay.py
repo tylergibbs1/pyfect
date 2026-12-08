@@ -14,9 +14,13 @@ def _no_writes(_: object) -> fx.Effect[list[object]]:
     return fx.succeed([])
 
 
+def _no_compaction(_: object) -> fx.Effect[list[L.CompactOutcome]]:
+    return fx.succeed([])
+
+
 def test_building_without_replay_warns_and_its_replay_dies() -> None:
     with pytest.warns(DeprecationWarning, match=r"replay becomes required in 0\.8\.0"):
-        service = L.EventLogService(_no_writes, fx.succeed([]), fx.void, fx.void, _no_writes)  # pyright: ignore[reportDeprecated]
+        service = L.EventLogService(_no_writes, fx.succeed([]), fx.void, fx.void, _no_compaction)  # pyright: ignore[reportDeprecated]
     exit = fx.run_sync_exit(service.replay())
     assert isinstance(exit, fx.Failure)
     assert isinstance(exit.cause.squash(), NotImplementedError)
@@ -31,8 +35,8 @@ def test_building_with_replay_does_not_warn() -> None:
             fx.succeed([]),
             fx.void,
             fx.void,
-            _no_writes,
+            _no_compaction,
             replay=lambda groups: fx.sync(lambda: replayed.append(groups)),
         )
-    fx.run_sync(service.replay())
+    fx.run_sync(service.replay().or_die())
     assert replayed == [None]

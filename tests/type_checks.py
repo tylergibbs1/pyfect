@@ -9782,6 +9782,27 @@ def eventlog_sql_checks() -> None:
     )
 
 
+def eventlog_service_replay_checks(log: ev_log.EventLogService) -> None:
+    """Building the service without ``replay=`` is deprecated (required in 0.8.0)."""
+    from pyfect.eventlog import event_journal as ev_journal
+
+    def write(_: object) -> fx.Effect[list[object]]:
+        return fx.succeed([])
+
+    def compact(
+        remote_id: ev_journal.RemoteId | None,
+    ) -> fx.Effect[
+        list[ev_log.CompactOutcome],
+        ev_journal.EventJournalError | ev_remote.EventLogRemoteError,
+    ]:
+        return log.compact(remote_id=remote_id)
+
+    ev_log.EventLogService(write, log.entries, log.destroy, log.synced, compact)  # pyright: ignore[reportDeprecated]
+    ev_log.EventLogService(
+        write, log.entries, log.destroy, log.synced, compact, replay=lambda _: fx.void
+    )
+
+
 def eventlog_checks() -> None:
     from pyfect.devtools import client as devtools_client
     from pyfect.devtools import schema as devtools_schema
@@ -9815,22 +9836,6 @@ def eventlog_checks() -> None:
         log.write(user_created, {"name": "u1"})  # pyright: ignore[reportCallIssue, reportArgumentType]
 
     del use
-
-    # Building the service without ``replay=`` is deprecated (required in 0.8.0).
-    def build_without_replay(log: ev_log.EventLogService) -> None:
-        ev_log.EventLogService(
-            lambda _: fx.succeed([]), log.entries, log.destroy, log.synced, lambda _: fx.succeed([])
-        )  # pyright: ignore[reportDeprecated]
-        ev_log.EventLogService(
-            lambda _: fx.succeed([]),
-            log.entries,
-            log.destroy,
-            log.synced,
-            lambda _: fx.succeed([]),
-            replay=lambda _: fx.void,
-        )
-
-    del build_without_replay
 
     handlers = ev_log.group(
         group,
