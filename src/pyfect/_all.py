@@ -325,7 +325,11 @@ def all_dict(
         key, eff = entry
         return step(eff).map(lambda value: (key, value))
 
-    return _Suspend(lambda: for_each_into(effects.items(), keyed, concurrency, _as_is).map(dict))
+    # Every field is read when each run starts, as Effect's record ``all``, not as the
+    # sequential walk reaches it.
+    return _Suspend(
+        lambda: for_each_into(list(effects.items()), keyed, concurrency, _as_is).map(dict)
+    )
 
 
 def _step_for(

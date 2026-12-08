@@ -382,6 +382,21 @@ OMISSIONS: tuple[Omission, ...] = (
         r"^normalize returns the same cached result through a proxy$",
     ),
     _some(
+        "effect/test/Effect.test.ts",
+        "a JavaScript `Proxy` whose `length` changes between reads and a typed array with a "
+        "patched `length`, pinning that `forEach` walks an array as `Array.prototype` iterates "
+        "it; pyfect walks any iterable with `iter()`, and a Python sequence has no separate "
+        "length to disagree with its iterator",
+        r"^sequential reads arrays like the array iterator$",
+    ),
+    _some(
+        "effect/test/Effect.test.ts",
+        "a setter on `Object.prototype` and a `__proto__` key, which JavaScript property "
+        "assignment would run or treat specially; a Python dict has no inherited keys or "
+        "setters, so every key is its own",
+        r"^record defines inherited keys as own properties$",
+    ),
+    _some(
         "effect/test/Fiber.test.ts",
         "the fiber members that another installed version of Effect calls; Python loads one pyfect",
         r"^keeps the members that primitives from other versions call$",

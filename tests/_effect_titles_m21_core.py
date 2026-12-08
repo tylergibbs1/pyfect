@@ -8,17 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/Effect.test.ts": (
-        "provideService call forms",
-        "sequential reads arrays like the array iterator",
-        "sequential looks up the iterator once",
-        "record reads every field when each execution starts",
-        "record defines inherited keys as own properties",
-        "callback cleanup that suspends and then dies is awaited and added to the interruption",
-        "deeply nested generators complete, with and without an asynchronous innermost step",
-        "onExit keeps the original exit unless its finalizer fails, whether the finalizer suspends or returns an exit",  # noqa: E501
-        "passes handlers only the cause or error, however many parameters they declare",
-    ),
     "effect/test/Fiber.test.ts": (
         "follows nested spans and stack frames, then restores the outer cache",
         "reads every cached service when one changes together with a span",
