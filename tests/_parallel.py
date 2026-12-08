@@ -28,6 +28,7 @@ import re
 import signal
 import socket
 import sys
+import warnings
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -232,10 +233,29 @@ def _context_values() -> _ContextValues:
 def _changed_vars(
     before: _ContextValues, after: _ContextValues
 ) -> list[contextvars.ContextVar[Any]]:
-    """The variables set to another value, by identity: a value's ``==`` may be anything."""
-    missing = object()
-    changed = [var for var, value in after.items() if before.get(var, missing) is not value]
+    """The variables set to another value than they read before, by identity: a value's ``==``
+    may be anything. One that was unset read its default, or what its module reads instead."""
+    changed = [
+        var
+        for var, value in after.items()
+        if (before[var] if var in before else _unset_value(var)) is not value
+    ]
     return sorted(changed, key=lambda var: var.name)
+
+
+_UNSET = object()
+
+
+def _unset_value(var: contextvars.ContextVar[Any]) -> object:
+    """What ``var`` reads in a context that never set it: its default, and for the warnings
+    module's variable (set on a free-threaded build by every ``catch_warnings`` exit, to the
+    process-wide filters it read when unset) those filters."""
+    if var is getattr(warnings, "_warnings_context", None):
+        return getattr(warnings, "_global_context", _UNSET)
+    try:
+        return contextvars.Context().run(var.get)
+    except LookupError:
+        return _UNSET
 
 
 _set_by: dict[contextvars.ContextVar[Any], list[str]] = {}

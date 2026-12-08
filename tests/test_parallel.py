@@ -107,6 +107,7 @@ def test_a_file_that_leaves_a_signal_handler_installed_fails_naming_the_signal(
 
 _CONTEXT_VAR = """
 import contextvars
+import warnings
 
 import pytest
 
@@ -161,6 +162,13 @@ def test_resets():
     token = counter.set(5)
     counter.reset(token)
 
+def test_sets_a_default_or_catches_warnings():
+    # What they leave set reads as before: a variable's default, and on a free-threaded build
+    # the warnings module's context, which every catch_warnings exit sets.
+    flag.set(None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+
 @pytest.fixture(scope="module")
 def shared():
     token = flag.set("module")
@@ -173,7 +181,7 @@ def test_in_a_module_fixture(shared):
         )
     )
     result = pytester.runpytest_subprocess("-p", "_parallel", "-p", "no:randomly")
-    result.assert_outcomes(passed=3)
+    result.assert_outcomes(passed=4)
 
 
 def test_a_quiet_random_parallel_run_prints_the_seed_that_repeats_it(pytester: pytest.Pytester):
