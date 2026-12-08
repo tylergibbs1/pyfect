@@ -50,6 +50,7 @@ from pyfect.http_api.middleware import (
     HttpApiMiddleware,
     layer_client,
     layer_client_effect,
+    layer_client_security,
 )
 from pyfect.redacted import Redacted
 from pyfect.stream import Stream
@@ -410,6 +411,85 @@ def test_basic_security_round_trips_non_ascii_credentials() -> None:
         assert (yield from get_group(api_client, group).method("a")()) == "usér:pässword€"
 
     run_served(api_layer(api, live, layer.succeed(M, {"basic": basic})), effect.gen(program))
+
+
+class CurrentCredential(Tag[str], key="CurrentCredential"):
+    pass
+
+
+def test_layer_client_security_sends_credentials_where_the_scheme_declares_them() -> None:
+    """HttpApi / middleware / layerClientSecurity sends credentials where the scheme declares them"""  # noqa: E501
+
+    class M(
+        HttpApiMiddleware[CurrentCredential, api_error.Unauthorized],
+        key="Client/Security/Declared",
+        security={
+            "header": security.api_key(key="x-api-key"),
+            "query": security.api_key(key="api_key", in_="query"),
+            "cookie": security.api_key(key="session", in_="cookie"),
+            "token": security.http(scheme="Token"),
+            "basic": security.basic,
+        },
+    ):
+        error = api_error.Unauthorized
+
+    group = HttpApiGroup.make("group").add(ep.get("a", "/a", success=S.String)).middleware(M)
+    api = HttpApi.make("api").add(group)
+    live = builder.group(
+        api, group, lambda h: h.handle(group.endpoints["a"])(lambda _: CurrentCredential())
+    )
+
+    # Reject missing credentials so the server tries the next scheme.
+    def accept(scheme: str, credential: Any) -> Any:
+        def run(effect_: Any, options: Any) -> Any:
+            value = credential(options.credential)
+            if value == "":
+                return effect.fail(api_error.Unauthorized())
+            return effect_.pipe(fx.provide_service(CurrentCredential, f"{scheme}={value}"))
+
+        return run
+
+    m_live = layer.succeed(
+        M,
+        {
+            "header": accept("header", redacted.value),
+            "query": accept("query", redacted.value),
+            "cookie": accept("cookie", redacted.value),
+            "token": accept("token", redacted.value),
+            "basic": accept(
+                "basic",
+                lambda c: f"{c.username}:{redacted.value(c.password)}" if c.username else "",
+            ),
+        },
+    )
+
+    def call(client_layer: Any) -> Any:
+        return (
+            client.make(api)
+            .flat_map(lambda api_client: get_group(api_client, group).method("a")())
+            .pipe(fx.provide(client_layer))
+        )
+
+    secret = effect.succeed(redacted.make("a b;c"))
+    basic = effect.succeed(security.Credentials("user", redacted.make("pass")))
+
+    def program() -> Any:
+        results = yield from fx.all(
+            call(layer_client_security(M, "header", secret)),
+            call(layer_client_security(M, "query", secret)),
+            call(layer_client_security(M, "cookie", secret)),
+            call(layer_client_security(M, "token", secret)),
+            call(layer_client_security(M, "basic", basic)),
+        )
+        assert results == (
+            "header=a b;c",
+            "query=a b;c",
+            "cookie=a b;c",
+            "token=a b;c",
+            "basic=user:pass",
+        )
+
+    run_served(api_layer(api, live, m_live), effect.gen(program))
 
 
 class CurrentMarker(Tag[str], key="CurrentMarker"):

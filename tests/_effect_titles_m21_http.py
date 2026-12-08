@@ -35,9 +35,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/httpapi/HttpApiEndpoint.test.ts": (
         "allows omitted params, regex slashes, literal suffixes, mid-segment placeholders, and open schemas",  # noqa: E501
     ),
-    "effect/test/httpapi/HttpApiSecurity.test.ts": (
-        "replaces a cookie with the same name and keeps the others",
-    ),
     "effect/test/rpc/RpcClient.test.ts": (
         "communicates with a plain JSON-RPC 2.0 peer over socket with strict serialization",
         "sends strict JSON-RPC notifications over HTTP",
@@ -48,8 +45,5 @@ TITLES: dict[str, tuple[str, ...]] = {
         "should interrupt active requests and shut down when stdin ends with onStdinEnd interrupt",
         "should shut down when stdin ends idle with onStdinEnd interrupt",
         "isolates synchronous handler and middleware throws when fatal defects are disabled",
-    ),
-    "platform/node/test/HttpApi.test.ts": (
-        "layerClientSecurity sends credentials where the scheme declares them",
     ),
 }

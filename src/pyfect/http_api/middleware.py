@@ -38,6 +38,7 @@ from pyfect.http.response import HttpClientResponse
 from pyfect.http.router import Provided, Unhandled
 from pyfect.http.server_respondable import to_response
 from pyfect.http.server_response import HttpServerResponse
+from pyfect.http_api._security_encode import encode_credential
 from pyfect.http_api.error import BadRequestProblem, HttpApiSchemaError, InternalServerErrorProblem
 from pyfect.http_api.security import Credential, HttpApiSecurity
 from pyfect.layer import Layer
@@ -259,6 +260,34 @@ def layer_client_effect[M: HttpApiMiddleware[Any, Any, Any], E, R, EX, RX](
     return layer_effect_context(made.flat_map(build))
 
 
+def layer_client_security[M: HttpApiMiddleware[Any, Any, Any], E, R](
+    middleware: type[M], key: str, credential: Effect[Credential, E, R]
+) -> Layer[ForClient[M], Never, R]:
+    """A client layer for ``middleware`` that runs ``credential`` for each request and sets
+    it where the security scheme named ``key`` declares it (``client.security_encode``)::
+
+        AuthClient = layer_client_security(Auth, "api_key", effect.succeed(redacted.make(key)))
+
+    A ``basic`` scheme takes ``Credentials``, the others a ``Redacted`` string. Raises
+    ``ValueError`` when ``middleware`` declares no security named ``key``."""
+    require_effect(credential, "credential")
+    declared = middleware.security
+    if declared is None or key not in declared:
+        names = "none" if declared is None else ", ".join(map(repr, declared))
+        raise ValueError(
+            f"layer_client_security: {middleware.__name__} declares no security {key!r}"
+            f" (it declares {names})"
+        )
+    security = declared[key]
+
+    def run(options: ClientMiddlewareOptions) -> Effect[HttpClientResponse, Any, R]:
+        return credential.flat_map(
+            lambda value: options.next(encode_credential(options.request, security, value))
+        )
+
+    return layer_client(middleware, run)
+
+
 _client_tags = _stable_cache.StableCache[str, type[Tag[Any]]]()
 
 
@@ -285,6 +314,7 @@ __all__ = [
     "client_tag",
     "layer_client",
     "layer_client_effect",
+    "layer_client_security",
     "layer_problem_details",
     "layer_schema_error_transform",
 ]

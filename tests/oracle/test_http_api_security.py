@@ -8,12 +8,13 @@ from typing import Never
 
 import pyfect as fx
 from pyfect import effect, redacted
+from pyfect.http import cookies
 from pyfect.http import request as client_request
 from pyfect.http.headers import Headers
 from pyfect.http.server_request import HttpServerRequest, ParsedSearchParams
 from pyfect.http.web import WebRequest
 from pyfect.http.web_handler import request_from_web
-from pyfect.http_api import builder, security
+from pyfect.http_api import builder, client, security
 from pyfect.http_api.security import Credentials
 
 
@@ -81,3 +82,13 @@ def test_rejects_basic_credentials_from_a_different_scheme() -> None:
     credential = _decode_basic(f"Bearer {encoded}")
     assert credential.username == ""
     assert redacted.value(credential.password) == ""
+
+
+def test_security_encode_replaces_a_cookie_with_the_same_name_and_keeps_the_others() -> None:
+    """securityEncode / replaces a cookie with the same name and keeps the others"""
+    request = client.security_encode(
+        client_request.get("http://localhost/").set_header("cookie", "theme=dark; session=old"),
+        security.api_key(key="session", in_="cookie"),
+        redacted.make("new"),
+    )
+    assert cookies.parse_header(request.headers["cookie"]) == {"theme": "dark", "session": "new"}

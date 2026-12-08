@@ -43,6 +43,7 @@ from pyfect.http_api._client_response import (
     undeclared_status,
     upgrade_decoder,
 )
+from pyfect.http_api._security_encode import security_encode
 from pyfect.http_api.api import (
     AnyApi,
     ApiWith,
@@ -555,5 +556,6 @@ __all__ = [
     "is_upgraded",
     "make",
     "make_with",
+    "security_encode",
     "url_builder",
 ]
