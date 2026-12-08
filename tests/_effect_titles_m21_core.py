@@ -8,9 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/Tracer.test.ts": (
-        "ends its span under the caller's tracer context and restores the caller's frame",
-    ),
     "effect/test/cluster/ClusterWorkflowEngine.test.ts": (
         "wakes a polling parent only after a discarded child's result is saved",
     ),
