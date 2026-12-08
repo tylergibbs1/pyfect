@@ -425,6 +425,12 @@ OMISSIONS: tuple[Omission, ...] = (
         r"^binds cached salted passwords to the credential that produced them$",
     ),
     _some(
+        "sql/pg/test/PgPool.in-process.test.ts",
+        f"{_PG_DRIVER}: a `stream` factory holds the failed socket's close open, and libpq "
+        "owns and closes its own socket",
+        r"^keeps physical pool capacity occupied until a retired transport closes",
+    ),
+    _some(
         "effect/test/http/FetchHttpClient.test.ts",
         _JS_RUNTIME + ": a replaced `globalThis.fetch`; pyfect's client is httpx's",
         r"^uses the current globalThis\.fetch on each request by default$",

@@ -39,7 +39,8 @@ when the pool opens the session, just after the statement's span.
 # pyright: reportPrivateUsage=false
 
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -51,6 +52,8 @@ from _gc_census import tracked_of
 import pyfect as fx
 from pyfect import redacted, schedule, scope, testing
 from pyfect.cause import Interrupted
+from pyfect.clock import Clock, ClockService
+from pyfect.duration import Duration
 from pyfect.exit import Failure
 from pyfect.pool import PoolStats
 from pyfect.scope import Scope
@@ -61,6 +64,7 @@ from pyfect.sql.pg.connection import PgConnection, Result
 from pyfect.sql.statement import SpanNameGenerator, SpanPropagationEnabled
 
 from ._postgres import (
+    PASSWORD,
     CancelGate,
     ClosingListener,
     FlakyStartup,
@@ -1127,6 +1131,152 @@ def test_reports_a_cold_transactions_connect_and_control_statements_under_its_sp
         .with_tracer(tracer)
         .pipe(fx.provide_service(SpanPropagationEnabled, True))
     )
+
+
+def _counted_password() -> tuple[list[int], fx.Effect[redacted.Redacted[str]]]:
+    """A password provider that counts the sessions the pool opens."""
+    opened = [0]
+
+    def provide() -> redacted.Redacted[str]:
+        opened[0] += 1
+        return redacted.make(PASSWORD)
+
+    return opened, fx.sync(provide)
+
+
+@testing.live
+def test_retires_a_session_left_in_a_pin_owned_transaction(pg_server: PgServer):
+    """PgPool pin release / retires a session left in a pin-owned transaction without retiring
+    closed or caller-owned ones
+
+    Adapted: on the real server; a password provider counts the sessions opened."""
+    opened, password = _counted_password()
+
+    def status(conn: PgConnection) -> fx.Effect[bool, SqlError]:
+        # Whether a transaction block is open: only inside one can a savepoint be set.
+        probe = conn.query("SAVEPOINT probe", [], False).and_then(
+            conn.query("RELEASE SAVEPOINT probe", [], False)
+        )
+        return probe.exit().map(lambda exit_: isinstance(exit_, fx.Success))
+
+    def body():
+        pool = yield from pg.pool.make(
+            _config(pg_server, max_connections=1, password=password, prepare=False)
+        )
+
+        def committed():
+            conn = yield from pool.reserve
+            yield from conn.query("BEGIN")
+            yield from conn.query("COMMIT")
+
+        yield from fx.scoped(fx.gen(committed))
+
+        # Caller-owned transaction: it stays open and COMMIT fails if the pin retired the session.
+        def caller_owned():
+            conn = yield from pool.get
+            yield from conn.query("BEGIN")
+            yield from fx.scoped(conn.pin)
+            assert (yield from status(conn))
+            yield from conn.query("COMMIT")
+
+        yield from fx.scoped(fx.gen(caller_owned))
+        assert opened[0] == 1
+
+        yield from fx.scoped(pool.reserve.flat_map(lambda conn: conn.query("BEGIN")))
+
+        def next_checkout():
+            conn = yield from pool.get
+            assert not (yield from status(conn))
+
+        yield from fx.scoped(fx.gen(next_checkout))
+        assert opened[0] == 2
+
+    yield from fx.scoped(fx.gen(body))
+
+
+@testing.live
+def test_closes_a_pool_use_callbacks_scope_with_the_callback_on_a_ttl_pool(pg_server: PgServer):
+    """PgPool connectionTTL / closes a pool.use callback's scope with the callback on a TTL
+    pool"""
+
+    def body():
+        pool = yield from pg.pool.make(
+            _config(pg_server, max_connections=1, connection_ttl="1 day", prepare=False)
+        )
+        # Left to the test's scope, the pin would block the next statement.
+        yield from pool.use(lambda conn: conn.pin)
+        yield from pool.use(lambda conn: conn.query("SELECT 1", [], False)).timeout("250 millis")
+
+    yield from fx.scoped(fx.gen(body))
+
+
+@dataclass
+class _HookedClock:
+    """A clock that runs ``on_read``, once, at its next monotonic read (the
+    pool's expiry check)."""
+
+    inner: ClockService
+    on_read: Callable[[], None] | None = None
+
+    def current_time_millis_unsafe(self) -> float:
+        return self.inner.current_time_millis_unsafe()
+
+    def monotonic_unsafe(self) -> float:
+        hook, self.on_read = self.on_read, None
+        if hook is not None:
+            hook()
+        return self.inner.monotonic_unsafe()
+
+    def now_nanos_unsafe(self) -> int:
+        return self.inner.now_nanos_unsafe()
+
+    def monotonic_nanos_unsafe(self) -> int:
+        return self.inner.monotonic_nanos_unsafe()
+
+    def sleep(self, duration: Duration) -> fx.Effect[None]:
+        return self.inner.sleep(duration)
+
+
+@testing.live
+@pytest.mark.parametrize("name", ["pool.get", "pool.use"])
+def test_does_not_strand_an_expired_lease_when_a_ttl_checkout_is_interrupted(
+    pg_server: PgServer, name: str
+):
+    """PgPool connectionTTL / does not strand an expired lease when a TTL checkout is
+    interrupted at the expiry check ($name)
+
+    Adapted: the expiry check reads the monotonic clock (Effect's reads the wall
+    clock); a password provider counts the sessions opened."""
+    opened, password = _counted_password()
+    clock = _HookedClock((yield from Clock()))
+
+    def body():
+        pool = yield from pg.pool.make(
+            _config(
+                pg_server, max_connections=1, connection_ttl=0, password=password, prepare=False
+            )
+        )
+        check_out: fx.Effect[object, SqlError, Scope] = (
+            pool.get if name == "pool.get" else pool.use(lambda _: fx.void)
+        )
+        yield from pool.use(lambda conn: conn.query("SELECT 1", [], False))
+
+        interrupted_at_expiry = [False]
+        checkout: list[fx.Fiber[Any, Any]] = []
+
+        def at_expiry() -> None:
+            interrupted_at_expiry[0] = True
+            checkout[0].interrupt_as_unsafe(None)
+
+        clock.on_read = at_expiry
+        checkout.append((yield from fx.scoped(check_out).fork()))
+        yield from checkout[0].await_exit()
+        assert interrupted_at_expiry[0]
+
+        yield from pool.use(lambda conn: conn.query("SELECT 2", [], False)).timeout("250 millis")
+        assert opened[0] == 2
+
+    yield from fx.scoped(fx.gen(body)).pipe(fx.provide_service(Clock, clock))
 
 
 # --- PgClient failed transaction cleanup ------------------------------------------

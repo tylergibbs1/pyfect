@@ -93,9 +93,9 @@ def _unconfirmed_cancel() -> SqlError:
     )
 
 
-def _released_aborted() -> SqlError:
+def _released_in_transaction() -> SqlError:
     return connection_error(
-        "PgConnection: Pinned connection released in an aborted transaction", "query"
+        "PgConnection: Pinned connection released inside a transaction", "query"
     )
 
 
@@ -271,7 +271,8 @@ class PgConnection:
         the connection given skip the line, those through this one wait.
         Pinning a pinned connection gives it back. Once released, the pinned
         connection fails every statement; releasing it while a statement, a
-        stream or a listener is still open closes the session."""
+        stream or a listener is still open, or inside a transaction begun
+        through the pin, closes the session."""
         if self._lease is not None:
             return succeed(self)
         shared = self._shared
@@ -281,11 +282,11 @@ class PgConnection:
                 closing: Effect[None] = void
                 if lease.release():
                     closing = shared.fatal(_released_with_work()).and_then(shared.close())
-                elif lease.started_idle and not shared.session.closed and shared.session.aborted:
-                    # A failed cleanup, such as a cancelled ``ROLLBACK``, leaves every
-                    # later statement failing. A transaction open before the pin is
-                    # its caller's.
-                    closing = shared.fatal(_released_aborted()).and_then(shared.close())
+                elif lease.started_idle and not shared.session.closed and not shared.session.idle:
+                    # A transaction the pin began (or a failed cleanup, such as a
+                    # cancelled ``ROLLBACK``) would leak into the next checkout. A
+                    # transaction open before the pin is its caller's.
+                    closing = shared.fatal(_released_in_transaction()).and_then(shared.close())
                 return closing.and_then(shared.owner.release(1)).as_void()
 
             return _Suspend(body)

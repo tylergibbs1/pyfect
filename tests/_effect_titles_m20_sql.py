@@ -7,11 +7,4 @@ Only this area's packages edit this file: each deletes the titles it ports.
 
 from __future__ import annotations
 
-TITLES: dict[str, tuple[str, ...]] = {
-    "sql/pg/test/PgPool.in-process.test.ts": (
-        "closes a pool.use callback's scope with the callback on a TTL pool",
-        "does not strand an expired lease when a TTL checkout is interrupted at the expiry check ($name)",  # noqa: E501
-        "keeps physical pool capacity occupied until a retired transport closes ($name)",
-        "retires a session left in a pin-owned transaction without retiring closed or caller-owned ones",  # noqa: E501
-    ),
-}
+TITLES: dict[str, tuple[str, ...]] = {}
