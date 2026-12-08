@@ -163,8 +163,8 @@ def test_resets():
     counter.reset(token)
 
 def test_sets_a_default_or_catches_warnings():
-    # What they leave set reads as before: a variable's default, and on a free-threaded build
-    # the warnings module's context, which every catch_warnings exit sets.
+    # A variable left at its default reads as before. On a free-threaded build the warnings
+    # filters are a ContextVar that catch_warnings sets, which pytest owns.
     flag.set(None)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

@@ -226,15 +226,25 @@ PARTS = (
 type _ContextValues = dict[contextvars.ContextVar[Any], object]
 
 
+_WARNINGS_CONTEXT = getattr(warnings, "_warnings_context", None)
+"""The warnings module's filters, a ContextVar on a free-threaded build. pytest swaps it around
+each test phase with ``catch_warnings`` (which puts back what it found), so the file starts
+under one test's and ends under another's; the warnings plugin, not this, owns filters."""
+
+
 def _context_values() -> _ContextValues:
-    return dict(contextvars.copy_context().items())
+    return {
+        var: value
+        for var, value in contextvars.copy_context().items()
+        if var is not _WARNINGS_CONTEXT
+    }
 
 
 def _changed_vars(
     before: _ContextValues, after: _ContextValues
 ) -> list[contextvars.ContextVar[Any]]:
     """The variables set to another value than they read before, by identity: a value's ``==``
-    may be anything. One that was unset read its default, or what its module reads instead."""
+    may be anything. One that was unset read its default."""
     changed = [
         var
         for var, value in after.items()
@@ -246,26 +256,7 @@ def _changed_vars(
 _UNSET = object()
 
 
-def _left_by_catch_warnings() -> None:
-    with warnings.catch_warnings():
-        pass
-
-
-@functools.cache
-def _process_wide_warnings(var: contextvars.ContextVar[Any]) -> object:
-    """What a ``catch_warnings`` exit sets the warnings module's variable to when it was unset
-    (its C implementation keeps that object to itself)."""
-    context = contextvars.Context()
-    context.run(_left_by_catch_warnings)
-    return context.get(var, _UNSET)
-
-
 def _unset_value(var: contextvars.ContextVar[Any]) -> object:
-    """What ``var`` reads in a context that never set it: its default, and for the warnings
-    module's variable (set on a free-threaded build by every ``catch_warnings`` exit, to the
-    process-wide filters it read when unset) those filters."""
-    if var is getattr(warnings, "_warnings_context", None):
-        return _process_wide_warnings(var)
     try:
         return contextvars.Context().run(var.get)
     except LookupError:
