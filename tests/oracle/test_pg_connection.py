@@ -18,6 +18,11 @@ reads libpq's message from the cause; the error's own message is
 "PgConnection: Failed to connect".
 
 Omitted:
+- "keeps batch context to its own pipelined cycle": pipelining
+  (``multiplex``) is not ported.
+- "binds a decoded interval back as an interval", "does not infer an
+  interval for objects with other own fields": psycopg reads and binds an
+  ``interval`` as a ``timedelta``; there is no decoded interval object.
 - "closes statements parsed while a pipeline overfills the cache",
   "isolates errors between pipelined queries", "drains an interrupted
   pipelined query without cancelling its neighbors", "places pin requests
@@ -252,6 +257,109 @@ def test_drains_query_errors_and_keeps_the_connection_usable(pg_server: PgServer
     assert "pg_connection_unique" in error.reason.constraint
     result = yield from connection.query("SELECT count(*)::int8 AS count FROM pg_connection_unique")
     assert result.rows == [{"count": 1}]
+
+
+def _sqlstate(error: SqlError) -> object:
+    return getattr(error.reason.cause, "sqlstate", None)
+
+
+@testing.effect
+def test_returns_each_statements_result_from_one_batch_and_ends_the_context_at_sync(
+    pg_server: PgServer,
+):
+    """returns each statement's result from one batch and ends the context at Sync"""
+    connection = yield from _connect(pg_server)
+    results = yield from connection.batch(
+        [
+            pg.BatchStatement("SELECT set_config('app.org', $1, true)", ["acme"]),
+            pg.BatchStatement("SELECT current_setting('app.org', true) AS org"),
+        ]
+    )
+    assert results[1].rows == [{"org": "acme"}]
+    after = yield from connection.query(
+        "SELECT coalesce(current_setting('app.org', true), '') AS org"
+    )
+    assert after.rows == [{"org": ""}]
+
+
+@testing.effect
+def test_fails_a_batch_with_the_failing_statements_error_keeps_nothing_and_stays_usable(
+    pg_server: PgServer,
+):
+    """fails a batch with the failing statement's error, keeps nothing and stays usable"""
+    connection = yield from _connect(pg_server)
+    yield from connection.query("CREATE TEMP TABLE batch_rolled_back (a int4)")
+    error = yield from connection.batch(
+        [
+            pg.BatchStatement("INSERT INTO batch_rolled_back VALUES (1)"),
+            pg.BatchStatement("SELECT 1/0"),
+            pg.BatchStatement("INSERT INTO batch_rolled_back VALUES (2)"),
+        ]
+    ).flip()
+    assert _sqlstate(error) == "22012"
+    counted = yield from connection.query("SELECT count(*)::int4 AS n FROM batch_rolled_back")
+    assert counted.rows == [{"n": 0}]
+
+
+@testing.effect
+def test_runs_batch_statements_unnamed(pg_server: PgServer):
+    """runs batch statements unnamed"""
+    connection = yield from _connect(pg_server)
+    batch = [pg.BatchStatement("SELECT $1::int4 AS n", [1])]
+    for _ in range(6):
+        yield from connection.batch(batch)
+    assert (yield from connection.batch(batch))[0].rows == [{"n": 1}]
+    held = yield from connection.query(
+        "SELECT count(*)::int4 AS n FROM pg_prepared_statements", [], False
+    )
+    assert held.rows == [{"n": 0}]
+
+
+@testing.effect
+def test_leaves_a_transaction_aborted_after_a_failing_batch_until_rollback(pg_server: PgServer):
+    """leaves a transaction aborted after a failing batch until ROLLBACK"""
+    connection = yield from _connect(pg_server)
+    yield from connection.query("BEGIN")
+    error = yield from connection.batch(
+        [
+            pg.BatchStatement("SELECT set_config('app.org', $1, true)", ["acme"]),
+            pg.BatchStatement("SELECT 1/0"),
+        ]
+    ).flip()
+    assert _sqlstate(error) == "22012"
+    aborted = yield from connection.query("SELECT 1").flip()
+    assert _sqlstate(aborted) == "25P02"
+    yield from connection.query("ROLLBACK")
+    assert (yield from connection.query("SELECT 1::int4 AS n")).rows == [{"n": 1}]
+
+
+@testing.effect
+def test_returns_no_results_without_touching_the_session_for_an_empty_batch(pg_server: PgServer):
+    """pyfect: an empty batch gives ``[]`` without a round trip (Effect's
+    in-process "returns no results without writing for an empty batch")."""
+    connection = yield from _connect(pg_server)
+    assert (yield from connection.batch([])) == []
+
+
+@testing.live
+def test_cancels_an_interrupted_batch_and_keeps_nothing(pg_server: PgServer):
+    """pyfect: interrupting a batch cancels it on the server (``57014``), as
+    a statement; the session stays usable and the batch kept nothing."""
+    connection = yield from _connect(pg_server)
+    observer = yield from _connect(pg_server)
+    yield from connection.query("CREATE TEMP TABLE batch_interrupted (a int4)")
+    batch = yield from connection.batch(
+        [
+            pg.BatchStatement("INSERT INTO batch_interrupted VALUES (1)"),
+            pg.BatchStatement("SELECT pg_sleep(30)"),
+        ]
+    ).fork()
+    yield from wait_until_active(observer, connection.process_id)
+    yield from batch.interrupt()
+    yield from batch.await_exit()
+    assert not connection.needs_retire
+    counted = yield from connection.query("SELECT count(*)::int4 AS n FROM batch_interrupted")
+    assert counted.rows == [{"n": 0}]
 
 
 @testing.effect

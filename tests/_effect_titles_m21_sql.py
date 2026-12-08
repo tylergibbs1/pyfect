@@ -8,14 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "sql/pg/test/Client.integration.test.ts": (
-        "binds string and empty arrays using the type inferred by PostgreSQL",
-        "batch applies the current statement transformer to each statement",
-        "raw reports the affected row count without RETURNING",
-        "batch runs on the transaction connection and transforms rows",
-        "batch compiles and transforms each statement with its own client",
-        "batch propagates its span like a statement",
-    ),
     "sql/pg/test/Persistence.integration.test.ts": (
         "starts from a table migrated by an owner connection",
     ),

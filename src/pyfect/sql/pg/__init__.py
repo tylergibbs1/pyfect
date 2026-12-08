@@ -12,7 +12,7 @@ statement cancels it in PostgreSQL::
 - ``client``: ``PgClient`` (an ``SqlClient`` with ``json``, ``listen``,
   ``notify``), ``make`` (pooled), ``make_client`` (one session),
   ``layer``, ``layer_config``, ``layer_from``, ``make_compiler``
-- ``connection``: ``PgConnection`` sessions (``query``, ``query_values``,
+- ``connection``: ``PgConnection`` sessions (``query``, ``query_values``, ``batch``,
   ``stream``, ``listen``, ``pin``, ``interrupt``)
 - ``pool``: ``PgPool``
 - ``config``: ``PgConnectionConfig``, ``PgClientConfig``, ``PgPoolConfig``
@@ -48,6 +48,7 @@ from pyfect.sql.pg.client import (
 from pyfect.sql.pg.config import PgClientConfig, PgConnectionConfig, PgPoolConfig
 from pyfect.sql.pg.connection import (
     DEFAULT_LISTEN_CAPACITY,
+    BatchStatement,
     Field,
     Notification,
     PgConnection,
@@ -57,6 +58,7 @@ from pyfect.sql.pg.pool import PgPool, PgPoolService
 
 __all__ = [
     "DEFAULT_LISTEN_CAPACITY",
+    "BatchStatement",
     "Field",
     "Notification",
     "PgClient",

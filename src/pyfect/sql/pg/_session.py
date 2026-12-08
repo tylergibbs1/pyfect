@@ -191,6 +191,13 @@ class Notification:
     payload: str
 
 
+async def _result_of(cursor: psycopg.AsyncCursor[dict[str, Any]]) -> Result:
+    rows = await cursor.fetchall() if cursor.description is not None else []
+    command, count, oid = parse_command_tag(cursor.statusmessage or "")
+    fields = tuple(Field(c.name, c.type_code) for c in cursor.description or ())
+    return Result(command, count, oid, rows, fields)
+
+
 def parse_command_tag(tag: str) -> tuple[str, int, int | None]:
     """``(command, row_count, oid)`` from a command tag such as
     ``"INSERT 0 1"``."""
@@ -341,13 +348,20 @@ class Session:
 
     # --- statements -----------------------------------------------------------
 
-    async def _exclusive[A](self, run: Callable[[psycopg.AsyncConnection[Any]], Awaitable[A]]) -> A:
+    async def _exclusive[A](
+        self,
+        run: Callable[[psycopg.AsyncConnection[Any]], Awaitable[A]],
+        *,
+        reparse_stale: bool = True,
+    ) -> A:
         """Run a statement with the pump stopped."""
         self._busy += 1
         self._failure = None
         try:
             await self._stop_pump()
             async with self._using() as conn:
+                if not reparse_stale:
+                    return await run(conn)
                 return await self._reparsing_stale(conn, run)
         except BaseException as failure:
             explained = self.explain(failure)
@@ -365,12 +379,32 @@ class Session:
         async def run(conn: psycopg.AsyncConnection[Any]) -> Result:
             async with conn.cursor(row_factory=dict_row) as cursor:
                 await cursor.execute(_text(sql), params, prepare=prepare and self.prepare)
-                rows = await cursor.fetchall() if cursor.description is not None else []
-                command, count, oid = parse_command_tag(cursor.statusmessage or "")
-                fields = tuple(Field(c.name, c.type_code) for c in cursor.description or ())
-                return Result(command, count, oid, rows, fields)
+                return await _result_of(cursor)
 
         return await self._exclusive(run)
+
+    async def batch(self, statements: Sequence[tuple[str, Sequence[object]]]) -> list[Result]:
+        """Each statement's result, from one pipeline closed by a single
+        ``Sync``: PostgreSQL runs them as one implicit transaction (outside
+        an open one), so a failing statement keeps nothing and its error is
+        the batch's. The statements run unnamed, never prepared or retried,
+        with text results (an anonymous record comes back as text)."""
+
+        async def run(conn: psycopg.AsyncConnection[Any]) -> list[Result]:
+            cursors: list[psycopg.AsyncCursor[dict[str, Any]]] = []
+            try:
+                async with conn.pipeline() as pipeline:
+                    for sql, params in statements:
+                        cursor = conn.cursor(row_factory=dict_row)
+                        cursors.append(cursor)
+                        await cursor.execute(_text(sql), params, prepare=False, binary=False)
+                    await pipeline.sync()
+                return [await _result_of(cursor) for cursor in cursors]
+            finally:
+                for cursor in cursors:
+                    await cursor.close()
+
+        return await self._exclusive(run, reparse_stale=False)
 
     async def query_values(
         self, sql: str, params: Sequence[object], prepare: bool

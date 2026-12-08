@@ -17,6 +17,7 @@ after the cancel closes the session.
 from __future__ import annotations
 
 from collections.abc import Callable, Coroutine, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Never
 
 from pyfect._core import Effect, _Suspend
@@ -48,6 +49,16 @@ if TYPE_CHECKING:
     from pyfect.stream import Stream
 
 type Row = dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class BatchStatement:
+    """One statement of a ``batch``: its SQL and the values bound to
+    ``$1``, ``$2``, ..."""
+
+    sql: str
+    params: Sequence[object] = ()
+
 
 _UNLISTEN_TIMEOUT = "5 seconds"
 
@@ -308,6 +319,18 @@ class PgConnection:
         column name. ``prepare=False`` skips the prepared statements."""
         values = tuple(params)
         return self._statement(lambda session: session.query(sql, values, prepare))
+
+    def batch(self, statements: Sequence[BatchStatement]) -> Effect[list[Result], SqlError]:
+        """Each statement's ``Result``, sent in one round trip closed by a
+        single ``Sync``. Outside a transaction PostgreSQL runs the batch as
+        one, so a failing statement keeps nothing and fails the batch with
+        its error; inside one, it leaves the transaction aborted. The
+        statements run unnamed and are never retried. No statements give
+        ``[]`` without touching the session."""
+        batch = [(statement.sql, tuple(statement.params)) for statement in statements]
+        if not batch:
+            return succeed([])
+        return self._statement(lambda session: session.batch(batch))
 
     def query_values(
         self, sql: str, params: Sequence[object] = (), prepare: bool = True
@@ -633,6 +656,7 @@ def make(config: PgConnectionConfig) -> Effect[PgConnection, SqlError, Scope]:
 
 __all__ = [
     "DEFAULT_LISTEN_CAPACITY",
+    "BatchStatement",
     "Field",
     "Notification",
     "PgConnection",

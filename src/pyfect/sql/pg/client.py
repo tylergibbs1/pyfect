@@ -29,12 +29,26 @@ from pyfect.reactivity import layer as reactivity_layer
 from pyfect.scope import Scope, scoped
 from pyfect.sql.client import ClientFields, SqlClient, SqlClientService
 from pyfect.sql.client import make as make_sql_client
-from pyfect.sql.connection import Acquirer, Borrower, Connection, Row, TransformRows, ValueRow
+from pyfect.sql.connection import (
+    Acquirer,
+    Borrower,
+    CompiledStatement,
+    Connection,
+    Row,
+    TransformRows,
+    ValueRow,
+)
 from pyfect.sql.error import SqlError, UnknownError
 from pyfect.sql.pg import pool as pg_pool
 from pyfect.sql.pg._resolve import ResolvedConfig, resolve
 from pyfect.sql.pg.config import PgClientConfig, PgPoolConfig
-from pyfect.sql.pg.connection import DEFAULT_LISTEN_CAPACITY, Notification, PgConnection, Result
+from pyfect.sql.pg.connection import (
+    DEFAULT_LISTEN_CAPACITY,
+    BatchStatement,
+    Notification,
+    PgConnection,
+    Result,
+)
 from pyfect.sql.pg.connection import make as make_connection
 from pyfect.sql.pg.error import validate_channel_name
 from pyfect.sql.statement import (
@@ -104,6 +118,12 @@ class PgSqlConnection:
         self, sql: str, params: Sequence[object], /
     ) -> Effect[Sequence[ValueRow], SqlError]:
         return self.connection.query_values(sql, params, False)
+
+    def execute_batch(
+        self, statements: Sequence[CompiledStatement], /
+    ) -> Effect[Sequence[Sequence[Row]], SqlError]:
+        batch = [BatchStatement(sql, params) for sql, params in statements]
+        return self.connection.batch(batch).map(lambda results: [r.rows for r in results])
 
     def execute_stream(
         self, sql: str, params: Sequence[object], transform_rows: TransformRows | None, /

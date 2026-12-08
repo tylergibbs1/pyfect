@@ -6,7 +6,10 @@ for ``layer``, ``make_client`` for the ``makeClient`` layers, with the
 block's options. Effect's ``Date`` and ``Uint8Array`` are ``datetime`` and
 ``bytes``, and a record's array of fields is a tuple.
 
-Adapted: "PgClient.makeClient surfaces transport creation failures"
+Adapted: "binds string and empty arrays using the type inferred by
+PostgreSQL" leaves out the array typed by a ``PgTypes.text`` element
+(``PgTypes`` is not ported: psycopg's adapters type values).
+"PgClient.makeClient surfaces transport creation failures"
 connects to a port nothing listens on (libpq opens its own socket; there is
 no ``stream`` factory). The ``PgClient listen`` block runs on a two-session
 pool without ``multiplex`` (not ported: psycopg runs one statement at a time
@@ -33,7 +36,7 @@ from pyfect.schema import model as Model
 from pyfect.sql import SqlClient, pg
 from pyfect.sql import model as sql_model
 from pyfect.sql.error import SqlError
-from pyfect.sql.statement import default_transforms
+from pyfect.sql.statement import CurrentTransformer, SpanPropagationEnabled, default_transforms
 
 from ._postgres import PgServer, refused_port
 
@@ -182,13 +185,20 @@ def test_update_helper_returning(pg_server: PgServer):
 
 
 @testing.effect
-def test_binds_an_empty_array_using_the_type_inferred_by_postgresql(pg_server: PgServer):
-    """binds an empty array using the type inferred by PostgreSQL"""
+def test_binds_string_and_empty_arrays_using_the_type_inferred_by_postgresql(pg_server: PgServer):
+    """binds string and empty arrays using the type inferred by PostgreSQL"""
 
     def body():
         sql = yield from SqlClient()
-        ids: list[str] = []
-        assert (yield from sql("SELECT 1 WHERE 'a' = ANY({})", ids)) == []
+        id_ = "6f1c1b7e-8a37-4b8e-9d4c-1b2a3c4d5e6f"
+        assert (yield from sql("SELECT {}::uuid = ANY({}) AS matches", id_, [id_])) == [
+            {"matches": True}
+        ]
+        assert (yield from sql("SELECT {}::uuid = ANY({}) AS matches", id_, [])) == [
+            {"matches": False}
+        ]
+        values = ['a"b\\c', "NULL", None, "", "{x,y}", " padded "]
+        assert (yield from sql("SELECT {}::text[] AS values", values)) == [{"values": values}]
 
     yield from _with_pool(pg_server, body)
 
@@ -734,6 +744,45 @@ def test_pg_client_make_client_surfaces_transport_creation_failures():
 # --- PgClient transforms ------------------------------------------------------
 
 
+@testing.effect
+def test_batch_applies_the_current_statement_transformer_to_each_statement(pg_server: PgServer):
+    """batch applies the current statement transformer to each statement"""
+
+    def plus_one(statement: Any, sql: Any, _fiber: Any, _span: Any) -> fx.Effect[Any]:
+        return fx.succeed(sql.unsafe(statement.compile()[0].replace(" AS", " + 1 AS")))
+
+    def body():
+        sql = yield from pg.PgClient()
+        results = yield from sql.batch((sql("SELECT 1 AS value"), sql("SELECT 3 AS value"))).pipe(
+            fx.provide_service(CurrentTransformer, plus_one)
+        )
+        assert results == ([{"value": 2}], [{"value": 4}])
+
+    yield from _with_pool(pg_server, body)
+
+
+@testing.effect
+def test_raw_reports_the_affected_row_count_without_returning(pg_server: PgServer):
+    """raw reports the affected row count without RETURNING"""
+
+    def body():
+        sql = yield from pg.PgClient()
+        yield from sql("DROP TABLE IF EXISTS raw_row_count")
+        yield from fx.acquire_release(
+            sql("CREATE TABLE raw_row_count (id int4)"),
+            lambda _, __: sql("DROP TABLE raw_row_count").ignore(),
+        )
+        yield from sql("INSERT INTO raw_row_count VALUES (1), (2), (3)")
+        none = yield from sql("UPDATE raw_row_count SET id = id WHERE id > 3").raw
+        some = yield from sql("UPDATE raw_row_count SET id = id WHERE id < 3").raw
+        assert isinstance(none, pg.Result)
+        assert isinstance(some, pg.Result)
+        assert (none.command, none.row_count, none.rows) == ("UPDATE", 0, [])
+        assert (some.command, some.row_count, some.rows) == ("UPDATE", 2, [])
+
+    yield from _with_pool(pg_server, body)
+
+
 def _with_transforms(server: PgServer, body: Body) -> fx.Effect[Any, Any]:
     return _with_pool(
         server,
@@ -809,6 +858,58 @@ def test_retains_the_supplied_config(pg_server: PgServer):
         assert sql.config.url is not None
         assert sql.config.transform_result_names is case.snake_to_camel
         assert sql.config.transform_query_names is case.camel_to_snake
+
+    yield from _with_transforms(pg_server, body)
+
+
+@testing.effect
+def test_batch_runs_on_the_transaction_connection_and_transforms_rows(pg_server: PgServer):
+    """batch runs on the transaction connection and transforms rows"""
+
+    def body():
+        sql = yield from pg.PgClient()
+
+        def set_org(org: str):
+            return sql("SELECT set_config('app.org', {}, true)", org)
+
+        query = sql("SELECT current_setting('app.org', true) AS org_name")
+
+        _, rows = yield from sql.batch((set_org("acme"), query))
+        assert rows == [{"orgName": "acme"}]
+
+        def in_transaction():
+            yield from sql.batch((set_org("globex"),))
+            return (yield from query)
+
+        assert (yield from sql.with_transaction(fx.gen(in_transaction))) == [{"orgName": "globex"}]
+
+    yield from _with_transforms(pg_server, body)
+
+
+@testing.effect
+def test_batch_compiles_and_transforms_each_statement_with_its_own_client(pg_server: PgServer):
+    """batch compiles and transforms each statement with its own client"""
+
+    def body():
+        sql = yield from pg.PgClient()
+        raw = sql.without_transforms()
+        mixed = raw.identifier("mixedCase")
+        yield from raw("DROP TABLE IF EXISTS batch_untransformed")
+        yield from fx.acquire_release(
+            raw("CREATE TABLE batch_untransformed ({} int4)", mixed),
+            lambda _, __: raw("DROP TABLE batch_untransformed").ignore(),
+        )
+        results = yield from sql.batch(
+            (
+                raw("INSERT INTO batch_untransformed ({}) VALUES (1)", mixed),
+                raw("SELECT {} AS org_name FROM batch_untransformed", mixed),
+                sql(
+                    "SELECT {} AS org_name FROM (SELECT 2 AS mixed_case) AS t",
+                    sql.identifier("mixedCase"),
+                ),
+            )
+        )
+        assert results == ([], [{"org_name": 1}], [{"orgName": 2}])
 
     yield from _with_transforms(pg_server, body)
 
@@ -999,6 +1100,54 @@ def test_closes_the_hooks_scope_after_each_statement(pg_server: PgServer):
         yield from sql("SELECT 1")
         yield from sql("SELECT 1")
         assert len(finalized) == 2
+
+    yield from fx.scoped(fx.gen(body)).pipe(fx.provide(fx.reactivity.layer))
+
+
+@testing.effect
+def test_batch_propagates_its_span_like_a_statement(pg_server: PgServer):
+    """batch propagates its span like a statement"""
+    spans: list[fx.tracer.NativeSpan] = []
+
+    def record(request: fx.tracer.SpanRequest) -> fx.tracer.NativeSpan:
+        span = fx.tracer.NativeSpan(request)
+        spans.append(span)
+        return span
+
+    tracer = fx.tracer.Tracer(record)
+
+    def hook_parent(statement: fx.Effect[Any, SqlError]) -> fx.Effect[tuple[bool, bool]]:
+        """The span the hook runs under, and whether it recorded the connection wait."""
+
+        def run():
+            spans.clear()
+            yield from statement.with_span("caller")
+            hook = next(span for span in spans if span.name == "acquire hook")
+            assert hook.parent is not None
+            parent = next(span for span in spans if span.span_id == hook.parent.span_id)
+            return (
+                parent.name == "caller",
+                "db.client.connection.wait_time_ms" in parent.attributes,
+            )
+
+        return fx.gen(run).or_die()
+
+    def body():
+        sql = yield from pg.make(
+            pg.PgPoolConfig(url=pg_server.url, on_acquire=fx.void.with_span("acquire hook"))
+        )
+        for propagate in (False, True):
+
+            def traced(
+                effect: fx.Effect[Any, Any], propagate: bool = propagate
+            ) -> fx.Effect[Any, Any]:
+                return effect.with_tracer(tracer).pipe(
+                    fx.provide_service(SpanPropagationEnabled, propagate)
+                )
+
+            batch = yield from traced(hook_parent(sql.batch((sql("SELECT 1"),))))
+            statement = yield from traced(hook_parent(sql("SELECT 1")))
+            assert batch == statement, f"propagate: {propagate}"
 
     yield from fx.scoped(fx.gen(body)).pipe(fx.provide(fx.reactivity.layer))
 
