@@ -88,7 +88,8 @@ class PgConnectionConfig:
 class PgClientConfig(PgConnectionConfig):
     """A session's settings and what the client does with them.
 
-    - ``span_attributes``: added to every statement's span
+    - ``span_attributes``: added to every statement's span, replacing the
+      driver's own of the same name (``db.namespace``, ``server.address``, ...)
     - ``transform_result_names`` / ``transform_query_names``: rename result
       columns / identifiers (``fx.case`` has the usual ones)
     - ``transform_json``: also rename the keys of ``json`` values (on)

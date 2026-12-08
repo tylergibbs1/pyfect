@@ -49,6 +49,7 @@ from pyfect.sql.statement import (
 from pyfect.sql.statement import (
     make_compiler as make_statement_compiler,
 )
+from pyfect.sql.statement._statement import driver_span_attributes
 
 if TYPE_CHECKING:
     from pyfect.stream import Stream
@@ -312,14 +313,16 @@ def _make_impl(
         )
 
         def build(resolved: ResolvedConfig) -> Effect[PgClientService, Never, Reactivity]:
-            span_attributes = [
-                *config.span_attributes.items(),
-                ("db.system.name", "postgresql"),
-                # PostgreSQL connects to the database named after the user when none is given.
-                ("db.namespace", resolved.params.get("dbname") or resolved.params["user"]),
-                ("server.address", resolved.host),
-                ("server.port", resolved.port),
-            ]
+            span_attributes = driver_span_attributes(
+                {
+                    "db.system.name": "postgresql",
+                    # PostgreSQL connects to the database named after the user when none is given.
+                    "db.namespace": resolved.params.get("dbname") or resolved.params["user"],
+                    "server.address": resolved.host,
+                    "server.port": resolved.port,
+                },
+                config.span_attributes,
+            )
             client = make_sql_client(
                 driver="pg",
                 acquirer=acquire,

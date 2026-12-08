@@ -68,6 +68,7 @@ from pyfect.sql.statement import (
     is_custom,
 )
 from pyfect.sql.statement import make_compiler as make_statement_compiler
+from pyfect.sql.statement._statement import driver_span_attributes
 
 type ClickhouseParam = Custom[str, str, object, None]
 """A parameter bound as a named ClickHouse type (``param``)."""
@@ -267,11 +268,10 @@ def make(
         if config.transform_result_names is None
         else default_transforms(config.transform_result_names).array
     )
-    span_attributes: list[tuple[str, object]] = [
-        *config.span_attributes.items(),
-        ("db.system.name", "clickhouse"),
-        ("db.namespace", config.connection.database),
-    ]
+    span_attributes = driver_span_attributes(
+        {"db.system.name": "clickhouse", "db.namespace": config.connection.database},
+        config.span_attributes,
+    )
 
     def build(http: Any) -> Effect[ClickhouseClientService, SqlError, Reactivity]:
         driver = ClickhouseDriver(http, config.connection)

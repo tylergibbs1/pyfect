@@ -50,7 +50,11 @@ from pyfect.sql.statement import (
     default_transforms,
     make_compiler_sqlite,
 )
-from pyfect.sql.statement._statement import batch_span_name, with_span_name
+from pyfect.sql.statement._statement import (
+    batch_span_name,
+    driver_span_attributes,
+    with_span_name,
+)
 from pyfect.tracer._model import Span
 from pyfect.tracer._spans import use_span
 
@@ -273,10 +277,7 @@ def make(
         if config.transform_result_names is None
         else default_transforms(config.transform_result_names).array
     )
-    span_attributes: list[tuple[str, object]] = [
-        *config.span_attributes.items(),
-        ("db.system.name", "sqlite"),
-    ]
+    span_attributes = driver_span_attributes({"db.system.name": "sqlite"}, config.span_attributes)
 
     def build(http: HttpClientService[Any]) -> Effect[D1ClientService, Never, Reactivity]:
         api = D1Api(http, config.database_url, config.api_token)

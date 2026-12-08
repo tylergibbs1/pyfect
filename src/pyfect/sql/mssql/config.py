@@ -56,7 +56,8 @@ class MssqlClientConfig:
       ``connection_ttl`` (45 minutes from a connection's creation): the pool
     - ``parameter_types``: the type each kind of value is sent as
       (``default_parameter_types``)
-    - ``span_attributes``: added to every statement's span
+    - ``span_attributes``: added to every statement's span, replacing the
+      driver's own of the same name (``db.namespace``, ``server.address``, ...)
     - ``transform_result_names`` / ``transform_query_names``: rename result
       columns / identifiers (``fx.case`` has the usual ones)
     """

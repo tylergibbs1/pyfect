@@ -242,7 +242,8 @@ class ClickhouseClientConfig:
       configure that one only)
     - ``disable_initial_ping``: ``make`` skips its ``/ping``, so it needs no
       server; a statement fails when it cannot connect (default ``False``)
-    - ``span_attributes``: added to every statement's span
+    - ``span_attributes``: added to every statement's span, replacing the
+      driver's own of the same name (``db.namespace``, ``server.address``, ...)
     - ``transform_result_names`` / ``transform_query_names``: rename result
       columns / identifiers (``fx.case`` has the usual ones)
     """

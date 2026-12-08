@@ -804,21 +804,23 @@ def _ensure_span_metadata_databases(server: PgServer) -> None:
 # Effect's cases, on the real server: the URL's host and port are the server's
 # wherever Effect's are the ones the client reports. Each case: whether the
 # client is single-connection, the URL (``{port}`` is the server's), whether
-# host, port and database are also given as options, and the database
-# reported.
+# host, port and database are also given as options, the configured span
+# attributes, and the database and address reported.
 _SPAN_METADATA = [
     pytest.param(
         False,
         "postgres://postgres:postgres@127.0.0.1:{port}/app",
         False,
-        "app",
+        {},
+        ("app", "app", "127.0.0.1"),
         id="pooled URL-only",
     ),
     pytest.param(
         True,
         "postgres://postgres:postgres@127.0.0.1:{port}/app",
         False,
-        "app",
+        {},
+        ("app", "app", "127.0.0.1"),
         id="single-connection URL-only",
     ),
     pytest.param(
@@ -826,30 +828,48 @@ _SPAN_METADATA = [
         "postgres://postgres:postgres@original:5433/original"
         "?host=127.0.0.1&port={port}&dbname=query_db",
         False,
-        "query_db",
+        {},
+        ("query_db", "query_db", "127.0.0.1"),
         id="URL query parameters override authority and path",
     ),
     pytest.param(
         False,
         "postgres://postgres:postgres@original:5433/original?host=query&port=55416&dbname=query_db",
         True,
-        "explicit_db",
+        {},
+        ("explicit_db", "explicit_db", "127.0.0.1"),
         id="explicit options override URL query parameters",
     ),
     pytest.param(
         False,
         "postgres://127.0.0.1:{port}/?user=app_user&password=postgres",
         False,
-        "app_user",
+        {},
+        ("app_user", "app_user", "127.0.0.1"),
         id="omitted database defaults to URL username",
+    ),
+    pytest.param(
+        False,
+        "postgres://postgres:postgres@127.0.0.1:{port}/postgres",
+        False,
+        {"db.namespace": "orders", "server.address": "orders-db", "db.query.text": "override"},
+        ("orders", "orders", "orders-db"),
+        id="spanAttributes override connection defaults while preserving statement attributes",
     ),
 ]
 
 
 @testing.live
-@pytest.mark.parametrize(("single", "url", "explicit", "database"), _SPAN_METADATA)
-def test_query_span_metadata(
-    pg_server: PgServer, single: bool, url: str, explicit: bool, database: str
+@pytest.mark.parametrize(
+    ("single", "url", "explicit", "span_attributes", "expected"), _SPAN_METADATA
+)
+def test_query_span_metadata(  # noqa: PLR0917 (one parameter per case field)
+    pg_server: PgServer,
+    single: bool,
+    url: str,
+    explicit: bool,
+    span_attributes: dict[str, object],
+    expected: tuple[str, str, str],
 ):
     """PgPool connection spans / query span metadata: $name"""
     _ensure_span_metadata_databases(pg_server)
@@ -858,18 +878,21 @@ def test_query_span_metadata(
     options: dict[str, Any] = (
         {"host": "127.0.0.1", "port": port, "database": "explicit_db"} if explicit else {}
     )
-    config = pg.PgPoolConfig(url=redacted.make(url.format(port=port)), **options)
+    config = pg.PgPoolConfig(
+        url=redacted.make(url.format(port=port)), span_attributes=span_attributes, **options
+    )
 
     def body():
         sql: pg.PgClientService = yield from (pg.make_client(config) if single else pg.make(config))
         yield from sql("SELECT 1")
-        span = next(span for span in spans if "db.system.name" in span.attributes)
+        span = next(span for span in spans if "db.query.text" in span.attributes)
         assert [
             span.name,
             span.attributes.get("db.namespace"),
             span.attributes.get("server.address"),
             span.attributes.get("server.port"),
-        ] == [database, database, "127.0.0.1", port]
+        ] == [*expected, port]
+        assert span.attributes.get("db.query.text") == "SELECT 1"
 
     yield from (fx.scoped(fx.gen(body)).with_tracer(tracer).pipe(fx.provide(fx.reactivity.layer)))
 

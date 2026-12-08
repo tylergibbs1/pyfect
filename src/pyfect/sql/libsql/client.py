@@ -48,6 +48,7 @@ from pyfect.sql.libsql._targets import RemoteTarget, Target
 from pyfect.sql.libsql.config import LibsqlClientConfig, LibsqlLiveConfig
 from pyfect.sql.libsql.sdk import LibsqlSdk, ManagedSdk
 from pyfect.sql.statement import default_transforms, make_compiler_sqlite
+from pyfect.sql.statement._statement import driver_span_attributes
 
 
 class LibsqlClientService(SqlClientService):
@@ -139,10 +140,7 @@ def make(
         if config.transform_result_names is None
         else default_transforms(config.transform_result_names).array
     )
-    span_attributes: list[tuple[str, object]] = [
-        *config.span_attributes.items(),
-        ("db.system.name", "sqlite"),
-    ]
+    span_attributes = driver_span_attributes({"db.system.name": "sqlite"}, config.span_attributes)
 
     def build(sdk: LibsqlSdk) -> Effect[LibsqlClientService, Never, Reactivity]:
         connection = ClientConnection(sdk)

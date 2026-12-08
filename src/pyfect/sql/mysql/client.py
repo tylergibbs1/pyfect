@@ -42,6 +42,7 @@ from pyfect.sql.mysql.config import (
 from pyfect.sql.mysql.error import classify
 from pyfect.sql.statement import Compiled, Compiler, default_escape, default_transforms
 from pyfect.sql.statement import make_compiler as make_statement_compiler
+from pyfect.sql.statement._statement import driver_span_attributes
 
 _escape = default_escape("`")
 _CONNECT_TIMEOUT = "5 seconds"
@@ -146,16 +147,15 @@ def _connect_timed_out() -> Effect[Never, SqlError]:
     )
 
 
-def _span_attributes(config: MysqlClientConfig) -> list[tuple[str, object]]:
-    attributes: list[tuple[str, object]] = [
-        *config.span_attributes.items(),
-        ("db.system.name", "mysql"),
-        ("server.address", config.host or "localhost"),
-        ("server.port", config.port or 3306),
-    ]
+def _span_attributes(config: MysqlClientConfig) -> tuple[tuple[str, object], ...]:
+    defaults: dict[str, object] = {
+        "db.system.name": "mysql",
+        "server.address": config.host or "localhost",
+        "server.port": config.port or 3306,
+    }
     if config.database:
-        attributes.append(("db.namespace", config.database))
-    return attributes
+        defaults["db.namespace"] = config.database
+    return driver_span_attributes(defaults, config.span_attributes)
 
 
 def make(config: MysqlClientConfig) -> Effect[MysqlClientService, SqlError, Scope | Reactivity]:

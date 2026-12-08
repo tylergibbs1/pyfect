@@ -26,7 +26,8 @@ class D1ClientConfig:
       (``wrangler d1 info``)
     - ``api_token``: a Cloudflare API token allowed to edit D1
     - ``base_url``: the API's root (Cloudflare's by default)
-    - ``span_attributes``: added to every statement's span
+    - ``span_attributes``: added to every statement's span, replacing the
+      driver's own of the same name (``db.namespace``, ``server.address``, ...)
     - ``transform_result_names`` / ``transform_query_names``: rename result
       columns / identifiers (``fx.case`` has the usual ones)
     """

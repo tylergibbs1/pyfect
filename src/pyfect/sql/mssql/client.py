@@ -69,6 +69,7 @@ from pyfect.sql.statement import (
     default_transforms,
 )
 from pyfect.sql.statement import make_compiler as make_statement_compiler
+from pyfect.sql.statement._statement import driver_span_attributes
 
 
 class MssqlClientService(SqlClientService):
@@ -193,14 +194,16 @@ def connect_options(config: MssqlClientConfig) -> ConnectOptions:
     )
 
 
-def _span_attributes(config: MssqlClientConfig) -> list[tuple[str, object]]:
-    return [
-        *config.span_attributes.items(),
-        ("db.system.name", "microsoft.sql_server"),
-        ("db.namespace", config.database or "master"),
-        ("server.address", config.server),
-        ("server.port", config.port or DEFAULT_PORT),
-    ]
+def _span_attributes(config: MssqlClientConfig) -> tuple[tuple[str, object], ...]:
+    return driver_span_attributes(
+        {
+            "db.system.name": "microsoft.sql_server",
+            "db.namespace": config.database or "master",
+            "server.address": config.server,
+            "server.port": config.port or DEFAULT_PORT,
+        },
+        config.span_attributes,
+    )
 
 
 def _connect_failed(error: SqlError) -> SqlError:

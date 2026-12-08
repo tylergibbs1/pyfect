@@ -79,7 +79,8 @@ class MysqlClientConfig:
     - ``disable_prepared_statements``: send statements as text with their
       parameters escaped in, for proxies without ``COM_STMT_PREPARE``
       (Cloudflare Hyperdrive)
-    - ``span_attributes``: added to every statement's span
+    - ``span_attributes``: added to every statement's span, replacing the
+      driver's own of the same name (``db.namespace``, ``server.address``, ...)
     - ``transform_result_names`` / ``transform_query_names``: rename result
       columns / identifiers (``fx.case`` has the usual ones)
     """

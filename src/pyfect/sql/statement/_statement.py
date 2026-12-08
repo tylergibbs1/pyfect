@@ -89,6 +89,16 @@ class SpanPropagationEnabled(Reference[bool], key="effect/sql/SpanPropagationEna
         return False
 
 
+def driver_span_attributes(
+    defaults: Mapping[str, object], configured: Mapping[str, object]
+) -> tuple[tuple[str, object], ...]:
+    """A driver's span attributes: its ``defaults`` (``db.system.name``,
+    the server, the database), each replaced by the one of the same name in
+    ``configured``, the client config's ``span_attributes``, whose other
+    names follow."""
+    return tuple({**defaults, **configured}.items())
+
+
 _ATTR_DB_QUERY_TEXT = "db.query.text"
 _ATTR_DB_CLIENT_CONNECTION_WAIT_TIME = "db.client.connection.wait_time_ms"
 _ATTR_SQL_METHOD = "effect.sql.method"
@@ -658,6 +668,7 @@ __all__ = [
     "Statement",
     "Transformer",
     "batch_span_name",
+    "driver_span_attributes",
     "execute_batch",
     "make",
     "span_name",

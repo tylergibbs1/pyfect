@@ -135,7 +135,8 @@ class LibsqlClientConfig:
     - ``url``: the database (see the module)
     - ``auth_token``: the token a remote server wants
     - ``tls``: ``False`` makes a ``libsql:`` URL use HTTP
-    - ``span_attributes``: added to every statement's span
+    - ``span_attributes``: added to every statement's span, replacing the
+      driver's own of the same name (``db.namespace``, ``server.address``, ...)
     - ``transform_result_names`` / ``transform_query_names``: rename result
       columns / identifiers (``fx.case`` has the usual ones)
 

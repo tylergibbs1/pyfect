@@ -37,6 +37,7 @@ from pyfect.sql.sqlite._connection import (
     open_connection,
 )
 from pyfect.sql.statement import RecordUpdateHelper, default_transforms, make_compiler_sqlite
+from pyfect.sql.statement._statement import driver_span_attributes
 
 _MAX_BUSY_TIMEOUT = 2_147_483_647
 _WAL_RETRY = "10 millis"
@@ -55,7 +56,8 @@ class SqliteClientConfig:
     - ``busy_timeout``: how long SQLite waits on a locked database
       (5 seconds; infinite is clamped to SQLite's maximum). The wait
       happens on the connection's thread, not a fiber's.
-    - ``span_attributes``: added to every statement's span
+    - ``span_attributes``: added to every statement's span, replacing the
+      driver's own of the same name (``db.namespace``, ``server.address``, ...)
     - ``transform_result_names`` / ``transform_query_names``: rename
       result columns / identifiers (``fx.case`` has the usual ones)
     """
@@ -208,7 +210,9 @@ def make(config: SqliteClientConfig) -> Effect[SqliteClientService, SqlError, Sc
             is_transaction=acquirers.is_transaction,
             release_savepoint=lambda name: f"RELEASE SAVEPOINT {name}",
             begin_transaction="BEGIN" if config.readonly else "BEGIN IMMEDIATE",
-            span_attributes=[*config.span_attributes.items(), ("db.system.name", "sqlite")],
+            span_attributes=driver_span_attributes(
+                {"db.system.name": "sqlite"}, config.span_attributes
+            ),
             transform_rows=transform_rows,
         )
         return client.map(
