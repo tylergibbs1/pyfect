@@ -7,5 +7,7 @@
   `/audio/transcriptions` (`client.Service.create_transcription`, a multipart upload), and with
   `layer_realtime` or `model_realtime` live audio goes to a Realtime transcription session over
   a WebSocket, which commits the tail when the audio ends and fails with a retryable `AiError`
-  when transcripts are still due `flush_timeout` later
+  when transcripts are still due `flush_timeout` later. `ai.openrouter.transcription_model`
+  puts OpenRouter's recordings behind it (`client.Service.create_transcription`), sending a URL
+  on for the provider to download
   ([Effect-TS/effect#10710](https://github.com/Effect-TS/effect/pull/10710)).

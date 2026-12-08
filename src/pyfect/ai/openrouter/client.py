@@ -67,6 +67,13 @@ type ChatCompletionStream = Effect[
     tuple[HttpClientResponse, Stream[GT.ChatStreamChunk, AiError]], AiError
 ]
 type Decisions = Effect[tuple[W.DecisionsResponse, HttpClientResponse], AiError]
+type Transcription = Effect[GT.STTResponse, AiError]
+
+
+def _no_transcription(_: GT.STTRequest) -> Transcription:
+    return fx.die(
+        NotImplementedError("This OpenRouterClient.Service was made without transcriptions")
+    )
 
 
 @final
@@ -85,6 +92,7 @@ class Service:
         "_create_chat_completion",
         "_create_chat_completion_stream",
         "_create_decisions",
+        "_create_transcription",
         "client",
         "max_response_bytes",
     )
@@ -103,11 +111,14 @@ class Service:
         create_chat_completion: Callable[[GT.ChatRequest], ChatCompletion],
         create_chat_completion_stream: Callable[[GT.ChatRequest], ChatCompletionStream],
         max_response_bytes: ByteSize = P.DEFAULT_MAX_RESPONSE_BYTES,
+        *,
+        create_transcription: Callable[[GT.STTRequest], Transcription] = _no_transcription,
     ) -> None:
         self.client = client
         self._create_decisions = create_decisions
         self._create_chat_completion = create_chat_completion
         self._create_chat_completion_stream = create_chat_completion_stream
+        self._create_transcription = create_transcription
         self.max_response_bytes = max_response_bytes
 
     def create_decisions(self, options: W.DecisionsRequest) -> Decisions:
@@ -132,6 +143,14 @@ class Service:
         a chunk fails the stream with an ``InvalidResponseError``. The call
         and the stream fail with an ``AiError`` (see the class)."""
         return self._create_chat_completion_stream(options)
+
+    def create_transcription(self, options: GT.STTRequest) -> Transcription:
+        """Transcribe audio through the generated client (and an
+        ``OpenRouterConfig``'s transform): ``POST /audio/transcriptions``
+        with the audio inline as base64, or a URL for the provider to
+        download. Fails with an ``AiError`` (see the class). A service made
+        without this function dies here."""
+        return self._create_transcription(options)
 
 
 class OpenRouterClient(Tag[Service], key="@effect/ai-openrouter/OpenRouterClient"):
@@ -257,12 +276,18 @@ def make(
             )
             return sent.catch_all(Errors.catch("createChatCompletionStream")).pipe(_redacted)
 
+        def create_transcription(payload: GT.STTRequest) -> Transcription:
+            sent = generated.create_audio_transcriptions(payload=payload)
+            caught: Transcription = sent.catch_all(Errors.catch("createTranscription"))
+            return caught.pipe(_redacted)
+
         return Service(
             generated,
             create_decisions,
             create_chat_completion,
             create_chat_completion_stream,
             limit,
+            create_transcription=create_transcription,
         )
 
     return HttpClient().map(build)
@@ -340,6 +365,7 @@ __all__ = [
     "Decisions",
     "OpenRouterClient",
     "Service",
+    "Transcription",
     "layer",
     "layer_config",
     "make",

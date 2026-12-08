@@ -8,10 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "ai/openrouter/test/OpenRouterTranscriptionModel.test.ts": (
-        "posts $mediaType as JSON and maps the response",
-        "passes a URL on for the provider to download",
-    ),
     "chat/slack/test/SlackChat.test.ts": (
         "withPostOptions sends metadata, author, and extra blocks on post and edit",
         "refuses more than 50 blocks with TooLarge before calling Slack",
