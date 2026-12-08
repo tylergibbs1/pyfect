@@ -122,8 +122,12 @@ def test_get_and_get_value() -> None:
     assert c.EMPTY.get("constructor") is None
 
 
-def test_schema_cookies_to_codec_json() -> None:
-    """Schema.Cookies / toCodecJson"""
+def test_schema_cookies_json_codec_encodes_set_cookie_headers() -> None:
+    """(pyfect) Schema.Cookies / the JSON codec encodes each cookie as its Set-Cookie header
+
+    Effect 4.2.1's version of this test encodes two same-name cookies with different paths
+    (Effect #10149's cookies keyed by name, domain and path), which waits for 0.8.0
+    (``tests/_effect_titles_080.py``), so this pins what 0.7.x does."""
     cookies = c.from_set_cookie(
         [
             "sessionId=abc123; Path=/; HttpOnly; Secure",

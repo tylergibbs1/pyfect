@@ -29,6 +29,7 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     10149: {
         "effect/test/FileSystem.test-utils.ts": (
             "glob dies on a UNC path, a .. segment or an escaped separator",
+            "glob follows a named symlink but not through **",
         ),
         "effect/test/observability/OtlpTracer.test.ts": (
             "follows OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG",
@@ -50,6 +51,7 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "set, expireCookie and merge replace only the cookie with the same domain and path",
             "serializerIso round trips an ordered array of scoped cookies",
             "deletes every scope of a cookie cleared in one response",
+            "toCodecJson",
         ),
         "effect/test/http/HttpClient.test.ts": (
             "withCookiesRef stores same-name cookies set for different paths in one response",

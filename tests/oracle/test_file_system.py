@@ -1121,8 +1121,15 @@ def test_glob_includes_a_dangling_symlink(glob_layer: Services[FileSystem]):
 
 
 @testing.effect
-def test_glob_follows_a_named_symlink_but_not_through_globstar(glob_layer: Services[FileSystem]):
-    """glob follows a named symlink but not through **"""
+def test_glob_enters_a_symlink_only_through_a_segment_that_names_it(
+    glob_layer: Services[FileSystem],
+):
+    """(pyfect) glob enters a symlinked directory only through a pattern segment that names
+    it, never through a globstar
+
+    Effect 4.2.1's port of this also expects the string pattern ``link/`` to match nothing
+    (a symlink is not a directory), which waits for 0.8.0 with the rest of Effect's PathFilter
+    reading of string patterns (``tests/_effect_titles_080.py``); a pattern list already does."""
     fs = yield from _fs()
     root = yield from fs.make_temp_directory_scoped()
     yield from fs.make_directory(f"{root}/target")

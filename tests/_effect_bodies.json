@@ -2238,7 +2238,6 @@
   "glob drops paths a `!` pattern excludes": "1c1a85c198d7",
   "glob filter evaluates directory rules against the entry's own type": "fc3adbe62d7e",
   "glob filter reaches inclusions below inherited exclusions, with or without hints": "e266fc547098",
-  "glob follows a named symlink but not through **": "05a540053321",
   "glob includes a dangling symlink named by a literal or wildcard": "8a34b6280ba8",
   "glob resolves .. segments in root": "d918510468cd",
   "glob restricts a selection without the restriction adding paths": "ff663e2f66fa",
@@ -7791,7 +7790,6 @@
   "resolves default paths before replacing cookies in last-set order": "361932b46297",
   "sends Secure cookies only over HTTPS": "37b9ae2223fe",
   "serializes same-name cookies longest path first": "26f626fd5d80",
-  "toCodecJson": "a8987e133ee7",
   "trims cookie pairs and ignores invalid cookie names": "b2bba54e6532",
   "unquotes values surrounded by whitespace": "6728b931e529",
   "uses the response's default path and matches explicit paths on segment boundaries": "5e9cd39b52bc"
