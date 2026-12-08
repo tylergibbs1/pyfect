@@ -17,8 +17,7 @@ from pyfect.file_system import FileInfo, FileSystem, FileType, NoopFileSystem, l
 from pyfect.process import ChildProcessSpawner
 from pyfect.process._spawner import ChildProcessSpawnerService
 from pyfect.stdio import layer_test as stdio_layer_test
-
-from ._mock_terminal import mock_terminal_layer
+from pyfect.testing import TestTerminal
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +64,7 @@ no_color_capabilities = Capabilities(can_color=False, can_animate=False, can_pro
 base_layer = layer.merge(
     layer_noop(),
     path.layer,
-    mock_terminal_layer,
+    TestTerminal.layer(),
     spawner_layer,
     stdio_layer_test(),
 )

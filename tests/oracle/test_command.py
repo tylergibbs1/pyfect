@@ -36,11 +36,10 @@ from pyfect.cli.prompt import PromptTheme, make_theme
 from pyfect.context import Context, Tag
 from pyfect.exit import Failure
 from pyfect.path import Path
-from pyfect.testing import Services
+from pyfect.testing import Services, input_key, input_text, terminal_output
 
 from . import _comprehensive_cli as cli
 from ._cli_env import TestAction, base_layer, get_actions, test_layer
-from ._mock_terminal import display_lines, input_key, input_text
 
 env = testing.layer_fixture(test_layer, scope="function")
 
@@ -61,9 +60,9 @@ def lines_text(lines: list[object]) -> str:
 
 
 def all_output():
-    """The test console's log lines and the mock terminal's frames."""
+    """The test console's log lines and the test terminal's output."""
     logs = yield from testing.log_lines
-    frames = yield from display_lines()
+    frames = yield from terminal_output
     return lines_text([*logs, *frames])
 
 
@@ -87,11 +86,8 @@ def test_omits_styles_from_wizard_headings_and_command_blocks_when_colors_are_di
     app = command.make("greet", Greet, lambda _: fx.void)
 
     def body():
-        fiber = yield from runner(app)(["--wizard"]).fork()
-        yield from input_text("Alice")
-        yield from input_key("enter")
-        yield from input_key("enter")
-        yield from fiber.join()
+        yield from input_text("Alice\n\n")
+        yield from runner(app)(["--wizard"])
 
     yield from fx.gen(body).pipe(fx.provide_service(PromptTheme, make_theme(colors=False)))
     logs = lines_text((yield from testing.log_lines))
@@ -185,12 +181,8 @@ def test_should_invoke_the_wizard_programmatically_from_a_command_handler(env: S
         Config,
         lambda _: command.wizard(target).map(captured.append),
     )
-    fiber = yield from runner(launcher)([]).fork()
-    yield from input_text("Alice")
-    yield from input_key("enter")
-    yield from input_text("2")
-    yield from input_key("enter")
-    yield from fiber.join()
+    yield from input_text("Alice\n2\n")
+    yield from runner(launcher)([])
     assert captured == [("greet", "--name", "Alice", "--", "2")]
 
 
@@ -203,11 +195,8 @@ def test_should_run_wizard_generated_arguments_with_wizard(env: Services[Any]):
     """should run wizard-generated arguments with --wizard"""
     captured: list[str] = []
     app = command.make("greet", _Name, lambda c: fx.sync(lambda: captured.append(c.name)))
-    fiber = yield from runner(app)(["--wizard"]).fork()
-    yield from input_text("Alice Smith")
-    yield from input_key("enter")
-    yield from input_key("enter")
-    yield from fiber.join()
+    yield from input_text("Alice Smith\n\n")
+    yield from runner(app)(["--wizard"])
     assert captured == ["Alice Smith"]
     output = yield from all_output()
     for text in [
@@ -250,11 +239,8 @@ def test_should_run_negative_integer_flag_values_with_wizard(env: Services[Any])
 
     captured: list[int] = []
     app = command.make("demo", Demo, lambda c: fx.sync(lambda: captured.append(c.offset)))
-    fiber = yield from runner(app)(["--wizard"]).fork()
-    yield from input_text("-2")
-    yield from input_key("enter")
-    yield from input_key("enter")
-    yield from fiber.join()
+    yield from input_text("-2\n\n")
+    yield from runner(app)(["--wizard"])
     assert captured == [-2]
     assert "$ demo --offset=-2" in (yield from all_output())
 
@@ -282,10 +268,9 @@ def test_should_round_trip_wizard_flag_value(
     """should round trip wizard flag value ${JSON.stringify(value)}"""
     captured: list[str] = []
     app = command.make("demo", _Value, lambda c: fx.sync(lambda: captured.append(c.value)))
-    fiber = yield from command.wizard(app).fork()
     yield from input_text(value)
     yield from input_key("enter")
-    args = yield from fiber.join()
+    args = yield from command.wizard(app)
     assert args == ("demo", *expected_args)
     yield from runner(app)(args[1:])
     assert captured == [value]
@@ -301,14 +286,12 @@ def test_should_round_trip_mixed_repeated_wizard_flag_values(env: Services[Any])
     values = ["-v", "plain", "--name=x", ""]
     captured: list[tuple[str, ...]] = []
     app = command.make("demo", Demo, lambda c: fx.sync(lambda: captured.append(c.value)))
-    fiber = yield from command.wizard(app).fork()
     yield from input_key("backspace")
-    yield from input_text("4")
-    yield from input_key("enter")
+    yield from input_text("4\n")
     for value in values:
         yield from input_text(value)
         yield from input_key("enter")
-    args = yield from fiber.join()
+    args = yield from command.wizard(app)
     assert args == (
         "demo",
         "--value=-v",
@@ -337,13 +320,10 @@ def test_should_redact_option_looking_values_in_wizard_command_output(env: Servi
         Login,
         lambda c: fx.sync(lambda: captured.append((redacted.value(c.password), c.account))),
     )
-    fiber = yield from runner(app)(["--wizard"]).fork()
     yield from input_text(secret)
     yield from input_key("enter")
-    yield from input_text("alice")
-    yield from input_key("enter")
-    yield from input_key("enter")
-    yield from fiber.join()
+    yield from input_text("alice\n\n")
+    yield from runner(app)(["--wizard"])
     output = yield from all_output()
     current = output[output.index("Current command") : output.index("Command ready")]
     ready = output[output.index("Command ready") :]
@@ -358,9 +338,8 @@ def test_should_print_a_message_when_wizard_mode_is_cancelled(env: Services[Any]
     """should print a message when wizard mode is cancelled"""
     invoked: list[bool] = []
     app = command.make("greet", _Name, lambda _: fx.sync(lambda: invoked.append(True)))
-    fiber = yield from runner(app)(["--wizard"]).fork()
     yield from input_key("c", ctrl=True)
-    yield from fiber.join()
+    yield from runner(app)(["--wizard"])
     assert invoked == []
     assert "Wizard cancelled." in (yield from all_output())
 
@@ -374,10 +353,9 @@ def test_should_render_boolean_wizard_values_consistently(env: Services[Any]):
 
     captured: list[bool] = []
     app = command.make("deploy", Deploy, lambda c: fx.sync(lambda: captured.append(c.dry_run)))
-    fiber = yield from runner(app)(["--wizard"]).fork()
     yield from input_key("y")
     yield from input_key("enter")
-    yield from fiber.join()
+    yield from runner(app)(["--wizard"])
     output = yield from all_output()
     assert captured == [True]
     assert "Dry run (--dry-run)" in output
@@ -395,11 +373,8 @@ def test_should_start_wizard_mode_at_a_selected_subcommand(env: Services[Any]):
     captured: list[str] = []
     child = command.make("child", Child, lambda c: fx.sync(lambda: captured.append(c.value)))
     app = command.make("root").with_subcommands(child)
-    fiber = yield from runner(app)(["child", "--wizard"]).fork()
-    yield from input_text("selected")
-    yield from input_key("enter")
-    yield from input_key("enter")
-    yield from fiber.join()
+    yield from input_text("selected\n\n")
+    yield from runner(app)(["child", "--wizard"])
     assert captured == ["selected"]
 
 
@@ -413,13 +388,8 @@ def test_should_replace_typed_flags_and_arguments_with_wizard_answers(env: Servi
 
     captured: list[tuple[str, str]] = []
     app = command.make("demo", Demo, lambda c: fx.sync(lambda: captured.append((c.name, c.value))))
-    fiber = yield from runner(app)(["--name", "typed", "typed", "--wizard"]).fork()
-    yield from input_text("prompted")
-    yield from input_key("enter")
-    yield from input_text("prompted")
-    yield from input_key("enter")
-    yield from input_key("enter")
-    yield from fiber.join()
+    yield from input_text("prompted\nprompted\n\n")
+    yield from runner(app)(["--name", "typed", "typed", "--wizard"])
     assert captured == [("prompted", "prompted")]
 
 
@@ -447,11 +417,8 @@ def test_should_preserve_inherited_clustered_flags_before_a_boolean_looking_wiza
         return fx.gen(body)
 
     app = root.with_subcommands(command.make("child", Child, child_handler))
-    fiber = yield from runner(app)(["child", "-s4", "typed", "--wizard"]).fork()
-    yield from input_text("false")
-    yield from input_key("enter")
-    yield from input_key("enter")
-    yield from fiber.join()
+    yield from input_text("false\n\n")
+    yield from runner(app)(["child", "-s4", "typed", "--wizard"])
     assert captured == [(True, True, "false")]
 
 
@@ -572,10 +539,9 @@ def test_emits_the_wizard_value_inline(env: Services[Any]):
     launcher = command.make(
         "launcher", Config, lambda _: command.wizard(target).map(captured.append)
     )
-    fiber = yield from runner(launcher)([]).fork()
     yield from input_key("down")
     yield from input_key("enter")
-    yield from fiber.join()
+    yield from runner(launcher)([])
     assert captured == [("app", "--watch=until-done")]
 
 
@@ -1020,9 +986,8 @@ def test_should_render_user_error_once_when_running_wizard_generated_arguments(
 
     failure = UserError("Deployment failed")
     app = command.make("deploy", Config, lambda _: fx.fail(failure))
-    fiber = yield from runner(app)(["--wizard"]).flip().fork()
     yield from input_key("enter")
-    error = yield from fiber.join()
+    error = yield from runner(app)(["--wizard"]).flip()
     assert error is failure
     assert [str(line) for line in (yield from testing.error_lines)] == [
         "\nERROR\n  Deployment failed"

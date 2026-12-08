@@ -20,10 +20,9 @@ from pyfect.cli.param import ParsedArgs
 from pyfect.cli.terminal_capabilities import Capabilities, TerminalCapabilities
 from pyfect.config_provider import CurrentConfigProvider
 from pyfect.result import Err
-from pyfect.testing import Services
+from pyfect.testing import Services, input_key, input_text, terminal_output
 
 from ._cli_env import base_layer, capabilities_layer
-from ._mock_terminal import display_lines, input_key, input_text
 
 env = testing.layer_fixture(layer.merge(base_layer, capabilities_layer()), scope="function")
 
@@ -189,8 +188,7 @@ def test_rejects_repeated_occurrences_of_a_single_valued_flag(env: Services[Any]
 def test_prompts_for_missing_flag_values_and_preserves_remaining_args(env: Services[Any]):
     """prompts for missing flag values and preserves remaining args"""
     flag = Flag.string("name").with_fallback_prompt(prompt.string("Name"))
-    yield from input_text("Chandra")
-    yield from input_key("enter")
+    yield from input_text("Chandra\n")
     remaining, value = yield from flag.parse(ParsedArgs({}, ("tail",)))
     assert value == "Chandra"
     assert remaining == ("tail",)
@@ -208,8 +206,7 @@ def test_does_not_prompt_when_flag_value_is_provided(env: Services[Any]):
 def test_prompts_for_missing_arguments(env: Services[Any]):
     """prompts for missing arguments"""
     argument = Argument.string("file").with_fallback_prompt(prompt.string("File"))
-    yield from input_text("notes.txt")
-    yield from input_key("enter")
+    yield from input_text("notes.txt\n")
     remaining, value = yield from argument.parse(EMPTY)
     assert value == "notes.txt"
     assert remaining == ()
@@ -231,8 +228,7 @@ def test_builds_flag_fallback_prompts_from_effects_lazily(env: Services[Any]):
     _, provided = yield from flag.parse(flags(name=["Ava"]))
     assert provided == "Ava"
     assert len(calls) == 0
-    yield from input_text("Mia")
-    yield from input_key("enter")
+    yield from input_text("Mia\n")
     remaining, prompted = yield from flag.parse(ParsedArgs({}, ("tail",)))
     assert prompted == "Mia"
     assert remaining == ("tail",)
@@ -250,8 +246,7 @@ def test_builds_argument_fallback_prompts_from_effects_lazily(env: Services[Any]
     assert provided == "notes.txt"
     assert provided_remaining == ("tail",)
     assert len(calls) == 0
-    yield from input_text("draft.md")
-    yield from input_key("enter")
+    yield from input_text("draft.md\n")
     prompted_remaining, prompted = yield from argument.parse(EMPTY)
     assert prompted == "draft.md"
     assert prompted_remaining == ()
@@ -343,7 +338,7 @@ def test_returns_the_missing_error_without_prompting_when_the_terminal_cannot_pr
         assert isinstance(flag_error, CliError.MissingOption)
         assert isinstance(argument_error, CliError.MissingArgument)
         assert len(calls) == 0
-        assert (yield from display_lines()) == []
+        assert (yield from terminal_output) == []
 
     yield from fx.gen(body).pipe(
         fx.provide_service(TerminalCapabilities, Capabilities(False, False, False))

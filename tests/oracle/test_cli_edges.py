@@ -16,10 +16,9 @@ from pyfect.cli.cli_error import ShowHelp
 from pyfect.cli.prompt import Choice
 from pyfect.exit import Failure
 from pyfect.file_system import NoopFileSystem
-from pyfect.testing import Services
+from pyfect.testing import Services, input_key, input_text
 
 from ._cli_env import file_info, test_layer, with_file_system
-from ._mock_terminal import input_key, input_text
 
 env = testing.layer_fixture(test_layer, scope="function")
 
@@ -103,8 +102,7 @@ def test_with_global_flags_applied_twice_keeps_both(env: Services[Any]):
 
 @testing.effect
 def test_number_prompt_rounds_half_up_like_javascript(env: Services[Any]):
-    yield from input_text("2.5")
-    yield from input_key("enter")
+    yield from input_text("2.5\n")
     assert (yield from prompt.run(prompt.number("F", precision=0))) == 3
 
 
@@ -129,8 +127,7 @@ def test_number_prompt_rounds_past_float_range_as_javascript(
 def test_tab_fills_the_cleared_text_prompt_with_its_default(env: Services[Any]):
     yield from input_key("u", ctrl=True)
     yield from input_key("tab")
-    yield from input_text("!")
-    yield from input_key("enter")
+    yield from input_text("!\n")
     assert (yield from prompt.run(prompt.string("Name", default="bob"))) == "bob!"
 
 
