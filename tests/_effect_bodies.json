@@ -396,6 +396,16 @@
  "ai/openai/test/OpenAiTelemetry.test.ts": {
   "writes current OpenAI GenAI attribute keys": "5bf2a745c4e2"
  },
+ "ai/openai/test/OpenAiTranscriptionModel.test.ts": {
+  "fails at the flush deadline while the session keeps sending without a final": "d41b8a2af8d1",
+  "fails for a recording given as a URL": "8b08df83a081",
+  "fails for an audio format the session cannot take": "9150228829ee",
+  "fails when the closing commit is rejected": "ccdc5324c281",
+  "fails with a retryable error when the connection drops": "a0f03b50c2ca",
+  "posts $mediaType as multipart form data and maps the response": "e5e333bf6e14",
+  "runs a realtime transcription session": "0f116c6b9c13",
+  "waits for a turn announced after the clear is acknowledged": "675906a3c6b2"
+ },
  "ai/openai/test/OpenAiWorkloadIdentity.test.ts": {
   "authenticates each connection with the current access token": "0f5ab2cc75eb",
   "exchanges the identity token for an access token": "64feefdc60e4",
@@ -501,6 +511,10 @@
   "encodes a decisions request with every question type": "7222b550a244",
   "rejects a $name": "6ce6a2f966f3",
   "rejects a response without usage": "374ab72b528b"
+ },
+ "ai/openrouter/test/OpenRouterTranscriptionModel.test.ts": {
+  "passes a URL on for the provider to download": "84eec9ec0b60",
+  "posts $mediaType as JSON and maps the response": "6dc3657f7fc3"
  },
  "ai/openrouter/test/OpenRouterWorkloadIdentity.test.ts": {
   "exchanges the identity token and authenticates every client request path": "6ea7ae2fb2b9"
@@ -639,13 +653,17 @@
   "closed, too large and stopped": "8f2e22ca659b",
   "edits to one message are three seconds apart": "1ecfef23f7ec",
   "emoji in both directions": "df8ff1f03b8b",
+  "falls back from native streaming with metadata, and sends author on chat.startStream": "841efa52c9ec",
+  "fetchMessage and history read back the metadata the app stamped": "6b8cd69f75b4",
   "fetchMessage normalises what Slack stored": "e8b7320dbc87",
+  "findPosts reads one page and keeps the app's own posts with the whole stamp": "d36ed034ce53",
   "getThread": "29e5436d0ca7",
   "holds a trailing high surrogate and sends any other lone surrogate as U+FFFD": "b20af35c9b59",
   "is unsupported off a thread, without a recipient, or when turned off": "97b923489bb2",
   "leaves the emoji count to Slack": "70a5884b15a7",
   "maps Slack's answers, and never repeats a write that may have landed": "58ca9b3cb7aa",
   "never sends an empty text: a post or edit with no Markdown fails before the call": "a39d797c160b",
+  "refuses more than 50 blocks with TooLarge before calling Slack": "3b05616d4128",
   "rewrites a stream whose appends differ from the block, once, after the stop, with no actions": "ff5b5ba94bbf",
   "rotates with processing, and stops asking once Slack says not_authorized": "a096f450d21b",
   "runs again on a stop sent after one interrupted during it": "c9144a79462b",
@@ -656,7 +674,8 @@
   "thread history pages in both directions, from exclusive": "2045b032b7ff",
   "uploads, completes with no channel, posts, then attaches with the same body": "dfe56b5d611f",
   "with no Markdown, the text is the escaped labels": "bea3f9a2976a",
-  "withPostOptions allows a token and turns unfurls on": "54066f3c5c73"
+  "withPostOptions allows a token and turns unfurls on": "54066f3c5c73",
+  "withPostOptions sends metadata, author, and extra blocks on post and edit": "4af2e7d83483"
  },
  "chat/slack/test/actions.test.ts": {
   "is never below what Slack charged, and at most 5 over on ASCII, for the measured rows": "472f8c81ce4c"
@@ -695,6 +714,7 @@
  },
  "chat/slack/test/normalize.test.ts": {
   "a D or mpim channel is a direct": "910aedc1b5d5",
+  "a bot_message's author is its bot_id, or the bot user when bot_id is its own": "b6b859178c00",
   "a real mention with no token in text, past a literal, ends": "4e863cd4f68f",
   "drops other subtypes and other workspaces": "a1aceab182c8",
   "drops the verification token from raw": "198b2146d234",
@@ -5057,6 +5077,7 @@
  },
  "effect/test/ai/McpServer/LayerHttpRequestScoped.test.ts": {
   "answers an asynchronous tools/call before a scheduler round runs": "1778b897a374",
+  "lists and calls caller-specific tools from a tool source across overlapping requests": "9a5e9ceaaa12",
   "should deliver overlapping requests only their own notifications": "bcdaba8d67c5",
   "should expose tools registered after the first POST in later lists and discovery": "2b5115001bc3",
   "should interrupt a streaming handler when the client aborts while its unread body is full": "a4531840a3b4",
@@ -5328,7 +5349,9 @@
  "effect/test/ai/McpServer/McpServer.test.ts": {
   "advertises DELETE on unsupported methods when stateful termination is enabled": "41939b1cbd4f",
   "advertises closed strict input schemas with escaped identifiers": "493490a1e2dc",
+  "advertises tools capability, runs middleware and allowlist visibility, and maps errors": "5fd5faa87b0d",
   "answers stdio pings throughout initialization with \u0000": "e883b55fbac1",
+  "applies static precedence, owns routing, and per-request listing": "5305227aff96",
   "carries object tool results as structured content": "a137c79822ec",
   "closes an already-started elicitation stream on DELETE": "cea7e81cf829",
   "continues the client trace from params._meta.traceparent": "35f484687f3c",
@@ -5432,7 +5455,8 @@
   "union of structs": "bc2a0c0b0581",
   "uses toModelOutput parts as tool result content while preserving structuredContent": "907839b1f03f",
   "validates strict return-mode arguments before invoking the handler and decodes them once": "2e49d53fb500",
-  "validates supplied protocol versions on POST": "68fad4821b0a"
+  "validates supplied protocol versions on POST": "68fad4821b0a",
+  "wrapped services share server state and intercept tool sources": "0d6bbb733431"
  },
  "effect/test/ai/McpServer/McpTest.test.ts": {
   "calls tools over a negotiated session": "ec0e4513ad93",
@@ -5793,6 +5817,15 @@
  "effect/test/ai/ToolRepresentation.test.ts": {
   "projects the encoded side before JSON Schema generation": "0ef7343b6701",
   "uses custom JSON Schema compiler annotations for schema parameters": "36fcecfed8ac"
+ },
+ "effect/test/ai/TranscriptionModel.test.ts": {
+  "does not restore the reconnect budget once the audio has ended": "2ee6fba3f881",
+  "error fails when the buffer is full": "c98ebba23be3",
+  "resends the audio received since the last final segment": "00f80346c09d",
+  "sliding keeps a trailing partial frame when the buffer holds less than one frame": "5457e8d1db05",
+  "transcribe defaults usage and metadata": "377463dfa6b6",
+  "transcribeLive fails when the provider only transcribes recordings": "81672abac2fb",
+  "waits for a provider that has stopped taking audio": "b0eb3ace0c4d"
  },
  "effect/test/ai/WorkloadIdentity.test.ts": {
   "discards a rejected access token when the client fails on error statuses": "5788b88aaff7",
