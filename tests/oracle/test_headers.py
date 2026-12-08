@@ -90,8 +90,14 @@ def test_remove_many_lowercase() -> None:
 
 
 def test_is_redacted_name_case_insensitive() -> None:
-    """isRedactedName compares string patterns case-insensitively"""
-    assert h.is_redacted_name("Authorization", ["authorization"])
+    """isRedactedName matches string patterns exactly, ignoring case, and regex patterns as given"""
+    patterns = ["X-Api-Key", re.compile("^x-secret-")]
+    assert h.is_redacted_name("x-API-key", patterns)
+    assert not h.is_redacted_name("x-api-key-id", patterns)
+    assert h.is_redacted_name("x-secret-one", patterns)
+    assert not h.is_redacted_name("X-Secret-One", patterns)
+    # "İ" lower-cases to "i\u0307", which changes the length.
+    assert h.is_redacted_name("x-İd", ["X-I\u0307D"])
 
 
 def test_get() -> None:

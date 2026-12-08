@@ -8,9 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/http/Headers.test.ts": (
-        "isRedactedName matches string patterns exactly, ignoring case, and regex patterns as given",  # noqa: E501
-    ),
     "effect/test/http/HttpClient.test.ts": (
         "withBaggage forwards non-empty CurrentBaggage unless the request sets baggage",
         "preserves credential and baggage headers on same-origin redirects",
