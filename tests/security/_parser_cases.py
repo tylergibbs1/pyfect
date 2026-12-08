@@ -322,6 +322,7 @@ for _target in (
     jsonc.parse,
     toml.parse,
     yaml.parse,
+    yaml.parse_all,
     sse.parse_digits,
     ai_tool.unsafe_secure_json_parse,
     ai_tool.parse_json_text,

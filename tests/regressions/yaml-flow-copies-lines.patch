@@ -1,8 +1,8 @@
 --- a/src/pyfect/encoding/yaml.py
 +++ b/src/pyfect/encoding/yaml.py
-@@ -473,12 +473,7 @@ class _FlowParser:
-         if self._index == len(self._input) and self._depth > 0:
-             line = self._next_line(self._depth)
+@@ -633,12 +633,7 @@ class _FlowParser:
+             continuation = _Continuation.PLAIN if self._plain else _Continuation.TOKEN
+             line = self._next_line(self._depth, continuation)
              if line is not None:
 -                if self._token is not None:
 -                    self._token.append(self._input[self._token_start :])
