@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from typing import Never, NotRequired, TypedDict
+from typing import Any, Never, NotRequired, TypedDict
 
 from pyfect import Effect
 from pyfect import effect as fx
@@ -360,36 +360,55 @@ class _MaybeA(TypedDict):
     a: str | None
 
 
+def _decodes_with_default_only_for_an_absent_key(
+    schema: S.Codec[_Name, Any], defaults: list[int]
+) -> None:
+    decode = S.decode_unknown_sync(schema)
+    value: _Name = {"name": None}
+    encoded = S.encode_sync(schema)(value)
+
+    assert "name" in encoded
+    assert encoded == value
+    assert decode(encoded) == value
+    assert decode({"name": "Alice"}) == {"name": "Alice"}
+    assert defaults == []
+    assert decode({}) == {"name": "guest"}
+    assert defaults == [1]
+
+
+def _guest() -> Effect[str | None, S.SchemaError]:
+    return fx.succeed("guest")
+
+
+def _counted_guest() -> tuple[Effect[str | None, S.SchemaError], list[int]]:
+    defaults: list[int] = []
+
+    def guest() -> str | None:
+        defaults.append(1)
+        return "guest"
+
+    return fx.sync(guest), defaults
+
+
 def test_key_decoding_defaults_only_evaluate_the_default_for_an_absent_key():
     """key decoding defaults only evaluate the default for an absent key"""
     field = S.Union(S.String, S.Undefined)
-    for with_default in (S.with_decoding_default_key, S.with_decoding_default_type_key):
-        defaults = 0
-
-        def guest() -> str:
-            nonlocal defaults
-            defaults += 1
-            return "guest"
-
-        schema = S.Struct(_Name, name=field.pipe(with_default(fx.sync(guest))))
-        decode = S.decode_unknown_sync(schema)
-        value: _Name = {"name": None}
-        encoded = S.encode_sync(schema)(value)
-
-        assert "name" in encoded
-        assert encoded == value
-        assert decode(encoded) == value
-        assert decode({"name": "Alice"}) == {"name": "Alice"}
-        assert defaults == 0
-        assert decode({}) == {"name": "guest"}
-        assert defaults == 1
+    guest, defaults = _counted_guest()
+    _decodes_with_default_only_for_an_absent_key(
+        S.Struct(_Name, name=field.pipe(S.with_decoding_default_key(guest))), defaults
+    )
+    guest, defaults = _counted_guest()
+    _decodes_with_default_only_for_an_absent_key(
+        S.Struct(_Name, name=field.pipe(S.with_decoding_default_type_key(guest))), defaults
+    )
 
 
 def test_with_decoding_default_key_preserves_an_encoded_undefined_when_the_key_is_present():
     """withDecodingDefaultKey / preserves an encoded undefined when the key is present"""
+    guest = _guest()
     schema = S.Struct(
         _OptionalName,
-        name=S.OptionFromNullOr(S.String).pipe(S.with_decoding_default_key(fx.succeed("guest"))),
+        name=S.OptionFromNullOr(S.String).pipe(S.with_decoding_default_key(guest)),
     )
     decode = S.decode_unknown_sync(schema)
     value: _OptionalName = {"name": None}
@@ -401,17 +420,23 @@ def test_with_decoding_default_key_preserves_an_encoded_undefined_when_the_key_i
     assert decode(encoded) == value
 
 
+def _blank_is_undefined(value: str) -> str | None:
+    return None if value == "" else value
+
+
+def _undefined_is_blank(value: str | None) -> str:
+    return "" if value is None else value.upper()
+
+
 def test_with_decoding_default_type_key_preserves_undefined_when_the_inner_schema_decodes_a_present_value_to_undefined():  # noqa: E501
     """withDecodingDefaultTypeKey / preserves undefined when the inner schema decodes a present value to undefined"""  # noqa: E501
+    guest = _guest()
     field = S.String.pipe(
         S.decode_to(
             S.Union(S.String, S.Undefined),
-            T.Transformation(
-                G.transform(lambda value: None if value == "" else value),
-                G.transform(lambda value: "" if value is None else value.upper()),
-            ),
+            T.Transformation(G.transform(_blank_is_undefined), G.transform(_undefined_is_blank)),
         )
-    ).pipe(S.with_decoding_default_type_key(fx.succeed("guest")))
+    ).pipe(S.with_decoding_default_type_key(guest))
     asserts = SchemaAsserts(S.Struct(_MaybeA, a=field))
     asserts.decoding().succeed({}, {"a": "guest"})
     asserts.decoding().succeed({"a": ""}, {"a": None})

@@ -75,13 +75,19 @@ def test_uses_the_same_snapshot_after_the_source_parts_change():
     assert not S.is_(schema)("B1")
 
 
+def _template_ast(schema: S.Bottom[Any, Any, Any, Any]) -> S.ast.TemplateLiteral:
+    node = schema.ast
+    assert isinstance(node, S.ast.TemplateLiteral)
+    return node
+
+
 class _CountedMatches:
     """Counts the part matches ``segment`` makes for one node (Effect's
     ``matchPart`` override on a ``SchemaAST.Number`` subclass)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, node: S.ast.AST) -> None:
         self.count = 0
-        original = template_ast._match_span
+        original = template_ast._match_span  # pyright: ignore[reportPrivateUsage]
 
         def counted(part: S.ast.AST, *args: Any) -> bool:
             if part is node:
@@ -107,7 +113,7 @@ def test_bounds_the_number_of_whole_prefix_checks_independently_of_the_input_len
 
 def test_visits_each_matching_state_at_most_once_per_character():
     """TemplateLiteral.test.ts / visits each matching state at most once per character"""
-    template = S.TemplateLiteral(S.String, "::", S.Number, S.Number).ast
+    template = _template_ast(S.TemplateLiteral(S.String, "::", S.Number, S.Number))
     numbers = [isinstance(part, S.ast.Number) for part in template.parts]
     for length in (8, 64, 512):
         prefix = "section::" * length
@@ -364,7 +370,7 @@ def test_parser_agrees_with_checked_parts_on_numeric_spellings_and_ambiguous_spl
 
     flat = parse(S.Number)
     general = parse(checked_number)
-    single = S.TemplateLiteral(S.Number).ast
+    single = _template_ast(S.TemplateLiteral(S.Number))
     numbers = ["0", "12", "-0", "+.5", "1.25", "2e3", "2E-3", "1e+2", "1e309"]
     other_spellings = ["", "1.", "1e", "0x1", "Infinity", "NaN", "\u221e", "\n"]
     spellings = numbers + other_spellings
