@@ -9,8 +9,6 @@ from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/http/HttpClient.test.ts": (
-        "stops without sleeping when Retry-After exceeds the limit with retryOn %s",
-        "compares the requested delay with a zero limit",
         "carries the request and the original store failure in a TransportError",
     ),
     "effect/test/http/HttpEffect.test.ts": (

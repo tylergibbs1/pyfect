@@ -64,7 +64,7 @@ from pyfect.http.error import (
 )
 from pyfect.http.trace_context import CurrentBaggage, baggage_from_header
 from pyfect.redacted import Redacted
-from pyfect.schedule import spaced
+from pyfect.schedule import InputMetadata, forever, spaced
 from pyfect.tracer import NativeSpan, SpanRequest, Tracer, TracerEnabled
 
 type Handler = Callable[[req.HttpClientRequest], res.HttpClientResponse]
@@ -788,6 +788,49 @@ def test_retry_delay(header: str | None, status: int, delay: float, scheduled: b
         assert attempts[0] == 1
         yield from testing.adjust("1 millis")
     assert (yield from fiber.join()).status == 200
+
+
+@pytest.mark.parametrize("retry_on", ["response-only", "errors-only"])
+@testing.effect
+def test_stops_without_sleeping_when_retry_after_exceeds_the_limit(retry_on: c.RetryOn):
+    """stops without sleeping when Retry-After exceeds the limit with retryOn %s"""
+    attempts, client = _sequence_client([(503, {"retry-after": "60"}), (200, {})])
+    retry_client = (
+        client.filter_status_ok() if retry_on == "errors-only" else client
+    ).retry_transient(
+        retry_on=retry_on,
+        times=1,
+        schedule=forever.while_(c.retry_after_at_most("30 seconds")),
+    )
+    # A retry sleep would block here because the test clock is not advanced.
+    request = retry_client.get("http://test/")
+    if retry_on == "errors-only":
+        error = yield from request.flip()
+        assert isinstance(error.reason, StatusCodeError)
+        assert error.reason.response.status == 503
+    else:
+        assert (yield from request).status == 503
+    assert attempts[0] == 1
+
+
+def test_compares_the_requested_delay_with_a_zero_limit() -> None:
+    """compares the requested delay with a zero limit"""
+    request = req.get("http://test/")
+
+    def response(headers: dict[str, str]) -> res.HttpClientResponse:
+        return res.make(request, status=503, headers=headers)
+
+    at_most_zero = c.retry_after_at_most("0 millis")
+
+    def check(input: res.HttpClientResponse, now: float) -> bool:
+        return at_most_zero(
+            InputMetadata(
+                input=input, now=now, attempt=1, start=0, elapsed=0, elapsed_since_previous=0
+            )
+        )
+
+    dated = response({"retry-after": "Thu, 01 Jan 1970 00:00:01 GMT"})
+    assert [check(dated, 999), check(dated, 1000), check(response({}), 0)] == [False, True, True]
 
 
 @testing.effect

@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from pyfect.duration import Duration, millis, to_millis
+from pyfect.duration import Duration, from_input_unsafe, millis, to_millis
+from pyfect.duration import Input as DurationInput
 from pyfect.effect import Effect
 from pyfect.errors import TimeoutException
 from pyfect.http.client._service import RetryOn
@@ -16,7 +17,7 @@ from pyfect.persistence.rate_limiter._store import clamp_adaptive_millis
 from pyfect.pull import Pull
 from pyfect.result import Ok
 from pyfect.schedule import Schedule, forever
-from pyfect.schedule._model import StepFn, from_step, to_step
+from pyfect.schedule._model import InputMetadata, StepFn, from_step, to_step
 
 _TRANSIENT_STATUSES = frozenset((408, 429, 500, 502, 503, 504))
 
@@ -37,13 +38,39 @@ def is_transient_error(error: object) -> bool:
     )
 
 
-def retry_after_of(input: object, now_millis: float) -> Duration | None:
-    """The ``Retry-After`` delay of a response (or of the response of an
-    ``HttpClientError``), at least a millisecond."""
+def _retry_after_header(input: object) -> str | None:
+    """The ``Retry-After`` of a response, or of the response of an ``HttpClientError``."""
     response = input.response if isinstance(input, HttpClientError) else input
     if not isinstance(response, HttpClientResponse):
         return None
-    return retry_after_from_header(response.headers.get("retry-after"), now_millis)
+    return response.headers.get("retry-after")
+
+
+def retry_after_of(input: object, now_millis: float) -> Duration | None:
+    """The ``Retry-After`` delay of a response (or of the response of an
+    ``HttpClientError``), at least a millisecond."""
+    return retry_after_from_header(_retry_after_header(input), now_millis)
+
+
+def retry_after_at_most(max_delay: DurationInput) -> Callable[[InputMetadata[object]], bool]:
+    """A ``Schedule.while_`` predicate (Effect's ``HttpClient.retryAfterAtMost``):
+    true unless the input's valid ``Retry-After`` asks for longer than ``max_delay``,
+    so ``retry_transient`` gives up instead of sleeping that long. The delay
+    compared is the one asked for, before the millisecond floor and hour cap
+    the retry itself applies."""
+    limit = from_input_unsafe(max_delay)
+
+    def at_most(metadata: InputMetadata[object]) -> bool:
+        header = _retry_after_header(metadata.input)
+        if header is None:
+            return True
+        match parse_retry_after(header):
+            case Ok(value):
+                return retry_after_delay(value, metadata.now) <= limit
+            case _:
+                return True
+
+    return at_most
 
 
 def retry_after_from_header(header: str | None, now_millis: float) -> Duration | None:
@@ -103,6 +130,7 @@ def retry_transient(
 __all__ = [
     "is_transient_error",
     "is_transient_response",
+    "retry_after_at_most",
     "retry_after_from_header",
     "retry_after_of",
     "with_retry_after",

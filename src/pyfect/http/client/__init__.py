@@ -37,6 +37,7 @@ from pyfect.http.client._rate_limit import RateLimitHeaders
 from pyfect.http.client._retry import (
     is_transient_error,
     is_transient_response,
+    retry_after_at_most,
     with_retry_after,
 )
 from pyfect.http.client._service import (
@@ -106,6 +107,7 @@ __all__ = [
     "post",
     "put",
     "query",
+    "retry_after_at_most",
     "transform_response",
     "with_retry_after",
 ]
