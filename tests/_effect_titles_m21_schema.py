@@ -13,9 +13,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "decodes and encodes ML-DSA, reducing a PKCS#8 key holding the expanded key to its seed",
     ),
     "effect/test/crypto/Signature.test.ts": ("signs ML-DSA with keys from a SecureRandom seed",),
-    "effect/test/encoding/Ini.test.ts": (
-        "replaces scalar and array values with matching sections and merges repeated sections",
-    ),
     "effect/test/encoding/SchemaBinary.test.ts": (
         "validates encoding through the codec's type projection",
         "owns decoded bytes when a whole frame arrives in a Node Buffer",

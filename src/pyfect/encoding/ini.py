@@ -101,9 +101,8 @@ _LITERALS: dict[str, object] = {"true": True, "false": False, "null": None}
 
 
 def parse(text: str) -> dict[str, Any]:
-    """The sections and properties of ``text``. A property in a ``[section]``
-    whose name holds a value (``a=1`` then ``[a]`` and ``b=2``) raises
-    ``TypeError``, as Effect's ``Ini.parse`` throws."""
+    """The sections and properties of ``text``. A ``[section]`` replaces a
+    value or list of the same name (``a=1`` then ``[a]`` gives ``{"a": {}}``)."""
     return _nest_sections(_parse_lines(text))
 
 
@@ -147,40 +146,19 @@ def _parse_lines(text: str) -> dict[str, Any]:
     return output
 
 
-class _ValueSection(dict[str, Any]):
-    """A ``[section]`` over a plain value: JavaScript keeps the value and
-    throws only when a property is set on it."""
-
-    def __init__(self, value: object) -> None:
-        super().__init__()
-        self._value = value
-
-    def __setitem__(self, key: str, value: Any) -> None:
-        kind = (
-            "boolean"
-            if isinstance(self._value, bool)
-            else "string"
-            if isinstance(self._value, str)
-            else "number"
-        )
-        raise TypeError(f"Cannot create property '{key}' on {kind} '{js_string(self._value)}'")
-
-
 def _section(output: dict[str, Any], section: str) -> dict[str, Any]:
-    """Where a ``[section]``'s properties go (Effect's
-    ``output[section] ??= {}``): a fresh mapping for ``null`` or a new name,
-    a throwaway one for ``__proto__`` or a list (JavaScript sets them as
-    properties the array does not show); setting a property in a section
-    over any other value raises ``TypeError``, as JavaScript does."""
-    existing = output.get(section)
-    if section == _PROTO or isinstance(existing, list):
+    """Where a ``[section]``'s properties go: a throwaway mapping for
+    ``__proto__``, the mapping already under that name (repeated sections
+    merge), else a fresh one that replaces whatever value or list the name
+    held."""
+    if section == _PROTO:
         return {}
-    if existing is None:
-        output[section] = {}
-        return cast("dict[str, Any]", output[section])
-    if not isinstance(existing, dict):
-        return _ValueSection(existing)
-    return cast("dict[str, Any]", existing)
+    existing = output.get(section)
+    if isinstance(existing, dict):
+        return cast("dict[str, Any]", existing)
+    fresh: dict[str, Any] = {}
+    output[section] = fresh
+    return fresh
 
 
 def _nest_sections(output: dict[str, Any]) -> dict[str, Any]:

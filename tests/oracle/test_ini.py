@@ -1,8 +1,6 @@
 """Ports of Effect's ``encoding/Ini.test.ts``. Each test's docstring is the
 Effect test title."""
 
-import pytest
-
 from pyfect.encoding import ini
 
 
@@ -40,23 +38,41 @@ def test_preserves_a_trailing_backslash_in_unquoted_values_and_section_names():
 # differed (node, Effect 4.0.6).
 
 
-def test_a_section_over_an_array_keeps_the_array():
-    """``k[]=1`` then ``[k]``: Effect gives ``{"k": ["1"]}``."""
-    assert ini.parse("k[]=1\n[k]\nx=1") == {"k": ["1"]}
+def test_replaces_scalar_and_array_values_with_matching_sections_and_merges_repeated_sections():
+    """replaces scalar and array values with matching sections and merges repeated sections"""
+    assert ini.parse(
+        """
+a=1
+empty=1
+items[]=1
+parent[]=1
+
+[a]
+b=2
+
+[a]
+c=3
+
+[empty]
+
+[items]
+k=v
+
+[parent.child]
+k=v
+"""
+    ) == {
+        "a": {"b": "2", "c": "3"},
+        "empty": {},
+        "items": {"k": "v"},
+        "parent": {"child": {"k": "v"}},
+    }
 
 
-def test_a_section_over_a_value_raises():
-    """``a=1`` then ``[a]``: Effect throws ``Cannot create property 'b' on string '1'``."""
-    with pytest.raises(TypeError, match="Cannot create property 'b' on string '1'"):
-        ini.parse("a=1\n[a]\nb=2")
-
-
-def test_a_section_over_a_value_with_no_properties_keeps_the_value():
-    """``a=1`` then ``[a]`` and nothing set in it: Effect gives ``{"a": "1"}``
-    (``??=`` keeps the value, and only setting a property on it throws)."""
-    assert ini.parse("a=1\n[a]") == {"a": "1"}
-    assert ini.parse("a=true\n[a]\n;c") == {"a": True}
-    assert ini.parse("a=1\n[a]\n__proto__=2") == {"a": "1"}
+def test_a_section_over_a_value_replaces_it_even_with_nothing_set():
+    """Effect 4.2.1 (#11249) replaces the value with the section whatever it holds."""
+    assert ini.parse("a=true\n[a]\n;c") == {"a": {}}
+    assert ini.parse("a=1\n[a]\n__proto__=2") == {"a": {}}
 
 
 def test_a_byte_order_mark_alone_is_a_blank_line():
