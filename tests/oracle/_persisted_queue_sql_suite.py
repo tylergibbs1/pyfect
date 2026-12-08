@@ -15,7 +15,7 @@ TestClock (Effect's ``TestClock.withLive`` around the waits only).
 from __future__ import annotations
 
 from collections.abc import Generator
-from typing import Any, Literal, Never
+from typing import Any, Literal, Never, get_args
 
 import pytest
 
@@ -68,6 +68,26 @@ def at_least(delay_millis: int, db_elapsed: int, host_elapsed: int) -> tuple[boo
     return db_elapsed >= delay_millis - CLOCK_TOLERANCE, message
 
 
+type SuiteTable = Literal[
+    "effect_queue_delay_boundary",
+    "effect_queue_retry_boundary",
+    "effect_queue_delay_transaction",
+    "effect_queue_commit_wake",
+    "effect_queue_until_executed_transactions",
+    "effect_queue_until_executed_mixed",
+    "effect_queue_stale_failure_same",
+    "effect_queue_stale_failure_other",
+    "effect_queue_stale_success_same",
+]
+"""A table of the suite's own titles: each takes its queue through
+``suite_queue`` or ``make_ownership_queue``, which accept only these, so
+pyright rejects a title whose table no test module drops."""
+
+TABLES: tuple[SuiteTable, ...] = get_args(SuiteTable.__value__)
+"""Every ``SuiteTable``: a server database's test module drops these (and
+their migration tables) before each test of the suite."""
+
+
 def make_queue(
     table_name: str,
     poll_interval: DurationInput = "10 millis",
@@ -93,7 +113,17 @@ def await_mid_second() -> Generator[Any, Any]:
         yield from fx.sleep("10 millis")
 
 
-def make_ownership_queue(table_name: str) -> Generator[Any, Any, pq.PersistedQueue[str]]:
+def suite_queue(
+    table_name: SuiteTable,
+    poll_interval: DurationInput = "10 millis",
+    retry_schedule: schedule.Schedule[Any, Any, Any, Any] | None = None,
+) -> Generator[Any, Any, pq.PersistedQueue[str]]:
+    return (yield from make_queue(table_name, poll_interval, retry_schedule))
+
+
+def make_ownership_queue(
+    table_name: SuiteTable,
+) -> Generator[Any, Any, pq.PersistedQueue[str]]:
     store = yield from pq.make_store_sql(
         table_name=table_name,
         poll_interval="100 millis",
@@ -108,6 +138,13 @@ def make_ownership_queue(table_name: str) -> Generator[Any, Any, pq.PersistedQue
 
 def _succeed[A](value: A, _meta: pq.Metadata) -> fx.Effect[A]:
     return fx.succeed(value)
+
+
+_STALE_TABLES: dict[tuple[str, bool], SuiteTable] = {
+    ("failure", True): "effect_queue_stale_failure_same",
+    ("failure", False): "effect_queue_stale_failure_other",
+    ("success", True): "effect_queue_stale_success_same",
+}
 
 
 class PersistedQueueSqlSuite:
@@ -131,7 +168,7 @@ class PersistedQueueSqlSuite:
         boundary"""
 
         def body():
-            queue = yield from make_queue("effect_queue_delay_boundary")
+            queue = yield from suite_queue("effect_queue_delay_boundary")
             yield from await_mid_second()
 
             offered_at = yield from db_now_millis()
@@ -151,7 +188,7 @@ class PersistedQueueSqlSuite:
         """PersistedQueue SQL delays / never retries a failed job early at a second boundary"""
 
         def body():
-            queue = yield from make_queue(
+            queue = yield from suite_queue(
                 "effect_queue_retry_boundary", "10 millis", schedule.spaced("1 second")
             )
             yield from queue.offer("job")
@@ -179,7 +216,7 @@ class PersistedQueueSqlSuite:
 
         def body():
             sql = yield from SqlClient()
-            queue = yield from make_queue("effect_queue_delay_transaction")
+            queue = yield from suite_queue("effect_queue_delay_transaction")
 
             # the transaction starts well before the offer
             def offer() -> Generator[Any, Any, tuple[int, int]]:
@@ -209,7 +246,7 @@ class PersistedQueueSqlSuite:
             sql = yield from SqlClient()
             # no test waits out this poll interval: only the offer's wake-up
             # can deliver the element
-            queue = yield from make_queue("effect_queue_commit_wake", "1 hour")
+            queue = yield from suite_queue("effect_queue_commit_wake", "1 hour")
             taken = yield from queue.take(_succeed).fork_scoped()
 
             # the transaction stays open after the offer, long enough for a
@@ -233,7 +270,7 @@ class PersistedQueueSqlSuite:
 
         def body():
             sql = yield from SqlClient()
-            queue = yield from make_queue("effect_queue_until_executed_transactions")
+            queue = yield from suite_queue("effect_queue_until_executed_transactions")
 
             # each round's id is new, so both transactions find no row for it
             for round_ in range(10):
@@ -253,7 +290,7 @@ class PersistedQueueSqlSuite:
         default offers"""
 
         def body():
-            queue = yield from make_queue("effect_queue_until_executed_mixed")
+            queue = yield from suite_queue("effect_queue_until_executed_mixed")
             id = "mixed-id"
             yield from queue.offer("first", id=id)
             yield from queue.take(_succeed)
@@ -284,7 +321,7 @@ class PersistedQueueSqlSuite:
 
         def body():
             sql = (yield from SqlClient()).without_transforms()
-            table_name = f"effect_queue_stale_{settlement}_{'same' if same_store else 'other'}"
+            table_name = _STALE_TABLES[settlement, same_store]
             table = sql.identifier(table_name)
             stale = yield from make_ownership_queue(table_name)
             queue = stale if same_store else (yield from make_ownership_queue(table_name))

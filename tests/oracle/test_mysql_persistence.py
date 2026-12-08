@@ -136,14 +136,7 @@ class TestPersistedQueueMysqlSql(_Server, sql_suite.PersistedQueueSqlSuite):
 
     @pytest.fixture(autouse=True)
     def _fresh_tables(self, _server: None) -> None:
-        _drop(
-            "effect_queue_delay_boundary",
-            "effect_queue_delay_transaction",
-            "effect_queue_commit_wake",
-            "effect_queue_stale_failure_same",
-            "effect_queue_stale_failure_other",
-            "effect_queue_stale_success_same",
-        )
+        _drop(*sql_suite.TABLES)
 
 
 def test_round_trips_queue_payloads_larger_than_64kb(mysql_server: MysqlServer):
