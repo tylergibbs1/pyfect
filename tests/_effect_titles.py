@@ -1,4 +1,4 @@
-"""Reads every ``it`` / ``test`` title out of Effect's test files, and pyfect's ports.
+"""Which of Effect's test titles (``_effect_test_calls.py`` reads them) pyfect's tests port.
 
 A title is ported when a test here carries it, by the convention of ``tests/oracle``: as a
 clause of its docstring (``describe / title``, ``a / b``, ``title: note``), as its function name

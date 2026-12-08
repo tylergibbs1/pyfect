@@ -3,7 +3,8 @@
 A title counts as ported only by a test that names its Effect file. The checkout is the
 ``effect_checkout`` fixture's (``_effect_ref.py``): the tests that read it skip without one and
 fail on a checkout of another commit than the one CI pins, which the lists are written against. See
-``_effect_titles.py`` for what counts as ported and ``_effect_title_omissions.py`` for the list.
+``_effect_titles.py`` for what counts as ported and ``_effect_title_omissions.py`` for the list;
+the tests whose titles can't be read are pinned in ``_effect_run_time_titles.py``.
 """
 
 from __future__ import annotations
