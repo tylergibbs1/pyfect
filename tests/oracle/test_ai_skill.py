@@ -85,6 +85,11 @@ def test_round_trips_through_to_files_and_from_files_and_rejects_invalid_file_bu
     ).flip()
     assert isinstance(bad_frontmatter, IllegalArgumentError)
 
+    malformed_yaml = yield from skill.from_files(
+        {"SKILL.md": "---\nname: [unclosed\n---\n\nBody"}
+    ).flip()
+    assert malformed_yaml.message == "SKILL.md is missing valid YAML frontmatter"
+
 
 @testing.effect
 def test_round_trips_text_and_binary_files_through_json():
