@@ -30,6 +30,7 @@ from pyfect.ai._mcp.tool_schema import is_absent_result, tool_json_schema
 from pyfect.ai.ai_error import AiError
 from pyfect.ai.mcp_schema import (
     ELICIT_REQUEST_FORM_PARAMS,
+    TOOL_ERROR_META_KEY,
     TOOL_JSON,
     Annotations,
     CallToolResult,
@@ -55,6 +56,7 @@ from pyfect.ai.mcp_schema import (
     ResourceTemplate,
     Role,
     ToolAnnotations,
+    ToolErrorInfo,
 )
 from pyfect.ai.mcp_schema import Tool as McpTool
 from pyfect.ai.prompt import ToolModelOutputPart
@@ -110,8 +112,27 @@ def _stringify(value: object) -> str:
     return _json_text.stringify(value)
 
 
-def _tool_error_result(message: str) -> CallToolResult:
-    return {"isError": True, "content": [{"type": "text", "text": message}]}
+def _tool_error_result(content: list[ContentBlock], info: ToolErrorInfo) -> CallToolResult:
+    """An ``isError`` result with its classification (Effect's ``toolErrorResult``)."""
+    return {"isError": True, "content": content, "_meta": {TOOL_ERROR_META_KEY: cast("Any", info)}}
+
+
+def _text_content(message: str) -> list[ContentBlock]:
+    return [{"type": "text", "text": message}]
+
+
+_INTERNAL: ToolErrorInfo = {"kind": "internal"}
+
+
+def _failure_info(failure: object) -> ToolErrorInfo:
+    """A declared failure's classification: its ``_tag`` when it is a nonempty string, as a
+    tagged error's attribute or a tagged struct's key."""
+    tag = (
+        cast("Mapping[str, object]", failure).get("_tag")
+        if isinstance(failure, Mapping)
+        else getattr(failure, "_tag", None)
+    )
+    return {"kind": "failure", "tag": tag} if isinstance(tag, str) and tag else {"kind": "failure"}
 
 
 def _content_of(encoded: object) -> list[ContentBlock]:
@@ -233,7 +254,7 @@ def register_toolkit[N: LiteralString, RP, HE, R](
             return (
                 fx.log_error(cause)
                 .and_then(error_reporter.report(cause))
-                .as_(_tool_error_result(INTERNAL_TOOL_ERROR_MESSAGE))
+                .as_(_tool_error_result(_text_content(INTERNAL_TOOL_ERROR_MESSAGE), _INTERNAL))
             )
 
         entries: list[ToolEntry] = []
@@ -331,14 +352,14 @@ def _tool_handler(
         "on_excess_property": "error" if strict else "ignore",
     }
 
-    def failure_result(encoded: object) -> CallToolResult:
-        return {"isError": True, "content": _content_of(encoded)}
+    def failure_result(error: object, encoded: object) -> CallToolResult:
+        return _tool_error_result(_content_of(encoded), _failure_info(error))
 
     def declared_failure_result(error: object) -> Effect[CallToolResult, Any]:
         message = _error_message(error)
         if message:
-            return succeed(_tool_error_result(message))
-        return encode_failure(error).map(failure_result)
+            return succeed(_tool_error_result(_text_content(message), _failure_info(error)))
+        return encode_failure(error).map(lambda encoded: failure_result(error, encoded))
 
     def success_result(encoded: object) -> CallToolResult:
         out: CallToolResult = {"isError": False, "content": _content_of(encoded)}
@@ -383,7 +404,8 @@ def _tool_handler(
             # The toolkit encodes successes and "return"-mode failures with their JSON codec.
             return succeed(success_result(result.encoded_result))
         if result.failure_origin == "handler":
-            return succeed(failure_result(result.encoded_result))
+            # Effect 4.2 answers an undeclared one with the generic message: that is 0.8.0's.
+            return succeed(failure_result(result.result, result.encoded_result))
         origin = Context.make(FailureOriginAnnotation, result.failure_origin or "result")
         return fail_cause(Cause((Fail(result.result),)).annotate(origin))
 

@@ -876,6 +876,13 @@ def test_scrubs_and_records_serialization_failures_in_declared_non_error_failure
     assert logged.squash() is reported.squash()
 
 
+def _tool_error(result: Any) -> object:
+    """The classification ``McpServer`` gives an error result (Effect's ``toolErrorMeta``),
+    checked against ``TOOL_ERROR_INFO``."""
+    info = result["_meta"][MS.TOOL_ERROR_META_KEY]
+    return S.decode_unknown_sync(MS.TOOL_ERROR_INFO)(info)
+
+
 ORIGIN_CASES = [
     ("handler", "error"),
     ("handler", "return"),
@@ -952,10 +959,12 @@ def test_distinguishes_failures_from_decoding_failures(origin: str, failure_mode
             )
         )
         assert _text(result) == expected
+        assert _tool_error(result) == {"kind": "failure", "tag": "AiError"}
         assert reported == []
         assert logged == []
     else:
         assert _text(result) == M.INTERNAL_TOOL_ERROR_MESSAGE
+        assert _tool_error(result) == {"kind": "internal"}
         [cause] = reported
         error = cause.squash()
         assert isinstance(error, AiErr.AiError)
@@ -996,6 +1005,7 @@ def test_an_undeclared_invalid_params_is_the_calls_invalid_input():
     assert answered.value == {
         "isError": True,
         "content": [{"type": "text", "text": "id must be numeric"}],
+        "_meta": {MS.TOOL_ERROR_META_KEY: {"kind": "invalidInput"}},
     }
 
 
@@ -1011,6 +1021,7 @@ def test_a_declared_invalid_params_is_still_a_tool_error(
     assert isinstance(answered, Ok)
     assert answered.value.get("isError") is True
     assert _text(answered.value) == "id must be numeric"
+    assert _tool_error(answered.value) == {"kind": "failure", "tag": "InvalidParams"}
 
 
 @testing.effect
@@ -1022,13 +1033,43 @@ def test_an_undeclared_invalid_params_in_return_mode_stays_generic():
     assert _text(answered.value) == M.INTERNAL_TOOL_ERROR_MESSAGE
 
 
+class _Tagged(TypedDict):
+    _tag: str
+    detail: str
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [("Busy", {"kind": "failure", "tag": "Busy"}), ("", {"kind": "failure"})],
+    ids=["tagged", "empty tag"],
+)
+@pytest.mark.parametrize("failure_mode", ["error", "return"])
+@testing.effect
+def test_a_declared_failure_is_classified_with_its_tag_key(
+    tag: str, expected: object, failure_mode: T.FailureMode
+):
+    """Not an Effect title: a declared failure that is a mapping gives the tag under its
+    ``_tag`` key (Effect reads a property, which a plain object's key is), a nonempty one."""
+    tool = T.make("Tagged", failure=S.Struct(_Tagged), failure_mode=failure_mode)
+    server, exit = yield from _register(
+        K.make(tool), tool.handler(lambda _p, _: fx.fail({"_tag": tag, "detail": "d"}))
+    )
+    assert isinstance(exit, fx.Success)
+    result = yield from _direct(server.call_tool({"name": "Tagged", "arguments": {}}))
+    assert result.get("isError") is True
+    assert json.loads(_text(result)) == {"_tag": tag, "detail": "d"}
+    assert _tool_error(result) == expected
+
+
 @testing.effect
 def test_returns_a_generic_message_for_non_validation_ai_error_failures():
-    """McpServer / registerToolkit / returns a generic message for non-validation AiError failures"""  # noqa: E501
+    """The "error" mode half of Effect's ``returns a generic message for undeclared AiError
+    failures from ${name}``; its "return" mode half waits for 0.8.0 (Effect #11256)."""
     harness, recorded = yield from _toolkit_client()
     result = (yield from _call(harness, "InternalAiErrorTool", {}))["result"]
     assert result["isError"] is True
     assert _text(result) == M.INTERNAL_TOOL_ERROR_MESSAGE
+    assert _tool_error(result) == {"kind": "internal"}
     [reported] = recorded["reported"]
     assert reported.has_fails
     assert reported.squash() is INTERNAL_AI_ERROR

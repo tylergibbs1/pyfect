@@ -13,6 +13,7 @@ import pyfect as fx
 from pyfect import layer, testing
 from pyfect import schema as S
 from pyfect.ai import mcp_protocol as P
+from pyfect.ai import mcp_schema as MS
 from pyfect.ai import mcp_server as M
 from pyfect.ai import mcp_test
 from pyfect.ai import tool as T
@@ -200,6 +201,7 @@ def _declared_failure(failure_mode: Literal["error", "return"]):
         assert result.get("isError") is True
         text = cast("Any", result["content"][0])["text"]
         assert text == json.dumps({"missingCents": "250", "retryAfter": "5"}, separators=(",", ":"))
+        assert cast("Any", result)["_meta"][MS.TOOL_ERROR_META_KEY] == {"kind": "failure"}
 
     return run
 

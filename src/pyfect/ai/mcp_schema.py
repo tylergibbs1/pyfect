@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import (
     Any,
     ClassVar,
+    Final,
     Generic,
     Literal,
     Never,
@@ -423,6 +424,35 @@ class CallToolResult(TypedDict):
 
 CALL_TOOL_RESULT = S.Struct(
     CallToolResult, content=S.List(CONTENT_BLOCK), structuredContent=S.Json, **_META
+)
+
+
+TOOL_ERROR_META_KEY: Final = "website.effect/toolError"
+"""The key of a tool error result's ``ToolErrorInfo`` in its ``_meta``."""
+
+
+class ToolErrorFailure(TypedDict):
+    """A declared toolkit failure, with its ``_tag`` when it has a nonempty one."""
+
+    kind: Literal["failure"]
+    tag: NotRequired[str]
+
+
+class ToolErrorOther(TypedDict):
+    """Invalid input (arguments that do not decode, a handler's ``InvalidParams``) or an
+    internal error (an undeclared failure or defect, or a handler's ``InternalError``)."""
+
+    kind: Literal["invalidInput", "internal"]
+
+
+type ToolErrorInfo = ToolErrorFailure | ToolErrorOther
+"""How ``McpServer`` classifies an ``isError`` tool result it makes, in
+``_meta[TOOL_ERROR_META_KEY]`` (Effect's ``McpSchema.ToolErrorInfo``). Results a handler
+marks ``isError`` itself are not classified. Before 2025-11-25 invalid input is a JSON-RPC
+``-32602`` error instead."""
+
+TOOL_ERROR_INFO: S.Codec[ToolErrorInfo, ToolErrorInfo] = S.Union(
+    S.Struct(ToolErrorFailure), S.Struct(ToolErrorOther)
 )
 
 
@@ -1364,6 +1394,8 @@ __all__ = [
     "TEXT_RESOURCE_CONTENTS",
     "TOOL",
     "TOOL_ANNOTATIONS",
+    "TOOL_ERROR_INFO",
+    "TOOL_ERROR_META_KEY",
     "TOOL_JSON",
     "UNSUBSCRIBE",
     "UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE",
@@ -1470,6 +1502,9 @@ __all__ = [
     "TitledSingleSelectEnum",
     "Tool",
     "ToolAnnotations",
+    "ToolErrorFailure",
+    "ToolErrorInfo",
+    "ToolErrorOther",
     "ToolJson",
     "UntitledMultiSelectEnum",
     "UntitledSingleSelectEnum",

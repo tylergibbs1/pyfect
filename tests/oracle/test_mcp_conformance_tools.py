@@ -372,6 +372,7 @@ def test_must_return_tool_execution_failures_with_is_error(protocol: P.AnyProtoc
     result = (yield from _call(protocol, "ErrorTool"))["result"]
     assert result["isError"] is True
     assert result["content"] == [{"type": "text", "text": "expected failure"}]
+    assert MS.TOOL_ERROR_META_KEY not in result.get("_meta", {})
 
 
 @pytest.mark.parametrize("protocol", ALL, ids=_id)
@@ -513,6 +514,9 @@ def test_distinguishes_malformed_requests_from_tool_validation_errors(
         result = reply["result"]
         assert result["isError"] is True
         assert "structuredContent" not in result
+        assert result["_meta"][MS.TOOL_ERROR_META_KEY] == {"kind": "invalidInput"}
+        if protocol.protocol_version == "2026-07-28":
+            assert "io.modelcontextprotocol/serverInfo" in result["_meta"]
         assert len(result["content"]) == 1
         assert result["content"][0]["type"] == "text"
         text = result["content"][0]["text"]

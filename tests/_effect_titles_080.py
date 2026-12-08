@@ -158,6 +158,21 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "validates prefixed paths across endpoint, group, and api prefixing",
         ),
     },
+    # A toolkit tool whose success JSON Schema is a string lists no outputSchema and answers
+    # plain text, without the structuredContent a 2026-07-28 client may read today.
+    11179: {
+        "effect/test/ai/McpServer/McpConformance/ToolsTest.ts": (
+            "should list a non-object output schema except for string results",
+            "should return primitive structured content except for string results",
+        ),
+    },
+    # A failure a "return" mode tool does not declare (an AiError) is answered with the
+    # generic message instead of its encoded JSON.
+    11256: {
+        "effect/test/ai/McpServer/McpServer.test.ts": (
+            "returns a generic message for undeclared AiError failures from \u0000",
+        ),
+    },
     # HttpApiClient spans are named by the method alone today; Effect names them
     # ``GET /users/:id`` and records the template as ``url.template``.
     11273: {

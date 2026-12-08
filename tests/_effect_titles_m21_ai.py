@@ -35,12 +35,7 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/ai/McpServer/LayerHttpRequestScoped.test.ts": (
         "lists and calls caller-specific tools from a tool source across overlapping requests",
     ),
-    "effect/test/ai/McpServer/McpConformance/ToolsTest.ts": (
-        "should list a non-object output schema except for string results",
-        "should return primitive structured content except for string results",
-    ),
     "effect/test/ai/McpServer/McpServer.test.ts": (
-        "returns a generic message for undeclared AiError failures from \u0000",
         "evicts the least recently used idle HTTP session when maxSessions is reached",
         "keeps an HTTP session with an in-flight stream alive past maxSessions until the stream completes",  # noqa: E501
         "validates maxSessions and accepts unbounded",

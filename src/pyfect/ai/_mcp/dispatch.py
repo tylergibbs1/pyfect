@@ -59,6 +59,7 @@ from pyfect.ai.mcp_schema import (
     SET_LEVEL,
     SUBSCRIBE,
     SUBSCRIPTIONS_LISTEN,
+    TOOL_ERROR_META_KEY,
     UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE,
     CallToolParams,
     CallToolResult,
@@ -1141,10 +1142,15 @@ def _tool_outcome(
         def reported(error: InvalidParams | InternalError) -> Effect[CallToolResult, McpError]:
             if continued and isinstance(error, InvalidParams):
                 return fail(error)
+            kind = "invalidInput" if isinstance(error, InvalidParams) else "internal"
             return succeed(
                 cast(
                     "CallToolResult",
-                    {"isError": True, "content": [{"type": "text", "text": str(error)}]},
+                    {
+                        "isError": True,
+                        "content": [{"type": "text", "text": str(error)}],
+                        "_meta": {TOOL_ERROR_META_KEY: {"kind": kind}},
+                    },
                 )
             )
 
