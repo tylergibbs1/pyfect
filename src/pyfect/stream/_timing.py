@@ -271,7 +271,17 @@ class _ThrottleEnforce:
     closures that reach each other (that cycle would keep the pull alive after
     the run)."""
 
-    __slots__ = ("cap", "clock", "cost", "period_ns", "pull", "stamp", "tokens", "units")
+    __slots__ = (
+        "cap",
+        "clock",
+        "cost",
+        "monotonic",
+        "period_ns",
+        "pull",
+        "stamp",
+        "tokens",
+        "units",
+    )
 
     def __init__(
         self,
@@ -290,13 +300,21 @@ class _ThrottleEnforce:
         self.period_ns = period_ns
         self.cap = cap
         self.tokens = units
-        self.stamp = clock.now_nanos_unsafe()
+        # A positive period refills by monotonic time, so moving the wall clock
+        # back admits nothing early (Effect #11600); a zero period keeps the
+        # wall clock's ``0 / 0``.
+        self.monotonic = period_ns > 0
+        self.stamp = self._now()
+
+    def _now(self) -> int:
+        clock = self.clock
+        return clock.monotonic_nanos_unsafe() if self.monotonic else clock.now_nanos_unsafe()
 
     def loop(self, chunk: Chunk) -> AnyEffect:
         return _FlatMap(self.cost(chunk), lambda weight: self.weighed(chunk, weight))
 
     def weighed(self, chunk: Chunk, weight: float) -> AnyEffect:
-        now = self.clock.now_nanos_unsafe()
+        now = self._now()
         total = _refilled(self.tokens, now - self.stamp, self.period_ns, self.units)
         available = self.cap if total < 0 else min(total, self.cap)
         if weight <= available:

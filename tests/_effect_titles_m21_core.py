@@ -37,7 +37,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/Layer.test.ts": (
         "forked memo maps build fresh layers again but reuse other parent layers",
     ),
-    "effect/test/Stream.test.ts": ("throttleEnforce - ignores wall clock rollback",),
     "effect/test/TestClock.test.ts": (
         "stateUnsafe lists the pending sleeps soonest first, with the Latch each sleeper blocks on",
     ),

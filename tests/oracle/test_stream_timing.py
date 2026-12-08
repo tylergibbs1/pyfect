@@ -476,6 +476,20 @@ def test_throttle_enforce_no_bandwidth():
 
 
 @testing.effect
+def test_throttle_enforce_ignores_wall_clock_rollback():
+    """throttleEnforce - ignores wall clock rollback"""
+    yield from testing.set_time(10_000)
+    result = yield from (
+        stream.make(1, 2)
+        .rechunk(1)
+        .tap(lambda value: testing.set_time(5_000) if value == 2 else fx.void)
+        .throttle(cost=lambda _: 1, units=1, duration="1 second", strategy="enforce")
+        .run_collect()
+    )
+    assert result == [1]
+
+
+@testing.effect
 def test_throttle_enforce_refill_bucket_tokens():
     """throttleEnforce - refill bucket tokens"""
     fiber = yield from (
