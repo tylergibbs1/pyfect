@@ -1,5 +1,5 @@
-"""The Responses, Embeddings and Decisions wire format the client sends and
-reads (Effect's hand-written ``OpenAiSchema``). Requests are typed only:
+"""The Responses, Embeddings, Decisions and transcription wire format the
+client sends and reads (Effect's hand-written ``OpenAiSchema``). Requests are typed only:
 the client sends them as JSON. Responses and stream events are decoded,
 which drops the keys a schema does not declare, as Effect's do; usage
 keeps every key, and a stream event of a type this library does not know
@@ -744,6 +744,234 @@ CREATE_DECISIONS_RESPONSE = S.Struct(
 decode_embedding = wire_parser(CREATE_EMBEDDING_RESPONSE, CreateEmbeddingResponse)
 decode_decisions = wire_parser(CREATE_DECISIONS_RESPONSE, CreateDecisionsResponse)
 
+
+# --- transcription ----------------------------------------------------------------------
+
+
+class ServerVadChunking(TypedDict):
+    type: Literal["server_vad"]
+    prefix_padding_ms: NotRequired[int]
+    silence_duration_ms: NotRequired[int]
+    threshold: NotRequired[float]
+
+
+class CreateTranscriptionRequest(TypedDict):
+    """The fields sent with an audio file to ``POST /audio/transcriptions``
+    (a multipart form; the file goes on its own). ``response_format`` lists
+    only the JSON formats the client decodes."""
+
+    model: str
+    language: NotRequired[str]
+    prompt: NotRequired[str]
+    response_format: NotRequired[Literal["json", "verbose_json", "diarized_json"]]
+    temperature: NotRequired[float]
+    include: NotRequired[Sequence[Literal["logprobs"]]]
+    timestamp_granularities: NotRequired[Sequence[Literal["word", "segment"]]]
+    chunking_strategy: NotRequired[Literal["auto"] | ServerVadChunking]
+    known_speaker_names: NotRequired[Sequence[str]]
+    known_speaker_references: NotRequired[Sequence[str]]
+
+
+class TranscriptionLanguage(TypedDict):
+    code: str
+
+
+class TranscriptionSegment(TypedDict):
+    id: int | float | str
+    start: float
+    end: float
+    text: str
+    speaker: NotRequired[str]
+    avg_logprob: NotRequired[float]
+    compression_ratio: NotRequired[float]
+    no_speech_prob: NotRequired[float]
+
+
+class TranscriptionWord(TypedDict):
+    word: str
+    start: float
+    end: float
+
+
+class TranscriptionLogprob(TypedDict):
+    token: NotRequired[str]
+    logprob: NotRequired[float]
+    bytes: NotRequired[list[float]]
+
+
+class TokensUsage(TypedDict):
+    type: Literal["tokens"]
+    input_tokens: float
+    output_tokens: float
+    total_tokens: float
+
+
+class DurationUsage(TypedDict):
+    type: Literal["duration"]
+    seconds: float
+
+
+class CreateTranscriptionResponse(TypedDict):
+    """A JSON response of the transcriptions endpoint: one shape for the
+    ``json``, ``verbose_json`` and ``diarized_json`` formats, so everything
+    but ``text`` is optional; segments carry ``speaker`` only when
+    diarized."""
+
+    text: str
+    language: NotRequired[str]
+    languages: NotRequired[list[TranscriptionLanguage]]
+    duration: NotRequired[float]
+    segments: NotRequired[list[TranscriptionSegment]]
+    words: NotRequired[list[TranscriptionWord]]
+    logprobs: NotRequired[list[TranscriptionLogprob]]
+    usage: NotRequired[TokensUsage | DurationUsage]
+
+
+CREATE_TRANSCRIPTION_RESPONSE = S.Struct(CreateTranscriptionResponse)
+
+
+class RealtimePcmFormat(TypedDict):
+    type: Literal["audio/pcm"]
+    rate: Literal[24000]
+
+
+class RealtimeG711Format(TypedDict):
+    type: Literal["audio/pcmu", "audio/pcma"]
+
+
+class RealtimeTranscription(TypedDict):
+    model: str
+    language: NotRequired[str]
+    prompt: NotRequired[str]
+
+
+class NoiseReduction(TypedDict):
+    type: Literal["near_field", "far_field"]
+
+
+class ServerVad(TypedDict):
+    type: Literal["server_vad"]
+    threshold: NotRequired[float]
+    prefix_padding_ms: NotRequired[int]
+    silence_duration_ms: NotRequired[int]
+
+
+class SemanticVad(TypedDict):
+    type: Literal["semantic_vad"]
+    eagerness: NotRequired[Literal["low", "medium", "high", "auto"]]
+
+
+class RealtimeAudioInput(TypedDict):
+    format: RealtimePcmFormat | RealtimeG711Format
+    transcription: RealtimeTranscription
+    noise_reduction: NotRequired[NoiseReduction | None]
+    turn_detection: ServerVad | SemanticVad
+
+
+class RealtimeAudio(TypedDict):
+    input: RealtimeAudioInput
+
+
+class RealtimeTranscriptionSession(TypedDict):
+    """A Realtime transcription session's configuration, sent in a
+    ``session.update`` client event."""
+
+    type: Literal["transcription"]
+    audio: RealtimeAudio
+    include: NotRequired[Sequence[Literal["item.input_audio_transcription.logprobs"]]]
+
+
+class RealtimeError(TypedDict):
+    type: NotRequired[str | None]
+    code: NotRequired[str | None]
+    message: NotRequired[str | None]
+    param: NotRequired[str | None]
+    event_id: NotRequired[str | None]
+
+
+class SpeechStarted(TypedDict):
+    type: Literal["input_audio_buffer.speech_started"]
+    item_id: str
+    audio_start_ms: float
+
+
+class SpeechStopped(TypedDict):
+    type: Literal["input_audio_buffer.speech_stopped"]
+    item_id: str
+    audio_end_ms: float
+
+
+class Committed(TypedDict):
+    type: Literal["input_audio_buffer.committed"]
+    item_id: str
+
+
+class Cleared(TypedDict):
+    type: Literal["input_audio_buffer.cleared"]
+
+
+class TranscriptionDelta(TypedDict):
+    type: Literal["conversation.item.input_audio_transcription.delta"]
+    item_id: str
+    delta: NotRequired[str]
+
+
+class TranscriptionCompleted(TypedDict):
+    type: Literal["conversation.item.input_audio_transcription.completed"]
+    item_id: str
+    transcript: str
+
+
+class TranscriptionFailed(TypedDict):
+    type: Literal["conversation.item.input_audio_transcription.failed"]
+    item_id: str
+    error: RealtimeError
+
+
+class RealtimeErrorEvent(TypedDict):
+    type: Literal["error"]
+    error: RealtimeError
+
+
+type RealtimeTranscriptionServerEvent = (
+    SpeechStarted
+    | SpeechStopped
+    | Committed
+    | Cleared
+    | TranscriptionDelta
+    | TranscriptionCompleted
+    | TranscriptionFailed
+    | RealtimeErrorEvent
+)
+"""A server event of a Realtime transcription session that the
+transcription model reads. The session sends others too: decode with
+``parse_realtime_event``, which gives ``None`` for them."""
+
+_REALTIME_ERROR = S.Struct(RealtimeError)
+
+REALTIME_TRANSCRIPTION_SERVER_EVENT = S.Union(
+    S.Struct(SpeechStarted),
+    S.Struct(SpeechStopped),
+    S.Struct(Committed),
+    S.Struct(Cleared),
+    S.Struct(TranscriptionDelta),
+    S.Struct(TranscriptionCompleted),
+    S.Struct(TranscriptionFailed, error=_REALTIME_ERROR),
+    S.Struct(RealtimeErrorEvent, error=_REALTIME_ERROR),
+)
+
+decode_transcription = wire_parser(CREATE_TRANSCRIPTION_RESPONSE, CreateTranscriptionResponse)
+_parse_realtime_event = wire_parser_option(
+    REALTIME_TRANSCRIPTION_SERVER_EVENT, cast("type[RealtimeTranscriptionServerEvent]", dict)
+)
+
+
+def parse_realtime_event(json: object) -> RealtimeTranscriptionServerEvent | None:
+    """A Realtime transcription server event, or ``None`` for JSON that is
+    none the transcription model reads."""
+    return _parse_realtime_event(json)
+
+
 __all__ = [
     "Annotation",
     "CreateDecisionsRequest",
@@ -751,6 +979,8 @@ __all__ = [
     "CreateEmbeddingRequest",
     "CreateEmbeddingResponse",
     "CreateResponse",
+    "CreateTranscriptionRequest",
+    "CreateTranscriptionResponse",
     "DecisionAnswer",
     "DecisionInputMessage",
     "DecisionQuestion",
@@ -759,6 +989,8 @@ __all__ = [
     "MessageStatus",
     "PromptCacheBreakpoint",
     "PromptCacheDiagnostics",
+    "RealtimeTranscriptionServerEvent",
+    "RealtimeTranscriptionSession",
     "ReasoningItem",
     "Response",
     "ResponseStreamEvent",
@@ -767,4 +999,6 @@ __all__ = [
     "decode_embedding",
     "decode_event",
     "decode_response",
+    "decode_transcription",
+    "parse_realtime_event",
 ]

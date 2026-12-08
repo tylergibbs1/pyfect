@@ -31,7 +31,7 @@ from pyfect.ai import ai_error as E
 from pyfect.ai import response_id_tracker as RIT
 from pyfect.ai.ai_error import AiError
 from pyfect.ai.openai import _schema as W
-from pyfect.ai.openai._errors import ERRORS
+from pyfect.ai.openai._errors import ERRORS, status_from_error_type
 from pyfect.cause import Cause
 from pyfect.errors import Done
 from pyfect.exit import Exit
@@ -82,13 +82,6 @@ class SocketService:
         return self._create_response_stream(options)
 
 
-_ERROR_TYPE_TO_STATUS = {
-    "invalid_request_error": 400,
-    "invalid_api_key_error": 401,
-    "insufficient_quota_error": 429,
-    "rate_limit_error": 429,
-    "service_unavailable_error": 503,
-}
 _RESPONSE_NOT_FOUND = re.compile(r"^gRPC error: Response with id=\S+ not found\Z")
 _IDLE_TIME_TO_LIVE = "60 seconds"
 
@@ -168,7 +161,7 @@ def _event_error(error: dict[str, Any], event: dict[str, Any]) -> tuple[AiError,
     elif isinstance(raw_status, int):
         status = raw_status
     else:
-        status = _ERROR_TYPE_TO_STATUS.get(error_type, 500)
+        status = status_from_error_type(error_type)
     body = P.dumps(error)
     reason = E.reason_from_http_status(
         status=status,

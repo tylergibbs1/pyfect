@@ -66,6 +66,20 @@ OPENAI = OE.Dialect(
 )
 ERRORS = OE.error_mapper(OPENAI)
 
+_ERROR_TYPE_TO_STATUS = {
+    "invalid_request_error": 400,
+    "invalid_api_key_error": 401,
+    "insufficient_quota_error": 429,
+    "rate_limit_error": 429,
+    "service_unavailable_error": 503,
+}
+
+
+def status_from_error_type(error_type: str | None) -> int:
+    """The HTTP status an error event's ``type`` stands for; 500 for any
+    other type (Effect's ``statusFromErrorType``)."""
+    return 500 if error_type is None else _ERROR_TYPE_TO_STATUS.get(error_type, 500)
+
 
 def map_status_code_to_reason(
     *,

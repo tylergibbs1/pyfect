@@ -1,6 +1,6 @@
 """The OpenAI client (Effect's ``OpenAiClient``): the Responses API,
-embeddings and decisions over the ``HttpClient`` service, and the
-Responses API's WebSocket mode.
+embeddings, decisions and transcriptions over the ``HttpClient`` service,
+and the Responses API's WebSocket mode.
 
 ``layer(api_key=...)`` provides ``OpenAiClient``; requests go to
 ``api_url`` (``https://api.openai.com/v1``) with the key as a bearer token
@@ -24,14 +24,15 @@ error event, is replaced for the next request.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any, Never, Self, final
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Never, Self, cast, final
 
 import pyfect as fx
 from pyfect import byte_size
 from pyfect import layer as L
 from pyfect import stream as St
 from pyfect._core import Effect
+from pyfect._js import js_number
 from pyfect._json_text import parse as parse_json_text
 from pyfect._service_copy import replaced
 from pyfect.ai import _provider as P
@@ -49,6 +50,7 @@ from pyfect.config import Config, ConfigError
 from pyfect.context import Context, Tag
 from pyfect.encoding import sse
 from pyfect.http import request as http_request
+from pyfect.http.body import File, FormData
 from pyfect.http.client import HttpClient, HttpClientService
 from pyfect.http.error import HttpClientError
 from pyfect.http.response import HttpClientResponse
@@ -60,10 +62,22 @@ from pyfect.stream import Stream
 CreateResponse = W.CreateResponse
 CreateEmbeddingRequest = W.CreateEmbeddingRequest
 CreateDecisionsRequest = W.CreateDecisionsRequest
+CreateTranscriptionRequest = W.CreateTranscriptionRequest
 Response = W.Response
 ResponseStreamEvent = W.ResponseStreamEvent
 
 _redacted = P.with_redacted_headers(OPENAI.secret_headers)
+
+
+class CreateTranscriptionUpload(W.CreateTranscriptionRequest):
+    """A transcription request with its audio file. OpenAI reads the audio
+    format from the file's name, so it needs the right extension."""
+
+    file: File
+
+
+def _no_transcription(_: CreateTranscriptionUpload) -> Effect[Never, AiError]:
+    return fx.die(NotImplementedError("This OpenAiClient.Service was made without transcriptions"))
 
 
 @final
@@ -83,6 +97,7 @@ class Service:
         "_create_embedding",
         "_create_response",
         "_create_response_stream",
+        "_create_transcription",
         "http_client",
         "max_response_bytes",
     )
@@ -108,12 +123,17 @@ class Service:
             [W.CreateDecisionsRequest], Effect[W.CreateDecisionsResponse, AiError]
         ],
         max_response_bytes: ByteSize = P.DEFAULT_MAX_RESPONSE_BYTES,
+        *,
+        create_transcription: Callable[
+            [CreateTranscriptionUpload], Effect[W.CreateTranscriptionResponse, AiError]
+        ] = _no_transcription,
     ) -> None:
         self.http_client = http_client
         self._create_response = create_response
         self._create_response_stream = create_response_stream
         self._create_embedding = create_embedding
         self._create_decisions = create_decisions
+        self._create_transcription = create_transcription
         self.max_response_bytes = max_response_bytes
 
     def create_response(
@@ -147,6 +167,16 @@ class Service:
         fails with an ``AiError`` (see the class)."""
         return self._create_decisions(options)
 
+    def create_transcription(
+        self, options: CreateTranscriptionUpload
+    ) -> Effect[W.CreateTranscriptionResponse, AiError]:
+        """Transcribe an audio file: ``POST /audio/transcriptions`` as a
+        multipart form of the file and ``options``' other fields (a list
+        as ``key[]`` entries, an object as ``key[name]``); fails with an
+        ``AiError`` (see the class). A service made without this function
+        dies here."""
+        return self._create_transcription(options)
+
 
 class OpenAiClient(Tag[Service], key="@effect/ai-openai/OpenAiClient"):
     """The OpenAI client."""
@@ -178,6 +208,37 @@ def _events(response: HttpClientResponse) -> Stream[W.ResponseStreamEvent, AiErr
     return events.catch_all(lambda error: St.from_effect(handle(error)))
 
 
+def _form_text(value: object) -> str:
+    """``String(value)``, as JavaScript's ``FormData.append`` writes it."""
+    match value:
+        case str():
+            return value
+        case bool():
+            return "true" if value else "false"
+        case int() | float():
+            return js_number(value)
+        case _:
+            return "[object Object]"
+
+
+def _form_fields(fields: Mapping[str, object], prefix: str | None = None) -> list[tuple[str, str]]:
+    """Form entries for ``fields``: OpenAI reads a list from ``key[]`` and
+    an object from ``key[name]``; ``None`` adds nothing."""
+    entries: list[tuple[str, str]] = []
+    for name, value in fields.items():
+        field = name if prefix is None else f"{prefix}[{name}]"
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple)):
+            items = cast("Sequence[object]", value)
+            entries.extend((f"{field}[]", _form_text(item)) for item in items)
+        elif isinstance(value, Mapping):
+            entries.extend(_form_fields(cast("Mapping[str, object]", value), field))
+        else:
+            entries.append((field, _form_text(value)))
+    return entries
+
+
 def make(
     *,
     api_key: Redacted[str] | None = None,
@@ -200,7 +261,11 @@ def make(
         limited = P.limit_responses(http_client, limit)
 
         def send(path: str, payload: object) -> Effect[HttpClientResponse, HttpClientError]:
-            request = http_request.post(path).body_json_unsafe(payload)
+            return send_request(http_request.post(path).body_json_unsafe(payload))
+
+        def send_request(
+            request: http_request.HttpClientRequest,
+        ) -> Effect[HttpClientResponse, HttpClientError]:
             return P.resolve_client(OpenAiConfig, limited).flat_map(
                 lambda client: client.execute(request)
             )
@@ -242,6 +307,17 @@ def make(
 
             return call
 
+        def create_transcription(
+            upload: CreateTranscriptionUpload,
+        ) -> Effect[W.CreateTranscriptionResponse, AiError]:
+            fields = {k: v for k, v in upload.items() if k != "file"}
+            form = FormData((("file", upload["file"]), *_form_fields(fields)))
+            request = http_request.post("/audio/transcriptions").body_form_data(form)
+            sent: Effect[Any, Any] = send_request(request).flat_map(
+                lambda response: response.json.flat_map(W.decode_transcription)
+            )
+            return sent.catch_all(ERRORS.catch("createTranscription")).pipe(_redacted)
+
         return Service(
             http_client,
             create_response,
@@ -249,6 +325,7 @@ def make(
             post_json("/embeddings", W.decode_embedding, "createEmbedding"),
             post_json("/decisions", W.decode_decisions, "createDecisions"),
             limit,
+            create_transcription=create_transcription,
         )
 
     return HttpClient().map(build).pipe(_redacted)
@@ -348,6 +425,8 @@ __all__ = [
     "CreateDecisionsRequest",
     "CreateEmbeddingRequest",
     "CreateResponse",
+    "CreateTranscriptionRequest",
+    "CreateTranscriptionUpload",
     "OpenAiClient",
     "OpenAiSocket",
     "Response",

@@ -8,16 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "ai/openai/test/OpenAiTranscriptionModel.test.ts": (
-        "posts $mediaType as multipart form data and maps the response",
-        "fails for a recording given as a URL",
-        "runs a realtime transcription session",
-        "fails with a retryable error when the connection drops",
-        "fails for an audio format the session cannot take",
-        "waits for a turn announced after the clear is acknowledged",
-        "fails when the closing commit is rejected",
-        "fails at the flush deadline while the session keeps sending without a final",
-    ),
     "ai/openrouter/test/OpenRouterTranscriptionModel.test.ts": (
         "posts $mediaType as JSON and maps the response",
         "passes a URL on for the provider to download",
