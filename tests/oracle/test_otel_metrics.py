@@ -163,12 +163,13 @@ def test_gauge_bigint():
     assert all(type(p.value) is int for p in _numbers(found))
 
 
-def _check_sum(found: Metric, monotonic: bool) -> None:
+def _check_sum(found: Metric, monotonic: bool, value_type: type) -> None:
     assert (found.description, found.unit) == ("Example", "requests")
     assert isinstance(found.data, Sum)
     assert found.data.is_monotonic is monotonic
     assert found.data.aggregation_temporality == 2  # cumulative
     _check_points(_numbers(found), [1, 2])
+    assert all(type(p.value) is value_type for p in _numbers(found))
 
 
 @testing.effect
@@ -177,7 +178,7 @@ def test_counter():
     data = yield from _collect_two_series(
         lambda: metric.counter("counter", description="Example"), 1.0, 1.0, 1.0
     )
-    _check_sum(_find(data, "counter"), monotonic=False)
+    _check_sum(_find(data, "counter"), monotonic=False, value_type=float)
 
 
 @testing.effect
@@ -189,7 +190,7 @@ def test_counter_inc():
         1.0,
         1.0,
     )
-    _check_sum(_find(data, "counter-inc"), monotonic=True)
+    _check_sum(_find(data, "counter-inc"), monotonic=True, value_type=float)
 
 
 @testing.effect
@@ -203,9 +204,7 @@ def test_counter_bigint():
         1,
         1,
     )
-    found = _find(data, "counter-bigint")
-    _check_sum(found, monotonic=True)
-    assert all(type(p.value) is int for p in _numbers(found))
+    _check_sum(_find(data, "counter-bigint"), monotonic=True, value_type=int)
 
 
 @testing.effect
