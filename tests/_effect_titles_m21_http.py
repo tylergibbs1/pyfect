@@ -12,7 +12,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "keeps an outer endpoint's path redaction for an endpoint called from its middleware",
     ),
     "effect/test/rpc/RpcServer.test.ts": (
-        "reports requests rejected before dispatch to onInvalidRequest without changing the replies",  # noqa: E501
         "isolates synchronous handler and middleware throws when fatal defects are disabled",
     ),
 }

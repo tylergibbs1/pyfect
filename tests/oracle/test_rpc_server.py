@@ -963,3 +963,137 @@ def test_on_request_wraps_each_decoded_request_with_its_request() -> None:
         assert (yield from sent.take())["_tag"] == "Exit"
 
     fx.run_blocking(fx.scoped(effect.gen(body)).timeout("5 seconds").or_die())
+
+
+class _EchoPayload(TypedDict):
+    value: str
+
+
+class EchoGroup(RpcGroup):
+    echo = make("echo", payload=S.Struct(_EchoPayload), success=S.String)
+
+
+def test_reports_requests_rejected_before_dispatch_to_on_invalid_request_without_changing_the_replies() -> (  # noqa: E501
+    None
+):
+    """RpcServer / reports requests rejected before dispatch to onInvalidRequest without changing the replies
+
+    Adapted: the defect of an invalid id writes it as Python does (``None``, Effect ``null``),
+    and the invalid headers are ``5``, as ``None`` here means no headers."""  # noqa: E501
+
+    def body():
+        events: list[Any] = []
+        disconnects = yield from fx.Queue[int].unbounded()
+        writers: list[Any] = []
+
+        def send(_client: int, response: Any) -> fx.Effect[None]:
+            # Recorded at once, to catch replies sent before the hook.
+            return effect.sync(lambda: events.append(response))
+
+        def parts(write: Any) -> fx.Effect[rpc_server.ProtocolParts]:
+            writers.append(write)
+            return effect.succeed(
+                rpc_server.ProtocolParts(
+                    disconnects=disconnects,
+                    send=send,
+                    end=lambda _id: effect.void,
+                    supports_ack=False,
+                    supports_span_propagation=False,
+                    codec_for=rs.json.codec_for,
+                )
+            )
+
+        protocol = yield from rpc_server.with_run(parts)
+
+        def on_invalid_request(invalid: rpc_server.InvalidRequest) -> fx.Effect[None]:
+            # Mutations and defects must preserve replies and keep the server running.
+            def record() -> None:
+                events.append(
+                    {
+                        "reason": invalid.reason,
+                        "message": invalid.message,
+                        "clientId": invalid.client_id,
+                        "request": dict(invalid.request),
+                    }
+                )
+                request = invalid.request
+                assert isinstance(request, dict)
+                request["isNotification"] = request.get("isNotification") is not True
+
+            return effect.sync(record).and_then(effect.die("boom"))
+
+        handlers = EchoGroup.to_layer(
+            EchoGroup.handlers().handle(EchoGroup.echo)(
+                lambda request: effect.succeed(request.payload["value"])
+            )
+        )
+        yield from (
+            rpc_server.make(
+                EchoGroup, rpc_server.ServerOptions(on_invalid_request=on_invalid_request)
+            )
+            .pipe(effect.provide_service(rpc_server.ServerProtocol, protocol))
+            .pipe(fx.provide(handlers))
+            .fork_scoped()
+        )
+        yield from effect.yield_now()
+
+        unknown_tag = {"_tag": "Request", "id": "1", "tag": "unknown", "payload": {}, "headers": []}
+        invalid_payload = {
+            "_tag": "Request",
+            "id": "2",
+            "tag": "echo",
+            "payload": {"value": 1},
+            "headers": [],
+        }
+        invalid_headers = {
+            "_tag": "Request",
+            "id": "3",
+            "tag": "echo",
+            "payload": {"value": "a"},
+            "headers": 5,
+        }
+        invalid_id = {
+            "_tag": "Request",
+            "id": None,
+            "tag": "echo",
+            "payload": {"value": "a"},
+            "headers": [],
+        }
+        notification = {**unknown_tag, "id": "", "isNotification": True}
+        for request in [unknown_tag, invalid_payload, invalid_headers, invalid_id, notification]:
+            yield from writers[0](1, dict(request))
+        yield from writers[0](
+            1,
+            {"_tag": "Request", "id": "4", "tag": "echo", "payload": {"value": "a"}, "headers": []},
+        )
+        for _ in range(1000):
+            if len(events) >= 10:
+                break
+            yield from effect.yield_now()
+
+        payload_message = 'Expected string\n  at ["value"]'
+
+        def die(request_id: str, defect: str) -> dict[str, Any]:
+            return {
+                "_tag": "Exit",
+                "requestId": request_id,
+                "exit": {"_tag": "Failure", "cause": [{"_tag": "Die", "defect": defect}]},
+            }
+
+        def event(reason: str, message: str, request: dict[str, Any]) -> dict[str, Any]:
+            return {"reason": reason, "message": message, "clientId": 1, "request": request}
+
+        assert json.loads(json.dumps(events)) == [
+            event("UnknownTag", "Unknown request tag: unknown", unknown_tag),
+            die("1", "Unknown request tag: unknown"),
+            event("InvalidPayload", payload_message, invalid_payload),
+            die("2", payload_message),
+            event("InvalidHeaders", "Invalid request headers", invalid_headers),
+            die("3", "Invalid request headers"),
+            event("InvalidId", "Invalid request id: None", invalid_id),
+            {"_tag": "Defect", "defect": "Invalid request id: None"},
+            event("UnknownTag", "Unknown request tag: unknown", notification),
+            {"_tag": "Exit", "requestId": "4", "exit": {"_tag": "Success", "value": "a"}},
+        ]
+
+    fx.run_blocking(fx.scoped(effect.gen(body)).timeout("5 seconds").or_die())

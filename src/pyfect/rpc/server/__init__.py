@@ -22,7 +22,13 @@ from pyfect.layer import effect as layer_effect
 from pyfect.layer import provide as layer_provide
 from pyfect.rpc.group import HandlersFor, RpcGroup
 from pyfect.rpc.serialization import RpcSerialization
-from pyfect.rpc.server._core import RpcServer, ServerOptions, make_no_serialization
+from pyfect.rpc.server._core import (
+    InvalidRequest,
+    InvalidRequestReason,
+    RpcServer,
+    ServerOptions,
+    make_no_serialization,
+)
 from pyfect.rpc.server._protocol import (
     ProtocolParts,
     ServerProtocol,
@@ -161,6 +167,8 @@ def to_http_effect_websocket[G: RpcGroup](
 __all__ = [
     "HttpEffect",
     "HttpProtocol",
+    "InvalidRequest",
+    "InvalidRequestReason",
     "OnStdinEnd",
     "ProtocolParts",
     "RpcServer",

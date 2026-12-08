@@ -80,6 +80,22 @@ def unknown_tag(tag: object) -> str:
     return f"Unknown request tag: {tag}"
 
 
+type InvalidRequestReason = Literal["UnknownTag", "InvalidPayload", "InvalidHeaders", "InvalidId"]
+
+
+@dataclass(frozen=True, slots=True)
+class InvalidRequest:
+    """A request the server rejected before dispatching it (Effect's
+    ``RpcServer.InvalidRequest``), given to ``ServerOptions.on_invalid_request``. ``message``
+    is the defect sent to the client, or logged for a notification. ``request`` is the
+    undecoded message as the protocol delivered it, so its values may have any type."""
+
+    reason: InvalidRequestReason
+    message: str
+    client_id: int
+    request: Mapping[str, Any]
+
+
 @dataclass(frozen=True, slots=True)
 class ServerOptions:
     """How a server runs its handlers: in a span named
@@ -99,7 +115,13 @@ class ServerOptions:
     ``on_request`` (read by ``make`` and the layers over a protocol) wraps the effect that
     runs each decoded request (see ``OnRequest``). When a handler succeeds with a
     ``Deferred``, the wrapped effect ends there; the reply is sent once the ``Deferred``
-    completes, outside it."""
+    completes, outside it.
+
+    ``on_invalid_request`` (read by ``make`` and the layers over a protocol) sees each request
+    rejected before dispatch: an unknown tag, or an invalid payload, headers or id. It runs on
+    the delivering fiber before the rejection is sent (or the notification dropped), so a slow
+    one delays the client's next messages; a failure is logged at ``UnhandledLogLevel`` and
+    ignored, and the rejection is sent all the same."""
 
     disable_tracing: bool = False
     disable_span_propagation: bool = False
@@ -110,6 +132,7 @@ class ServerOptions:
     disable_client_acks: bool = False
     on_disconnect: Callable[[int], Effect[None]] | None = None
     on_request: OnRequest | None = None
+    on_invalid_request: Callable[[InvalidRequest], Effect[None]] | None = None
 
 
 @dataclass(slots=True, eq=False)
@@ -640,6 +663,8 @@ def make_no_serialization[G: RpcGroup](
 
 __all__ = [
     "Concurrency",
+    "InvalidRequest",
+    "InvalidRequestReason",
     "OnFromServer",
     "RpcServer",
     "ServerOptions",

@@ -46,6 +46,8 @@ from pyfect.rpc.message import (
 from pyfect.rpc.schema import get_stream_schemas
 from pyfect.rpc.serialization import CodecFor
 from pyfect.rpc.server._core import (
+    InvalidRequest,
+    InvalidRequestReason,
     OnRequest,
     RpcServer,
     ServerOptions,
@@ -162,6 +164,7 @@ class _Serialized:
         "_protocol",
         "_services",
         "_unknown_exit",
+        "on_invalid_request",
         "server",
         "wrap_request",
     )
@@ -179,6 +182,7 @@ class _Serialized:
         self._encode_defect, self._unknown_exit = _defect_codecs(protocol.codec_for)
         self.server: RpcServer | None = None
         self.wrap_request: OnRequest | None = None
+        self.on_invalid_request: Callable[[InvalidRequest], Effect[None]] | None = None
 
     def _codecs(self, rpc: AnyRpc) -> _Codecs:
         found = self._codec_cache.get(rpc.tag)
@@ -336,23 +340,33 @@ class _Serialized:
         else:
             request_id = message.get("id")
             if not is_request_id(request_id):
-                return self._send_defect(client, f"Invalid request id: {request_id}")
+                reason = f"Invalid request id: {request_id}"
+                return self._reject(
+                    client, message, "InvalidId", reason, self._send_defect(client, reason)
+                )
         rid: RequestId = request_id
+
+        def reject(
+            kind: InvalidRequestReason,
+            reason: str,
+            encode_exit: Callable[[object], Effect[Any, S.SchemaError, Any]],
+        ) -> Effect[None]:
+            reply = (
+                _drop_notification(reason)
+                if is_notification
+                else self._send_request_defect(client, rid, encode_exit, reason)
+            )
+            return self._reject(client, message, kind, reason, reply)
+
         rpc = self._group.rpcs.get(tag) if isinstance(tag, str) else None
         if rpc is None:
-            reason = unknown_tag(tag)
-            if is_notification:
-                return _drop_notification(reason)
-            return self._send_request_defect(client, rid, self._unknown_exit, reason)
+            return reject("UnknownTag", unknown_tag(tag), self._unknown_exit)
         codecs = self._codecs(rpc)
         is_discard = not is_notification and message.get("discard") is True
         reply = self._reply_codecs(rpc, codecs) if is_discard else codecs
         headers = _headers(message.get("headers"))
         if headers is None:
-            reason = "Invalid request headers"
-            if is_notification:
-                return _drop_notification(reason)
-            return self._send_request_defect(client, rid, reply.encode_exit, reason)
+            return reject("InvalidHeaders", "Invalid request headers", reply.encode_exit)
 
         def decoded(payload: object) -> Effect[None]:
             # Nothing is encoded for a notification, and only a reply would
@@ -377,15 +391,32 @@ class _Serialized:
             return self._server().write(client.id, request, self.wrap_request)
 
         def invalid(error: S.SchemaError) -> Effect[None]:
-            if is_notification:
-                return _drop_notification(str(error))
-            return self._send_request_defect(client, rid, reply.encode_exit, str(error))
+            return reject("InvalidPayload", str(error), reply.encode_exit)
 
         return (
             codecs.decode(message.get("payload"))
             .pipe(provide_context(codecs.context))
             .match_effect(on_failure=invalid, on_success=decoded)
         )
+
+    def _reject(
+        self,
+        client: _Client,
+        message: Message,
+        kind: InvalidRequestReason,
+        reason: str,
+        reply: Effect[None],
+    ) -> Effect[None]:
+        """``reply`` to a request rejected before dispatch, after ``on_invalid_request`` saw
+        it. The reply was decided before the hook ran, so the hook cannot change it."""
+        hook_of = self.on_invalid_request
+        if hook_of is None:
+            return reply
+        invalid = InvalidRequest(kind, reason, client.id, message)
+        hook = suspend(lambda: hook_of(invalid)).ignore_cause(
+            log="Unhandled", message="RpcServer onInvalidRequest hook failed"
+        )
+        return hook.and_then(reply)
 
     def disconnect(self, client_id: int) -> Effect[None]:
         self._clients.pop(client_id, None)
@@ -405,6 +436,7 @@ def make[G: RpcGroup](
         services = yield from context()
         state = _Serialized(group, protocol, services)
         state.wrap_request = resolved.on_request
+        state.on_invalid_request = resolved.on_invalid_request
         server_options = ServerOptions(
             disable_tracing=resolved.disable_tracing,
             disable_span_propagation=not protocol.supports_span_propagation,
