@@ -34,6 +34,7 @@ import pyfect as fx
 from pyfect import layer, logger, testing
 from pyfect.tracer import (
     AnySpan,
+    CurrentStackFrame,
     DisablePropagation,
     Ended,
     ExternalSpan,
@@ -556,3 +557,42 @@ def test_should_prevent_a_span_from_being_used_as_a_parent_span():
     )
     assert span.name == "child"
     assert _named(_parent(span)).name == "parent"
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+def test_effect_fn_ends_its_span_under_the_callers_tracer_context_and_restores_the_callers_frame():
+    """ends its span under the caller's tracer context and restores the caller's frame"""
+    active: list[str | None] = [None]
+    ended_under: list[tuple[str, str | None]] = []
+
+    class Recording(NativeSpan):
+        def end(self, end_time: int, exit: fx.Exit[object, object], /) -> None:
+            ended_under.append((self.name, active[0]))
+            super().end(end_time, exit)
+
+    def context[T](run: Callable[[], T], fiber: fx.Fiber[Any, Any]) -> T:
+        previous = active[0]
+        span = fiber.get_ref(fx.tracer.ParentSpan)
+        active[0] = span.name if isinstance(span, NativeSpan) else None
+        try:
+            return run()
+        finally:
+            active[0] = previous
+
+    tracer = Tracer(Recording, context)
+
+    @fx.fn("inner")
+    def inner():
+        return (yield from CurrentStackFrame())
+
+    def body():
+        outer_frame = yield from CurrentStackFrame()
+        frame = yield from inner()
+        assert frame is not None and frame.parent is not None
+        assert frame.parent.parent is outer_frame
+        assert (yield from CurrentStackFrame()) is outer_frame
+
+    fx.run_blocking(fx.gen(body).with_span("outer").with_tracer(tracer))
+    assert ended_under == [("inner", "outer"), ("outer", None)]
