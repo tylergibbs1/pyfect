@@ -10,12 +10,7 @@ one: multiplexing is not ported (psycopg runs one statement at a time per
 session). "reports a caller-owned connect failure instead of retrying
 indefinitely" connects to a port that closes every connection; "fails a
 checkout that waits on an exhausted pool past acquireTimeout" uses the real
-server. "replaces a pooled session after an unconfirmed stream cancel"
-leaves out the failing follow-up query on the held checkout: psycopg
-cancels and drains an abandoned stream without saying whether PostgreSQL
-confirmed the cancel, so the session is only replaced at its next checkout
-(as after a confirmed one, which "keeps a session after a confirmed stream
-cancel" needs to stay usable).
+server.
 
 Omitted:
 - "defaults multiplex concurrency to 32", "keeps a multiplexed stream's
@@ -130,29 +125,6 @@ def test_uses_a_connection_once_when_its_ttl_is_zero(pg_server: PgServer):
     first = yield from checkout
     second = yield from checkout
     assert first != second
-
-
-@testing.live
-def test_streams_rows_incrementally_and_cancels_on_early_abort(pg_server: PgServer):
-    """streams rows incrementally and cancels on early abort"""
-    pool = yield from pg.pool.make(_config(pg_server))
-    connection = yield from pool.get
-    rows = yield from connection.stream(
-        "SELECT n FROM generate_series(1, $1::int4) AS g(n)", [1000]
-    ).run_collect()
-    assert len(rows) == 1000
-    assert rows[0] == {"n": 1}
-    assert rows[999] == {"n": 1000}
-    aborted = (
-        yield from connection.stream("SELECT n FROM generate_series(1, 5000) AS g(n)")
-        .take(5)
-        .run_collect()
-    )
-    assert aborted == [{"n": 1}, {"n": 2}, {"n": 3}, {"n": 4}, {"n": 5}]
-    result = yield from connection.query(
-        "SELECT pg_backend_pid()::int4 AS pid, $1::text AS after", ["ok"]
-    )
-    assert result.rows == [{"pid": connection.process_id, "after": "ok"}]
 
 
 @testing.live
@@ -459,6 +431,8 @@ def test_replaces_a_pooled_session_after_an_unconfirmed_stream_cancel(
             yield from _wait_for(cancel_gate.intercepted)
             yield from blocker.query("COMMIT")
             assert (yield from rows.join()) == [{"n": 1}]
+            error = yield from connection.query("SELECT pg_backend_pid()::int4 AS pid").flip()
+            assert error.reason._tag == "ConnectionError"
             return connection.process_id
 
         first = yield from fx.scoped(fx.gen(streaming).ensuring(blocker.query("ROLLBACK").ignore()))

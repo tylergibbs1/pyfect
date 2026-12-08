@@ -48,6 +48,8 @@ if TYPE_CHECKING:
 
 _CANCEL_TIMEOUT = 5.0
 _DRAIN_TIMEOUT = 5.0
+_ABORT_GRACE = 0.01
+"""How long an abandoned stream may take to end on its own before it is cancelled."""
 _QUERY_CANCELED = "57014"
 _STREAM_CHUNK = 128
 _ACTIVE = pq.TransactionStatus.ACTIVE
@@ -345,10 +347,8 @@ class Session:
 
     @property
     def cancel_unconfirmed(self) -> bool:
-        """A cancel sent for a statement was not confirmed by ``57014``, so
-        it may still hit the next one. Unlike ``retire``, a stream closed
-        early does not count: psycopg cannot say whether its cancel was
-        confirmed, so the session only waits to be replaced."""
+        """A cancel sent for a statement (or an abandoned stream) was not
+        confirmed by ``57014``, so it may still hit the next one."""
         return self._unconfirmed or self._cancel_pending
 
     @property
@@ -529,13 +529,14 @@ class Session:
         return chunk
 
     async def close_stream(self, rows: AsyncIterator[Any]) -> None:
-        """End a stream: psycopg cancels a statement still running and
-        drains it, without saying whether PostgreSQL confirmed the cancel,
-        so the session is retired."""
+        """End a stream. A statement still running gets a moment to finish
+        on its own; then it is cancelled as an interrupted query is
+        (``cancel_query``), and drained here rather than by psycopg, whose
+        own cancel says nothing of whether PostgreSQL confirmed it."""
         try:
             async with self._using():
                 if self._statement_active():
-                    self._retire = True
+                    await self._abort_stream(rows)
                 aclose = getattr(rows, "aclose", None)
                 if aclose is not None:
                     with contextlib.suppress(Exception):
@@ -546,6 +547,36 @@ class Session:
         finally:
             self._busy -= 1
             self._start_pump()
+
+    async def _abort_stream(self, rows: AsyncIterator[Any]) -> None:
+        """Drain the rest of an abandoned stream, cancelling it unless it ends
+        within ``_ABORT_GRACE`` (Effect's ``drainAborted``)."""
+
+        async def drain() -> BaseException | None:
+            try:
+                async with self._using():
+                    async for _ in rows:
+                        pass
+            except Exception as error:
+                return self.explain(error)
+            return None
+
+        draining = asyncio.get_running_loop().create_task(drain())
+        done, _ = await asyncio.wait([draining], timeout=_ABORT_GRACE)
+        if done:
+            return
+        await self._send_cancel()
+        done, _ = await asyncio.wait([draining], timeout=_DRAIN_TIMEOUT)
+        if not done:
+            self._retire = self._unconfirmed = True
+            await self.close()
+            await _cancel(draining)
+            return
+        error = draining.result()
+        if isinstance(error, psycopg.Error) and error.sqlstate == _QUERY_CANCELED:
+            self._cancel_pending = False
+        else:
+            self._retire = self._unconfirmed = True
 
     # --- notifications --------------------------------------------------------
 

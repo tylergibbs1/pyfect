@@ -6,12 +6,13 @@ A session runs one statement at a time; fibers sharing it wait in turn.
 ``pin`` reserves it for one scope (transactions, streams and listeners
 pin), and statements through the pinned connection skip the line.
 
-Interrupting a statement sends PostgreSQL a cancel request and waits for
-the statement to end. Unless PostgreSQL confirms the cancel (``57014``),
-a late cancel could hit the next statement: a pooled session then fails
-every later statement with a ``ConnectionError``, the current checkout's
-included, and the pool replaces it. A statement still running five
-seconds after the cancel closes the session.
+Interrupting a statement, or ending a stream before its statement does,
+sends PostgreSQL a cancel request and waits for the statement to end.
+Unless PostgreSQL confirms the cancel (``57014``), a late cancel could hit
+the next statement: a pooled session then fails every later statement
+with a ``ConnectionError``, the current checkout's included, and the pool
+replaces it. A statement still running five seconds after the cancel
+closes the session.
 """
 # pyright: reportPrivateUsage=false
 
@@ -442,6 +443,7 @@ class PgConnection:
                 return (
                     call(lambda: session.close_stream(rows), _catch_query, waits_for="work")
                     .ignore()
+                    .and_then(shared.retire_if_unconfirmed())
                     .and_then(sync(done))
                 )
 
