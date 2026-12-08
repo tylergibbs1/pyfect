@@ -12,7 +12,11 @@ run time.
 Only the requested operation families and their static dependencies are
 emitted; repeated ASTs and shared dependencies are installed once, by
 identity, and identical factories are written once. Unrequested or
-unsupported operations keep the interpreter. Constants, functions and
+unsupported operations keep the interpreter. Installing replaces the
+entries of the targets that request an operation, and keeps a dependency's
+entry that is already compiled (by another module, the JIT compiler or
+``compiler.set``); parsers that already resolved an entry keep it. Constants,
+functions and
 checks are read from the ASTs given to ``install``, never serialized, so
 regenerate the module whenever a schema or pyfect changes. Target the type
 side (``ast.to_type()``) with ``"make"`` or ``"is"``, and the flipped AST
@@ -93,11 +97,15 @@ def compile(targets: Sequence[Target], /) -> str:
     transformation; an empty list gives a module whose ``install`` does
     nothing."""
     seen: dict[int, tuple[AST, _Plan]] = {}
+    explicit: set[int] = set()
     for index, target in enumerate(targets):
+        if not target.operations:
+            continue
+        explicit.add(id(target.ast))
         for operation in _OPERATION_ORDER:
             if operation in target.operations:
                 _visit(seen, target.ast, f"asts[{index}]", operation)
-    return _module([plan for _, plan in seen.values()])
+    return _module([(plan, key in explicit) for key, (_, plan) in seen.items()])
 
 
 def _add_source(node: AST, plan: _Plan, operation: DecoderOperation) -> bool:
@@ -143,12 +151,14 @@ def _visit(
                 _visit(seen, child, path, operation)
 
 
-def _module(plans: list[_Plan]) -> str:
+def _module(plans: list[tuple[_Plan, bool]]) -> str:
+    """The module installing each plan: replacing the entry of an explicit target,
+    keeping a dependency's compiled one."""
     factories: list[str] = []
     factory_names: dict[str, str] = {}
     bindings: list[str] = []
     installations: list[str] = []
-    for plan in plans:
+    for plan, explicit in plans:
         bindings.append(f"{plan.name} = {plan.reference}")
         cases = [
             f'case "{key}":\n' + textwrap.indent(plan.sources[key], "    ")
@@ -165,7 +175,8 @@ def _module(plans: list[_Plan]) -> str:
                 f"def {factory}(ast, resolve, operation):\n"
                 "    R = runtime\n" + textwrap.indent(body, "    ") + "\n    return None\n"
             )
-        installations.append(f"runtime.set_compiler({plan.name}, {factory})")
+        installer = "set_compiler" if explicit else "set_compiler_dependency"
+        installations.append(f"runtime.{installer}({plan.name}, {factory})")
     install = ["def install(asts):", *(f"    {line}" for line in bindings + installations)]
     if len(install) == 1:
         install.append("    pass")

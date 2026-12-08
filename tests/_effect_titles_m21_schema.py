@@ -61,11 +61,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "fails with the document index of an unsupported value",
         "fails for a stream that is not iterable",
     ),
-    "effect/test/schema/SchemaAOTCompiler.test.ts": (
-        "preserves registered dependencies in both directions without initializing them",
-        "replaces dependencies only when explicitly targeted: \u0000",
-        "upgrades an interpreted dependency and initializes its compiled operations on first use",
-    ),
     "effect/test/schema/TemplateLiteral.test.ts": (
         "uses the same snapshot for decoding and representation after the source parts change",
         "bounds the number of whole-prefix checks independently of the input length",

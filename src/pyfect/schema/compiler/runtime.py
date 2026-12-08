@@ -42,6 +42,7 @@ from pyfect.schema.compiler._registry import (
     interpreter,
     resolve,
     set_compiler,
+    set_compiler_dependency,
 )
 from pyfect.schema.getter import Passthrough, Transform
 from pyfect.schema.issue import Composite, InvalidType, reported
@@ -70,6 +71,7 @@ __all__ = [
     "make",
     "resolve",
     "set_compiler",
+    "set_compiler_dependency",
 ]
 
 
@@ -147,8 +149,30 @@ def decode(ast: AST, resolve_child: Resolve, detailed: bool = False) -> Parser:
     if inline is not None:
         return inline
     if isinstance(ast, Objects) and ast.properties and not ast.index_signatures:
-        return interpreter(ast, _inlining(ast, resolve_child), detailed)
+        inlining = _inlining(ast, resolve_child)
+        if inlining is resolve_child:
+            return interpreter(ast, resolve_child, detailed)
+        return _unless_detailed_options(
+            interpreter(ast, inlining, detailed), interpreter(ast, resolve_child, detailed)
+        )
     return interpreter(ast, resolve_child, detailed)
+
+
+def _unless_detailed_options(inlined: Parser, fallback: Parser) -> Parser:
+    """``inlined``, but ``fallback`` (every property through its entry) under the
+    options Effect's ``emitObject`` hands to its fallback: ``errors="all"``, an
+    ``on_excess_property`` or a concurrency other than 1."""
+
+    def parse(input: object, options: ParseOptions) -> ParseResult:
+        if (
+            options.get("errors") == "all"
+            or options.get("on_excess_property") is not None
+            or options.get("concurrency") not in (None, 1)
+        ):
+            return fallback(input, options)
+        return inlined(input, options)
+
+    return parse
 
 
 def _inlining(ast: Objects, resolve_child: Resolve) -> Resolve:

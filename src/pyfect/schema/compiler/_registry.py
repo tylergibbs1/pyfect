@@ -346,6 +346,16 @@ def set_compiler(ast: AST, compile: Compile, resolve_child: Resolve = resolve) -
     return _store(ast, Entry(ast, compile, True, resolve_child))
 
 
+def set_compiler_dependency(ast: AST, compile: Compile) -> Entry:
+    """``set_compiler`` for an AST a generated module reaches only as a dependency:
+    an entry that is already compiled stays, so an installation never replaces
+    what another installed or registered for it."""
+    cached = _cached(ast)
+    if cached is not None and cached.compiled is not None:
+        return cached
+    return set_compiler(ast, compile)
+
+
 def install(compiler: CompileSource) -> None:
     """Compile every AST resolved from now on with ``compiler``."""
     _activate()
