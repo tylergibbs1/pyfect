@@ -441,6 +441,7 @@ def test_response_failed_error_payload():
         create_response_stream=lambda _: fx.succeed((raw, St.from_iterable([failed]))),
         create_embedding=unexpected,
         create_decisions=unexpected,
+        create_transcription=unexpected,
     )
     parts = (
         yield from lm.stream_text(prompt="test")

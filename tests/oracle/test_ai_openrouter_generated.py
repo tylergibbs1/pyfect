@@ -242,6 +242,7 @@ def test_encrypted_reasoning_finish_reason(mode: str, encrypted: bool, tool: boo
         lambda _: fx.die(RuntimeError("unexpected decisions request")),
         lambda _: fx.succeed((body, response)),
         lambda _: fx.succeed((response, St.from_iterable(chunks))),
+        create_transcription=lambda _: fx.die(RuntimeError("unexpected transcription request")),
     )
     options: dict[str, Any] = {
         "prompt": "Use the probe tool",
