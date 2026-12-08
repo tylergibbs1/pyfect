@@ -307,6 +307,10 @@ CASES: dict[str, Case] = {
         layer=lambda: rpc_server.layer_protocol_stdio,
         run=_over_stdio,
     ),
+    "pyfect.rpc.server.layer_protocol_stdio_with": Case(
+        layer=lambda: rpc_server.layer_protocol_stdio_with(on_stdin_end="drain"),
+        run=_over_stdio,
+    ),
     "pyfect.rpc.server.layer_protocol_worker_runner": Case(
         layer=lambda: rpc_server.layer_protocol_worker_runner,
         run=lambda value: _over_worker(workers_layer=python_worker.layer(_thread_workers(value))),

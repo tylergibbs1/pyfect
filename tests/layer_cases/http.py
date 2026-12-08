@@ -29,7 +29,7 @@ from websockets.sync.server import serve as sync_serve
 
 import pyfect as fx
 from layer_cases._case import AnyEffect, AnyLayer, Case
-from pyfect import devtools, file_system, graphql
+from pyfect import devtools, file_system, graphql, redacted
 from pyfect import layer as L
 from pyfect import schema as S
 from pyfect._tracer_ref import CurrentTracer
@@ -58,7 +58,16 @@ from pyfect.http.platform import HttpPlatform
 from pyfect.http.request import HttpClientRequest
 from pyfect.http.web import WebRequest
 from pyfect.http.web_handler import request_from_web
-from pyfect.http_api import HttpApi, HttpApiGroup, builder, endpoint, get_group, scalar, swagger
+from pyfect.http_api import (
+    HttpApi,
+    HttpApiGroup,
+    builder,
+    endpoint,
+    get_group,
+    scalar,
+    security,
+    swagger,
+)
 from pyfect.http_api.client import make as api_client_make
 from pyfect.http_api.middleware import (
     ClientMiddlewareOptions,
@@ -66,6 +75,7 @@ from pyfect.http_api.middleware import (
     ProblemDetails,
     layer_client,
     layer_client_effect,
+    layer_client_security,
     layer_problem_details,
     layer_schema_error_transform,
 )
@@ -692,6 +702,14 @@ class _Clients2(HttpApiMiddleware, key="test/layer_cases/http/Clients2", require
     pass
 
 
+class _Secured(
+    HttpApiMiddleware,
+    key="test/layer_cases/http/Secured",
+    security={"key": security.api_key(key="x-client")},
+):
+    pass
+
+
 class _Schemas(HttpApiMiddleware[Never, Never], key="test/layer_cases/http/Schemas"):
     pass
 
@@ -726,7 +744,7 @@ def _sets_header(options: ClientMiddlewareOptions) -> AnyEffect:
 
 
 def _client_call(
-    api: HttpApi[Any], middleware: type[HttpApiMiddleware]
+    api: HttpApi[Any], middleware: type[HttpApiMiddleware], server: Any = _pass_through
 ) -> Callable[..., AnyEffect]:
     """A whole run: ``api`` served (its ``middleware`` passing through), and
     called with its client over the client middleware layer value."""
@@ -740,7 +758,7 @@ def _client_call(
         app = (
             builder.layer(api)
             .pipe(L.provide(_guarded_live(api)))
-            .pipe(L.provide(L.succeed(middleware, _pass_through)))
+            .pipe(L.provide(L.succeed(middleware, server)))
         )
         return _expect(call(), "1").pipe(fx.provide(_serve(app)))
 
@@ -823,6 +841,10 @@ _HTTP_API: dict[str, Case] = {
     "pyfect.http_api.middleware.layer_client_effect": Case(
         layer=lambda: layer_client_effect(_Clients2, fx.sync(lambda: _sets_header)),
         run=_client_call(_guarded_api(_Clients2), _Clients2),
+    ),
+    "pyfect.http_api.middleware.layer_client_security": Case(
+        layer=lambda: layer_client_security(_Secured, "key", fx.sync(lambda: redacted.make("1"))),
+        run=_client_call(_guarded_api(_Secured), _Secured, {"key": _pass_through}),
     ),
     "pyfect.http_api.middleware.layer_schema_error_transform": Case(
         layer=lambda: layer_schema_error_transform(_Schemas, _unprocessable),
