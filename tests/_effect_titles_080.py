@@ -12,6 +12,11 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     # quoted key, flow indicators in plain flow scalars, tabs after a dash, tags, merges past
     # 100,000 copied keys, nesting past 1000) and resolves plain scalars case-sensitively
     # (`tRuE` is a string), so a document that parses today could fail or change.
+    #
+    # Cookies are keyed by name alone today (a Mapping), so a later same-name cookie for
+    # another domain or path replaces the first. Effect keys them by name, domain and path and
+    # makes ``Cookies.cookies`` an ordered array. Effect also builds each ``toHttpEffect`` app
+    # and ``serve`` with a fresh router, where today a sub-app's routes land on the outer one.
     10149: {
         "effect/test/encoding/Yaml.test.ts": (
             "rejects block keys with content after their closing quote",
@@ -24,6 +29,19 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "rejects content that does not match %s in %j",
             "counts a sequence item's mapping before its first value",
             "rejects deeper %s nesting",
+        ),
+        "effect/test/http/Cookies.test.ts": (
+            "keeps same-name cookies with a different domain or path, in the order they were last set",  # noqa: E501
+            "set, expireCookie and merge replace only the cookie with the same domain and path",
+            "serializerIso round trips an ordered array of scoped cookies",
+            "deletes every scope of a cookie cleared in one response",
+        ),
+        "effect/test/http/HttpClient.test.ts": (
+            "withCookiesRef stores same-name cookies set for different paths in one response",
+        ),
+        "effect/test/http/HttpRouter.test.ts": (
+            "mounts a sub-app at one of its own routes",
+            "serve does not reuse an HttpRouter.layer memoized outside it",
         ),
     },
     10818: {
@@ -114,6 +132,22 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     10987: {
         "opentelemetry/test/OtelMetrics.test.ts": (
             "keeps series of one metric apart by their attributes across collections",
+        ),
+    },
+    # An endpoint whose explicit closed ``params`` schema lacks a segment-leading path
+    # parameter is accepted today (the parameter is ignored); Effect throws when it is defined.
+    11114: {
+        "effect/test/httpapi/HttpApiEndpoint.test.ts": (
+            "rejects undeclared segment-leading parameters on explicit closed params",
+            "validates against encoded wire keys in both codec modes",
+            "validates prefixed paths across endpoint, group, and api prefixing",
+        ),
+    },
+    # HttpApiClient spans are named by the method alone today; Effect names them
+    # ``GET /users/:id`` and records the template as ``url.template``.
+    11273: {
+        "effect/test/httpapi/HttpApiClient.test.ts": (
+            "records the declared path template only on the endpoint request",
         ),
     },
 }

@@ -8,13 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/http/Cookies.test.ts": (
-        "keeps same-name cookies with a different domain or path, in the order they were last set",
-        "set, expireCookie and merge replace only the cookie with the same domain and path",
-        "serializerIso round trips an ordered array of scoped cookies",
-        "resolves default paths before replacing cookies in last-set order",
-        "deletes every scope of a cookie cleared in one response",
-    ),
     "effect/test/http/Headers.test.ts": (
         "isRedactedName matches string patterns exactly, ignoring case, and regex patterns as given",  # noqa: E501
     ),
@@ -25,7 +18,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "stops without sleeping when Retry-After exceeds the limit with retryOn %s",
         "compares the requested delay with a zero limit",
         "carries the request and the original store failure in a TransportError",
-        "withCookiesRef stores same-name cookies set for different paths in one response",
     ),
     "effect/test/http/HttpEffect.test.ts": (
         "runs a failing pre-response handler once and sends a 500 when the %s",
@@ -37,10 +29,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "omits time headers when the window never resets",
         "propagates store failures",
         "exposes the request baggage to the handler",
-    ),
-    "effect/test/http/HttpRouter.test.ts": (
-        "mounts a sub-app at one of its own routes",
-        "serve does not reuse an HttpRouter.layer memoized outside it",
     ),
     "effect/test/http/HttpServerResponse.test.ts": (
         "fromWeb reads the current body after the source is cloned",
@@ -60,12 +48,8 @@ TITLES: dict[str, tuple[str, ...]] = {
         "sends an optional NoContent payload only when it is supplied",
         "encodes a payload codec targeting Void using its wire schema",
         "runs checks on NoContent payloads",
-        "records the declared path template only on the endpoint request",
     ),
     "effect/test/httpapi/HttpApiEndpoint.test.ts": (
-        "rejects undeclared segment-leading parameters on explicit closed params",
-        "validates against encoded wire keys in both codec modes",
-        "validates prefixed paths across endpoint, group, and api prefixing",
         "allows omitted params, regex slashes, literal suffixes, mid-segment placeholders, and open schemas",  # noqa: E501
     ),
     "effect/test/httpapi/HttpApiSecurity.test.ts": (
