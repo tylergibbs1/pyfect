@@ -50,7 +50,8 @@ class OtherPrime(TypedDict, total=False):
 
 
 class JsonWebKey(TypedDict, total=False):
-    """A JSON Web Key as Web Crypto reads and writes it (RFC 7517)."""
+    """A JSON Web Key as Web Crypto reads and writes it (RFC 7517), with an
+    ML-DSA ``AKP`` key's ``pub`` and ``priv``."""
 
     alg: str
     crv: str
@@ -65,6 +66,8 @@ class JsonWebKey(TypedDict, total=False):
     n: str
     oth: list[OtherPrime]
     p: str
+    priv: str
+    pub: str
     q: str
     qi: str
     use: str

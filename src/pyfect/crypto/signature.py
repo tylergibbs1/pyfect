@@ -6,23 +6,29 @@
     ok = yield from signature.verify(pair.public_key, signed, data)
 
 Ed25519, ECDSA on P-256 / P-384 / P-521 (the hash bound to the curve,
-signatures in raw ``r‖s`` form) and RSA-PSS / RSASSA-PKCS1-v1_5.
-``verify`` is ``False`` for any problem with the signature bytes. Keys are
-stored as an Ed25519 seed or raw public key, an uncompressed EC point or
-EC PKCS#8, or RSA SPKI / PKCS#8; ``key_format`` reads and writes the
-other forms.
+signatures in raw ``r‖s`` form), RSA-PSS / RSASSA-PKCS1-v1_5 and ML-DSA-44 /
+65 / 87 (FIPS 204, empty context). ``verify`` is ``False`` for any problem
+with the signature bytes. Keys are stored as an Ed25519 or ML-DSA seed or raw
+public key, an uncompressed EC point or EC PKCS#8, or RSA SPKI / PKCS#8;
+``key_format`` reads and writes the other forms.
+
+Ed25519 and ML-DSA keys are generated from ``SecureRandom`` bytes, so a
+seeded ``SecureRandom`` reproduces them; ML-DSA signatures are hedged, so they
+differ each time. ML-DSA needs a ``cryptography`` whose backend has it;
+without it, operations fail with an ``Unsupported`` reason.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, ClassVar, Generic, Literal, Never, Protocol, TypeVar, final
 
 from pyfect._core import Effect
 from pyfect.context import Tag
-from pyfect.crypto import _asymmetric, _key, _web
-from pyfect.crypto._asymmetric import Curve, Family, Spec
+from pyfect.crypto import _asymmetric, _key, _ml_dsa, _web
+from pyfect.crypto._asymmetric import Curve, Family, Prefix, Spec
 from pyfect.crypto._key import Binary, KeyBase
 from pyfect.crypto.crypto_error import CryptoError, InvalidArgument
 from pyfect.crypto.digest import Algorithm as DigestAlgorithm
@@ -80,12 +86,31 @@ class RsaPkcs1v15:
     tag: ClassVar[Literal["RsaPkcs1v15"]] = "RsaPkcs1v15"
 
 
-type Algorithm = Ed25519 | Ecdsa[Any] | RsaPss | RsaPkcs1v15
+P_co = TypeVar("P_co", bound=_ml_dsa.ParameterSet, covariant=True, default=_ml_dsa.ParameterSet)
+
+
+@dataclass(frozen=True, kw_only=True)
+class MlDsa(Generic[P_co]):
+    """ML-DSA (FIPS 204) with an empty context, at ``parameter_set``."""
+
+    name: Literal["mlDsa44", "mlDsa65", "mlDsa87"]
+    parameter_set: P_co
+
+    tag: ClassVar[Literal["MlDsa"]] = "MlDsa"
+
+
+type Algorithm = Ed25519 | Ecdsa[Any] | RsaPss | RsaPkcs1v15 | MlDsa[Any]
 
 ed25519 = Ed25519()
 ecdsa_p256: Ecdsa[Literal["P-256"]] = Ecdsa(name="ecdsaP256", named_curve="P-256", hash=sha256)
 ecdsa_p384: Ecdsa[Literal["P-384"]] = Ecdsa(name="ecdsaP384", named_curve="P-384", hash=sha384)
 ecdsa_p521: Ecdsa[Literal["P-521"]] = Ecdsa(name="ecdsaP521", named_curve="P-521", hash=sha512)
+ml_dsa44: MlDsa[Literal[44]] = MlDsa(name="mlDsa44", parameter_set=44)
+"""ML-DSA-44: 1312-byte public keys and 2420-byte signatures."""
+ml_dsa65: MlDsa[Literal[65]] = MlDsa(name="mlDsa65", parameter_set=65)
+"""ML-DSA-65: 1952-byte public keys and 3309-byte signatures."""
+ml_dsa87: MlDsa[Literal[87]] = MlDsa(name="mlDsa87", parameter_set=87)
+"""ML-DSA-87: 2592-byte public keys and 4627-byte signatures."""
 
 
 def rsa_pss(
@@ -147,6 +172,32 @@ def is_public_key(u: object) -> bool:
     return isinstance(u, PublicKey)
 
 
+def _ml_dsa_name(algorithm: MlDsa[Any]) -> str:
+    return _ml_dsa.name(algorithm.parameter_set)
+
+
+def _ml_dsa_spec(algorithm: MlDsa[Any]) -> Spec:
+    name = _ml_dsa_name(algorithm)
+    sizes = _ml_dsa.SIZES[algorithm.parameter_set]
+    identifier = _ml_dsa.identifier(algorithm.parameter_set)
+    spki_length = sizes.public_key + 18
+    bits_length = sizes.public_key + 1
+    return Spec(
+        name,
+        Params(name=name),
+        ("sign",),
+        ("verify",),
+        # The PKCS#8 prefix of the seed and the SPKI prefix of the raw key.
+        bytes([48, 52, 2, 1, 0, *identifier, 4, 34, 128, 32]),
+        "spki",
+        public_prefix=Prefix(
+            bytes([48, 130, *spki_length.to_bytes(2), *identifier])
+            + bytes([3, 130, *bits_length.to_bytes(2), 0]),
+            sizes.public_key,
+        ),
+    )
+
+
 def _spec_of(algorithm: Algorithm) -> Spec:
     private_usages: tuple[KeyUsage, ...] = ("sign",)
     public_usages: tuple[KeyUsage, ...] = ("verify",)
@@ -181,6 +232,8 @@ def _spec_of(algorithm: Algorithm) -> Spec:
                 "spki",
                 _asymmetric.check_hash(algorithm.hash.name),
             )
+        case MlDsa():
+            return _ml_dsa_spec(algorithm)
 
 
 family = Family(
@@ -202,12 +255,14 @@ def _sign_params(algorithm: Algorithm) -> Params:
             return Params(name="RSA-PSS", salt_length=algorithm.salt_length)
         case RsaPkcs1v15():
             return Params(name="RSASSA-PKCS1-v1_5")
+        case MlDsa():
+            return Params(name=_ml_dsa_name(algorithm))
 
 
 def _generate_params(algorithm: Algorithm) -> Params:
     match algorithm:
-        case Ed25519():
-            return Params(name="Ed25519")
+        case Ed25519() | MlDsa():
+            return _sign_params(algorithm)
         case Ecdsa():
             return Params(name="ECDSA", named_curve=algorithm.named_curve)
         case RsaPss() | RsaPkcs1v15():
@@ -225,6 +280,8 @@ def _signature_length(algorithm: Algorithm, crypto_key: CryptoKey) -> int:
             return 2 * _asymmetric.COORDINATE_SIZES[algorithm.named_curve]
         case RsaPss() | RsaPkcs1v15():
             return math.ceil((crypto_key.algorithm.modulus_length or 0) / 8)
+        case MlDsa():
+            return _ml_dsa.SIZES[algorithm.parameter_set].signature
 
 
 def _check_salt_length(algorithm: Algorithm, crypto_key: CryptoKey) -> None:
@@ -255,7 +312,8 @@ class SignatureService(Protocol):
         ...
 
     def sign(self, private_key: PrivateKey[Any], data: Binary) -> Effect[bytes, CryptoError]:
-        """The signature of ``data`` (ECDSA in raw ``r‖s`` form)."""
+        """The signature of ``data`` (ECDSA in raw ``r‖s`` form; ML-DSA
+        hedged, so it differs each time)."""
         ...
 
     def verify(
@@ -339,31 +397,46 @@ def _build():
 
 
 layer_web_crypto: Layer[Signature, Never, SecureRandom] = layer_effect(Signature, _build)
-"""Signatures on the ``WebCrypto`` reference; Ed25519 seeds from ``SecureRandom``."""
+"""Signatures on the ``WebCrypto`` reference; Ed25519 and ML-DSA seeds from
+``SecureRandom``."""
 
 
-def private_key[A: Ed25519](algorithm: A, data: Binary) -> Effect[PrivateKey[A], CryptoError]:
-    """An Ed25519 private key from its 32-byte seed (not libsodium's
-    64-byte ``seed‖public key`` form: pass its first 32 bytes)."""
+def private_key[A: Ed25519 | MlDsa[Any]](
+    algorithm: A, data: Binary
+) -> Effect[PrivateKey[A], CryptoError]:
+    """An Ed25519 or ML-DSA private key from its 32-byte seed (not
+    libsodium's 64-byte Ed25519 ``seed‖public key`` form: pass its first 32
+    bytes)."""
+    check = (
+        _asymmetric.check_length(_asymmetric.SEED_LENGTH, f"{_ml_dsa_name(algorithm)} seed")
+        if isinstance(algorithm, MlDsa)
+        else _asymmetric.check_seed_length("Ed25519", "private")
+    )
     return _key.from_bytes(
-        lambda copied: PrivateKey(algorithm, copied),
-        "Signature",
-        "privateKey",
-        data,
-        _asymmetric.check_seed_length("Ed25519", "private"),
+        lambda copied: PrivateKey(algorithm, copied), "Signature", "privateKey", data, check
     )
 
 
-def public_key[A: Ed25519 | Ecdsa[Any]](
+def _public_check(algorithm: Ed25519 | Ecdsa[Any] | MlDsa[Any]) -> Callable[[bytes], str | None]:
+    match algorithm:
+        case Ecdsa():
+            return _asymmetric.check_point(algorithm.named_curve)
+        case MlDsa():
+            return _asymmetric.check_length(
+                _ml_dsa.SIZES[algorithm.parameter_set].public_key,
+                f"{_ml_dsa_name(algorithm)} public key",
+            )
+        case Ed25519():
+            return _asymmetric.check_seed_length("Ed25519", "public")
+
+
+def public_key[A: Ed25519 | Ecdsa[Any] | MlDsa[Any]](
     algorithm: A, data: Binary
 ) -> Effect[PublicKey[A], CryptoError]:
-    """An Ed25519 public key (32 bytes) or an uncompressed EC point. A point
-    off the curve is rejected when the key is used."""
-    check = (
-        _asymmetric.check_point(algorithm.named_curve)
-        if isinstance(algorithm, Ecdsa)
-        else _asymmetric.check_seed_length("Ed25519", "public")
-    )
+    """An Ed25519 public key (32 bytes), an uncompressed EC point or an
+    ML-DSA key in its FIPS 204 encoding. A point off the curve is rejected
+    when the key is used."""
+    check = _public_check(algorithm)
     return _key.from_bytes(
         lambda copied: PublicKey(algorithm, copied), "Signature", "publicKey", data, check
     )
@@ -401,6 +474,7 @@ __all__ = [
     "Ecdsa",
     "Ed25519",
     "KeyPair",
+    "MlDsa",
     "PrivateKey",
     "PublicKey",
     "RsaPkcs1v15",
@@ -415,6 +489,9 @@ __all__ = [
     "is_private_key",
     "is_public_key",
     "layer_web_crypto",
+    "ml_dsa44",
+    "ml_dsa65",
+    "ml_dsa87",
     "private_key",
     "private_key_from_crypto_key",
     "public_key",

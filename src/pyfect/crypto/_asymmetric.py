@@ -2,8 +2,8 @@
 ``crypto/internal/asymmetric.ts``): how each algorithm imports and exports
 on Web Crypto, and generating, deriving and exporting key pairs.
 
-Stored forms: an Ed25519 or X25519 private key is its 32-byte seed and its
-public key the raw 32 bytes; an EC public key is the uncompressed SEC1
+Stored forms: an Ed25519, X25519 or ML-DSA private key is its 32-byte seed
+and its public key the raw key; an EC public key is the uncompressed SEC1
 point and its private key PKCS#8; RSA keys are SPKI and PKCS#8."""
 
 from __future__ import annotations
@@ -36,6 +36,14 @@ COORDINATE_SIZES: Final[dict[Curve, int]] = {"P-256": 32, "P-384": 48, "P-521": 
 
 
 @dataclass(frozen=True, slots=True)
+class Prefix:
+    """The fixed DER prefix of a key stored without it, and the stored length."""
+
+    der: bytes
+    length: int
+
+
+@dataclass(frozen=True, slots=True)
 class Spec:
     """How an algorithm runs on Web Crypto."""
 
@@ -44,8 +52,11 @@ class Spec:
     private_usages: Sequence[KeyUsage]
     public_usages: Sequence[KeyUsage]
     seed_prefix: bytes | None
+    """The PKCS#8 prefix of a key stored as its seed."""
     public_format: Literal["raw", "spki"]
     check: Callable[[KeyAlgorithm], str | None] | None = None
+    public_prefix: Prefix | None = None
+    """The SPKI prefix of an ML-DSA public key, stored as the raw key."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +79,22 @@ def _seed_prefix(oid: int) -> bytes:
 ED25519_PREFIX: Final = _seed_prefix(112)
 X25519_PREFIX: Final = _seed_prefix(110)
 SEED_LENGTH: Final = 32
+
+
+def check_length(length: int, what: str) -> Callable[[bytes], str | None]:
+    def check(data: bytes) -> str | None:
+        if len(data) == length:
+            return None
+        return f"Expected a {length}-byte {what}, not {len(data)} bytes"
+
+    return check
+
+
+def concat(prefix: bytes | Prefix | None, data: bytes) -> bytes:
+    """A stored key with its spec's prefix, if any: its PKCS#8 or SPKI form."""
+    if prefix is None:
+        return data
+    return (prefix.der if isinstance(prefix, Prefix) else prefix) + data
 
 
 def check_seed_length(name: str, role: Role) -> Callable[[bytes], str | None]:
@@ -143,30 +170,45 @@ def from_crypto_key(
 
 
 def import_private(subtle: SubtleCrypto, data: bytes, spec: Spec, extractable: bool) -> CryptoKey:
-    pkcs8 = data if spec.seed_prefix is None else spec.seed_prefix + data
+    pkcs8 = concat(spec.seed_prefix, data)
     return subtle.import_key("pkcs8", pkcs8, spec.import_params, extractable, spec.private_usages)
 
 
 def import_public(subtle: SubtleCrypto, data: bytes, spec: Spec) -> CryptoKey:
-    return subtle.import_key(spec.public_format, data, spec.import_params, True, spec.public_usages)
+    return subtle.import_key(
+        spec.public_format,
+        concat(spec.public_prefix, data),
+        spec.import_params,
+        True,
+        spec.public_usages,
+    )
+
+
+def _strip_prefix(exported: bytes, prefix: Prefix | None, description: str) -> bytes:
+    """An export without its fixed prefix. An export in another form is one
+    the layer cannot read: ``Unsupported``."""
+    if prefix is None:
+        return exported
+    der = prefix.der
+    if len(exported) != len(der) + prefix.length or not exported.startswith(der):
+        raise _web.Failure(Unsupported(description=description))
+    return exported[len(der) :]
 
 
 def _export_private(subtle: SubtleCrypto, crypto_key: CryptoKey, spec: Spec) -> bytes:
-    pkcs8 = bytes(subtle.export_key("pkcs8", crypto_key))
-    prefix = spec.seed_prefix
-    if prefix is None:
-        return pkcs8
-    if len(pkcs8) != len(prefix) + SEED_LENGTH or not pkcs8.startswith(prefix):
-        raise _web.Failure(
-            Unsupported(
-                description=f"{spec.name} private key was exported in an unexpected PKCS#8 form"
-            )
-        )
-    return pkcs8[len(prefix) :]
+    return _strip_prefix(
+        bytes(subtle.export_key("pkcs8", crypto_key)),
+        None if spec.seed_prefix is None else Prefix(spec.seed_prefix, SEED_LENGTH),
+        f"{spec.name} private key was exported in an unexpected PKCS#8 form",
+    )
 
 
 def _export_public(subtle: SubtleCrypto, crypto_key: CryptoKey, spec: Spec) -> bytes:
-    return bytes(subtle.export_key(spec.public_format, crypto_key))
+    return _strip_prefix(
+        bytes(subtle.export_key(spec.public_format, crypto_key)),
+        spec.public_prefix,
+        f"{spec.name} public key was exported in an unexpected SPKI form",
+    )
 
 
 def export_key(subtle: SubtleCrypto, crypto_key: CryptoKey, spec: Spec, role: Role) -> bytes:
@@ -206,7 +248,7 @@ def make_caches(family: Family) -> Caches:
 
 
 _PRIVATE_MEMBERS: Final = frozenset(
-    {"d", "p", "q", "dp", "dq", "qi", "oth", "key_ops", "ext", "alg"}
+    {"d", "p", "q", "dp", "dq", "qi", "oth", "priv", "key_ops", "ext", "alg"}
 )
 
 
@@ -217,6 +259,9 @@ def _public_of(subtle: SubtleCrypto, private_key: CryptoKey, spec: Spec) -> byte
         for k, v in exported.items()
         if k not in _PRIVATE_MEMBERS
     }
+    # An ML-DSA (AKP) JWK cannot be imported without alg
+    if exported.get("kty") == "AKP" and "alg" in exported:
+        public["alg"] = exported["alg"]
     imported = subtle.import_key("jwk", public, spec.import_params, True, spec.public_usages)
     return _export_public(subtle, imported, spec)
 

@@ -37,6 +37,16 @@ try:
 except ImportError as error:  # pragma: no cover - depends on the environment
     raise missing_extra("pyfect.crypto keys", "crypto", error) from error
 
+try:
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+except ImportError:  # pragma: no cover - cryptography before ML-DSA
+    _has_mldsa = False
+else:
+    _has_mldsa = True
+HAS_MLDSA: bool = _has_mldsa
+"""Whether ``cryptography`` has ML-DSA; its backend may still lack it
+(``UnsupportedAlgorithm``)."""
+
 _UNREADABLE = (ValueError, TypeError, UnsupportedAlgorithm, InternalError)
 """What ``cryptography``'s key loaders raise for bytes they cannot read: an
 SPKI naming an algorithm it does not know is ``UnsupportedAlgorithm``, and
@@ -64,6 +74,7 @@ def load_der_private_key(data: bytes) -> PrivateKeyTypes | None:
 
 __all__ = [
     "AESGCM",
+    "HAS_MLDSA",
     "HKDF",
     "PBKDF2HMAC",
     "PKCS7",
@@ -83,6 +94,7 @@ __all__ = [
     "hashes",
     "load_der_private_key",
     "load_der_public_key",
+    "mldsa",
     "modes",
     "nacl_bindings",
     "padding",

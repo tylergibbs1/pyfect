@@ -7,12 +7,22 @@ in Effect's test), independently of the module under test. Its
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, cast
 
 import pyfect as fx
 from pyfect import testing
 from pyfect._binary_codecs import base64_url_encode
-from pyfect.crypto import aead, digest, key_agreement, key_format, key_wrap, mac, signature
+from pyfect.crypto import (
+    aead,
+    digest,
+    key_agreement,
+    key_format,
+    key_wrap,
+    mac,
+    secure_random,
+    signature,
+)
 from pyfect.crypto._subtle import host
 from pyfect.crypto.web_crypto import CryptoKeyPair, JsonWebKey, Params
 
@@ -188,6 +198,82 @@ def test_decodes_and_encodes_spki_and_pkcs8_for_every_asymmetric_family():
         key_format.pkcs8, signature.ed25519, der(ED25519, "pkcs8")
     )
     assert (yield from signature.to_bytes(ed_private)) == jwk_d(ED25519)
+
+
+# RFC 9881 ML-DSA-44 PKCS#8 for the seed 00…1f. The expanded key's contents
+# are ignored, so zeros stand in for them.
+ML_DSA44_SEED = bytes(range(32))
+ML_DSA44_EXPANDED = from_hex("04820a00") + bytes(2560)
+ML_DSA44_BOTH = (
+    from_hex("30820a3e020100300b060960864801650304031104820a2a30820a260420")
+    + ML_DSA44_SEED
+    + ML_DSA44_EXPANDED
+)
+
+
+@testing.effect
+def test_decodes_and_encodes_ml_dsa_reducing_a_pkcs8_key_holding_the_expanded_key_to_its_seed():
+    """decodes and encodes ML-DSA, reducing a PKCS#8 key holding the expanded key to its seed"""
+
+    @fx.gen
+    def program():
+        seed_form = from_hex("3034020100300b0609608648016503040311042280") + bytes([32])
+        seed_form += ML_DSA44_SEED
+        private_key = yield from key_format.decode_private(
+            key_format.pkcs8, signature.ml_dsa44, ML_DSA44_BOTH
+        )
+        assert (yield from signature.to_bytes(private_key)) == ML_DSA44_SEED
+        assert (yield from key_format.encode(key_format.pkcs8, private_key)) == seed_form
+        from_seed_form = yield from key_format.decode_private(
+            key_format.pkcs8, signature.ml_dsa44, seed_form
+        )
+        assert (yield from signature.to_bytes(from_seed_form)) == ML_DSA44_SEED
+        other_set = yield from key_format.decode_private(
+            key_format.pkcs8, signature.ml_dsa65, seed_form
+        ).flip()
+        assert_reason(other_set, "InvalidKey", "decodePrivate")
+
+        public_key = yield from (yield from signature.Signature()).public_key_of(private_key)
+        encoded = yield from key_format.encode(key_format.spki, public_key)
+        assert hashlib.sha256(encoded).hexdigest() == (
+            "837832708c5236d951581f1fddf2b79991b3424a0486d16da1ddad0fd69701be"
+        )
+        decoded = yield from key_format.decode_public(key_format.spki, signature.ml_dsa44, encoded)
+        assert (yield from signature.to_bytes(decoded)) == encoded[22:]
+
+        # A sequence holding the seed without the expanded key is neither form.
+        seed_only = from_hex("3036020100300b06096086480165030403110424302204") + bytes([32])
+        seed_only += ML_DSA44_SEED
+        neither = yield from key_format.decode_private(
+            key_format.pkcs8, signature.ml_dsa44, seed_only
+        ).flip()
+        assert_reason(neither, "InvalidKey", "decodePrivate")
+
+        expanded_only = from_hex("30820a18020100300b060960864801650304031104820a04")
+        expanded_only += ML_DSA44_EXPANDED
+        without_seed = yield from key_format.decode_private(
+            key_format.pkcs8, signature.ml_dsa44, expanded_only
+        ).flip()
+        assert_reason(without_seed, "Unsupported", "decodePrivate")
+        # An expanded key of the wrong length is corrupt rather than unsupported.
+        corrupt = yield from key_format.decode_private(
+            key_format.pkcs8,
+            signature.ml_dsa44,
+            from_hex("3014020100300b060960864801650304031104020400"),
+        ).flip()
+        assert_reason(corrupt, "InvalidKey", "decodePrivate")
+
+        no_jwk = yield from key_format.encode(key_format.jwk, private_key).flip()
+        assert_reason(no_jwk, "Unsupported", "encode")
+        akp: JsonWebKey = {"kty": "AKP", "alg": "ML-DSA-44", "pub": ""}
+        no_jwk_import = yield from key_format.decode_public(
+            key_format.jwk, signature.ml_dsa44, akp
+        ).flip()
+        assert_reason(no_jwk_import, "Unsupported", "decodePublic")
+
+    return program.pipe(
+        fx.provide(signature.layer_web_crypto.pipe(fx.provide(secure_random.layer_web_crypto)))
+    )
 
 
 @testing.effect

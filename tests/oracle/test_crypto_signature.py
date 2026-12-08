@@ -6,6 +6,7 @@ directly, independently of the layer under test.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, cast
 
 import pyfect as fx
@@ -45,6 +46,14 @@ seeded: Layer[SecureRandom] = fx.layer.succeed(
 layer = signature.layer_web_crypto.pipe(fx.provide(seeded))
 
 DATA = encode("data")
+
+# Each parameter set with the SHA-256 of its public key for the seed 0707…07,
+# from node:crypto (OpenSSL).
+ML_DSA: list[tuple[signature.MlDsa, str]] = [
+    (signature.ml_dsa44, "86c769d3b468de487eb9a09f242f7fa0b997a07ef4ded49627e7bf9539f28b62"),
+    (signature.ml_dsa65, "d3a1e51ecf491b79ca7691bd269271f8d8e8d94313a6abcc6c8ae8bc34b5f9aa"),
+    (signature.ml_dsa87, "9e1e860361994891b3165e611dc5aefcdd37dfbf5f247943daaeb57141fe7b6e"),
+]
 
 
 def _hash(name: str) -> Any:
@@ -186,6 +195,35 @@ def test_signs_ecdsa_in_raw_r_s_form_with_the_hash_bound_to_the_curve():
 
 
 @testing.effect
+def test_signs_ml_dsa_with_keys_from_a_secure_random_seed():
+    """signs ML-DSA with keys from a SecureRandom seed"""
+
+    @fx.gen
+    def program():
+        service = yield from Signature()
+        seed = bytes([7] * 32)
+        for algorithm, public_digest in ML_DSA:
+            pair = yield from service.generate_key_pair(algorithm)
+            assert pair.private_key.algorithm == algorithm
+            assert (yield from signature.to_bytes(pair.private_key)) == seed
+
+            # Public keys hold the raw FIPS 204 encoding.
+            raw = yield from signature.to_bytes(pair.public_key)
+            assert hashlib.sha256(raw).hexdigest() == public_digest
+
+            signed = yield from service.sign(pair.private_key, DATA)
+            imported = yield from signature.public_key(algorithm, raw)
+            assert (yield from service.verify(imported, signed, DATA))
+
+            short = yield from signature.public_key(algorithm, raw[1:]).flip()
+            assert_reason(short, "InvalidKey", "publicKey")
+            long_seed = yield from signature.private_key(algorithm, bytes(33)).flip()
+            assert_reason(long_seed, "InvalidKey", "privateKey")
+
+    return program.pipe(fx.provide(layer))
+
+
+@testing.effect
 def test_signs_rsa_pss_salted_with_the_hash_length_and_deterministic_rsassa_pkcs1_v1_5():
     """signs RSA-PSS salted with the hash length, and deterministic RSASSA-PKCS1-v1_5"""
 
@@ -268,6 +306,7 @@ def test_returns_false_for_any_problem_with_the_signature_bytes():
             signature.ecdsa_p256,
             signature.ecdsa_p521,
             rsa_pss_2048,
+            signature.ml_dsa44,
         ]
         for algorithm in algorithms:
             pair = yield from service.generate_key_pair(algorithm)

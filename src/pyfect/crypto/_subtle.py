@@ -11,6 +11,7 @@ import hmac
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import cache
 from typing import Any, Final, Literal, cast, overload
 
 from pyfect._binary_codecs import base64_url_decode, base64_url_encode
@@ -68,6 +69,9 @@ _NAMES: Final = {
         "ECDH",
         "Ed25519",
         "X25519",
+        "ML-DSA-44",
+        "ML-DSA-65",
+        "ML-DSA-87",
         "RSA-PSS",
         "RSASSA-PKCS1-v1_5",
         "RSA-OAEP",
@@ -82,6 +86,7 @@ _AES: Final = frozenset({"AES-GCM", "AES-CBC", "AES-CTR", "AES-KW"})
 _RSA: Final = frozenset({"RSA-PSS", "RSASSA-PKCS1-v1_5", "RSA-OAEP"})
 _EC: Final = frozenset({"ECDSA", "ECDH"})
 _OKP: Final = frozenset({"Ed25519", "X25519"})
+_ML_DSA: Final = frozenset({"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"})
 _CURVES: Final = {"P-256": 32, "P-384": 48, "P-521": 66}
 _HASHES: Final = {"SHA-1": "sha1", "SHA-256": "sha256", "SHA-384": "sha384", "SHA-512": "sha512"}
 _BLOCK_BITS: Final = {"SHA-1": 512, "SHA-256": 512, "SHA-384": 1024, "SHA-512": 1024}
@@ -100,6 +105,9 @@ _PAIR_USAGES: Final[dict[str, tuple[frozenset[KeyUsage], frozenset[KeyUsage]]]] 
     "Ed25519": (frozenset({"sign"}), frozenset({"verify"})),
     "RSA-PSS": (frozenset({"sign"}), frozenset({"verify"})),
     "RSASSA-PKCS1-v1_5": (frozenset({"sign"}), frozenset({"verify"})),
+    "ML-DSA-44": (frozenset({"sign"}), frozenset({"verify"})),
+    "ML-DSA-65": (frozenset({"sign"}), frozenset({"verify"})),
+    "ML-DSA-87": (frozenset({"sign"}), frozenset({"verify"})),
     "ECDH": (frozenset({"deriveKey", "deriveBits"}), frozenset()),
     "X25519": (frozenset({"deriveKey", "deriveBits"}), frozenset()),
     "RSA-OAEP": (frozenset({"decrypt", "unwrapKey"}), frozenset({"encrypt", "wrapKey"})),
@@ -175,6 +183,26 @@ def _curve(name: str) -> Any:
     from pyfect.crypto._lib import ec
 
     return {"P-256": ec.SECP256R1, "P-384": ec.SECP384R1, "P-521": ec.SECP521R1}[name]()
+
+
+@cache
+def _ml_dsa_classes(name: str) -> tuple[Any, Any]:
+    """The private and public key classes of an ML-DSA parameter set;
+    ``NotSupportedError`` when ``cryptography`` or its backend lacks it."""
+    from pyfect.crypto._lib import HAS_MLDSA, UnsupportedAlgorithm, mldsa
+
+    if not HAS_MLDSA:
+        raise _not_supported(f"{name} needs cryptography with ML-DSA")
+    classes: tuple[Any, Any] = {
+        "ML-DSA-44": (mldsa.MLDSA44PrivateKey, mldsa.MLDSA44PublicKey),
+        "ML-DSA-65": (mldsa.MLDSA65PrivateKey, mldsa.MLDSA65PublicKey),
+        "ML-DSA-87": (mldsa.MLDSA87PrivateKey, mldsa.MLDSA87PublicKey),
+    }[name]
+    try:
+        classes[0].from_seed_bytes(bytes(32))
+    except UnsupportedAlgorithm as error:
+        raise _not_supported(f"{name} is not supported by this cryptography backend") from error
+    return classes
 
 
 def _curve_name(key: Any) -> str | None:
@@ -274,6 +302,10 @@ def _algorithm_of(params: Params, key: Any) -> KeyAlgorithm:
         if not isinstance(key, (x25519.X25519PrivateKey, x25519.X25519PublicKey)):
             raise _data_error("Expected an X25519 key")
         return KeyAlgorithm(name=name)
+    if name in _ML_DSA:
+        if not isinstance(key, _ml_dsa_classes(name)):
+            raise _data_error(f"Expected an {name} key")
+        return KeyAlgorithm(name=name)
     if not isinstance(key, (rsa.RSAPrivateKey, rsa.RSAPublicKey)):
         raise _data_error(f"Expected an RSA key for {name}")
     public = key.public_key() if isinstance(key, rsa.RSAPrivateKey) else key
@@ -283,6 +315,8 @@ def _algorithm_of(params: Params, key: Any) -> KeyAlgorithm:
 def _import_raw_public(params: Params, data: bytes) -> Any:
     from pyfect.crypto._lib import ec, ed25519, x25519
 
+    if params.name in _ML_DSA:
+        raise _not_supported(f"{params.name} public keys are imported as SPKI or JWK")
     try:
         if params.name in _EC:
             return ec.EllipticCurvePublicKey.from_encoded_point(
@@ -341,6 +375,8 @@ def _import_jwk(params: Params, jwk: JsonWebKey, extractable: bool) -> tuple[Key
                     raise _data_error("The JWK x does not match d")
                 return "private", private
             return "public", public_class.from_public_bytes(x)
+        if name in _ML_DSA:
+            return _import_akp(name, jwk)
         if kty != "RSA":
             raise _data_error("Expected an RSA JWK")
         public_numbers = rsa.RSAPublicNumbers(_unb64_int(jwk.get("e")), _unb64_int(jwk.get("n")))
@@ -357,6 +393,20 @@ def _import_jwk(params: Params, jwk: JsonWebKey, extractable: bool) -> tuple[Key
         ).private_key()
     except ValueError as error:
         raise _data_error() from error
+
+
+def _import_akp(name: str, jwk: JsonWebKey) -> tuple[KeyType, object]:
+    """An ML-DSA ``AKP`` JWK: ``pub``, and the seed as ``priv``."""
+    if jwk.get("kty") != "AKP" or jwk.get("alg") != name:
+        raise _data_error(f"Expected an AKP JWK for {name}")
+    private_class, public_class = _ml_dsa_classes(name)
+    public = _unb64(jwk.get("pub"))
+    if "priv" in jwk:
+        private = private_class.from_seed_bytes(_unb64(jwk.get("priv")))
+        if private.public_key().public_bytes_raw() != public:
+            raise _data_error("The JWK pub does not match priv")
+        return "private", private
+    return "public", public_class.from_public_bytes(public)
 
 
 def _raw_public(key: Any) -> bytes:
@@ -406,6 +456,14 @@ def _export_jwk(key: CryptoKey) -> JsonWebKey:
             }
         else:
             jwk = {"kty": "OKP", "crv": name, "x": _b64(_raw_public(handle))}
+    elif name in _ML_DSA:
+        handle = _asymmetric(key)
+        if key.type == "private":
+            public = handle.public_key().public_bytes_raw()
+            jwk = {"kty": "AKP", "alg": name, "pub": _b64(public)}
+            jwk["priv"] = _b64(handle.private_bytes_raw())
+        else:
+            jwk = {"kty": "AKP", "alg": name, "pub": _b64(handle.public_bytes_raw())}
     else:
         handle = _asymmetric(key)
         public = handle.public_key() if isinstance(handle, rsa.RSAPrivateKey) else handle
@@ -598,6 +656,8 @@ class HostSubtle:
             private = ed25519.Ed25519PrivateKey.generate()
         elif name == "X25519":
             private = x25519.X25519PrivateKey.generate()
+        elif name in _ML_DSA:
+            private = _ml_dsa_classes(name)[0].generate()
         else:
             _require_hash(params)
             exponent = int.from_bytes(params.public_exponent or b"\x01\x00\x01")
@@ -871,7 +931,7 @@ def _sign(params: Params, key: CryptoKey, data: bytes) -> bytes:
         raise _access_error("Signing needs a private key")
     name = params.name
     try:
-        if name == "Ed25519":
+        if name == "Ed25519" or name in _ML_DSA:
             return handle.sign(data)
         if name == "ECDSA":
             der = handle.sign(data, ec.ECDSA(_hash(_require_hash(params))))
@@ -898,7 +958,7 @@ def _verify(params: Params, key: CryptoKey, signature: bytes, data: bytes) -> bo
         raise _access_error("Verifying needs a public key")
     name = params.name
     try:
-        if name == "Ed25519":
+        if name == "Ed25519" or name in _ML_DSA:
             handle.verify(signature, data)
         elif name == "ECDSA":
             size = _CURVES[key.algorithm.named_curve or ""]

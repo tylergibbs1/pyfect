@@ -11,6 +11,11 @@ label. A format's roles and directions are in its type, so writing a
 secret key as SPKI is a type error. A JWK's ``kty``, ``crv`` and ``alg``
 must match the algorithm; ``use``, ``key_ops`` and ``ext`` are dropped
 before importing. Reading uses the ``WebCrypto`` reference.
+
+ML-DSA keys have no JWK form. A PKCS#8 ML-DSA key holding both the seed and
+the expanded key, as OpenSSL writes by default, is reduced to the seed without
+checking the expanded key; one without the seed fails with an ``Unsupported``
+reason.
 """
 
 from __future__ import annotations
@@ -23,7 +28,18 @@ from typing import Any, Final, Generic, Literal, Never, TypeVar, cast, overload
 
 from pyfect._binary_codecs import base64_decode, base64_url_decode, base64_url_encode
 from pyfect._core import Effect
-from pyfect.crypto import _asymmetric, _der, _key, _web, aead, cipher, key_agreement, key_wrap, mac
+from pyfect.crypto import (
+    _asymmetric,
+    _der,
+    _key,
+    _ml_dsa,
+    _web,
+    aead,
+    cipher,
+    key_agreement,
+    key_wrap,
+    mac,
+)
 from pyfect.crypto import signature as signature_module
 from pyfect.crypto._asymmetric import Curve, Family
 from pyfect.crypto._key import KeyBase, material
@@ -92,6 +108,7 @@ def _family_of(algorithm: object) -> Family | None:
             | signature_module.Ecdsa()
             | signature_module.RsaPss()
             | signature_module.RsaPkcs1v15()
+            | signature_module.MlDsa()
         ):
             return signature_module.family
         case key_agreement.X25519() | key_agreement.Ecdh():
@@ -205,6 +222,50 @@ def _sec1_to_pkcs8(sec1_der: bytes, curve: Curve) -> bytes | _Problem:
     )
 
 
+def _ml_dsa_pkcs8(  # noqa: PLR0911
+    pkcs8_der: bytes, algorithm: signature_module.MlDsa[Any]
+) -> bytes | _Problem:
+    # RFC 9881 private keys are the [0] seed, the expanded key, or both. Web
+    # Crypto cannot import the expanded key alone, so "both" is reduced to the
+    # seed form.
+    outer = _der.read_only(pkcs8_der, _der.SEQUENCE)
+    fields = None if outer is None else _der.children(pkcs8_der, outer)
+    # Malformed DER is left to the import.
+    if outer is None or fields is None or len(fields) < 3 or fields[2].tag != _der.OCTET_STRING:
+        return pkcs8_der
+    name = _ml_dsa.name(algorithm.parameter_set)
+    if _der.slice_of(pkcs8_der, fields[1]) != _ml_dsa.identifier(algorithm.parameter_set):
+        return _Problem("InvalidKey", f"Expected an {name} private key")
+    octets = fields[2]
+    key = _der.read(pkcs8_der, octets.start, octets.end)
+    if key is None or key.end != octets.end:
+        return pkcs8_der
+    expanded_length = _ml_dsa.SIZES[algorithm.parameter_set].expanded_key
+    malformed = _Problem("InvalidKey", f"Malformed {name} private key")
+    if key.tag == _der.OCTET_STRING:
+        if key.end - key.start == expanded_length:
+            return _Problem("Unsupported", f"{name} private keys must include the seed")
+        return malformed
+    if key.tag != _der.SEQUENCE:
+        return pkcs8_der
+    both = _der.children(pkcs8_der, key)
+    if (
+        both is None
+        or len(both) != 2
+        or any(part.tag != _der.OCTET_STRING for part in both)
+        or both[0].end - both[0].start != _asymmetric.SEED_LENGTH
+        or both[1].end - both[1].start != expanded_length
+    ):
+        return malformed
+    seed = _der.encode(_der.OCTET_STRING, bytes([0x80, 32]), pkcs8_der[both[0].start : both[0].end])
+    return _der.encode(
+        _der.SEQUENCE,
+        pkcs8_der[outer.start : octets.offset],
+        seed,
+        pkcs8_der[octets.end : outer.end],
+    )
+
+
 def _check_ec_pkcs8(pkcs8_der: bytes, curve: Curve) -> _Problem | None:
     # Checks the algorithm before classifying a missing EC public point;
     # other malformed DER is left to the import.
@@ -257,7 +318,21 @@ def _hash_bits(hash_name: str) -> str:
     return hash_name[4:]
 
 
-def _jose_of(algorithm: AsymmetricAlgorithm | SecretAlgorithm) -> _Jose:  # noqa: PLR0911
+type _JoseAlgorithm = (
+    signature_module.Ed25519
+    | signature_module.Ecdsa[Any]
+    | signature_module.RsaPss
+    | signature_module.RsaPkcs1v15
+    | key_agreement.Algorithm
+    | key_wrap.RsaOaep
+    | SecretAlgorithm
+)
+"""The algorithms with a JWK form: all but ML-DSA."""
+
+_ML_DSA_JWK: Final = "ML-DSA keys are not read or written as JWK"
+
+
+def _jose_of(algorithm: _JoseAlgorithm) -> _Jose:  # noqa: PLR0911
     match algorithm:
         case signature_module.Ed25519():
             return _Jose("OKP", "Ed25519", ("EdDSA", "Ed25519"))
@@ -291,7 +366,7 @@ def _pick(data: Mapping[str, object], members: Sequence[str]) -> JsonWebKey:
 
 
 def _check_jwk(  # noqa: PLR0911
-    data: object, algorithm: AsymmetricAlgorithm | SecretAlgorithm, role: Role
+    data: object, algorithm: _JoseAlgorithm, role: Role
 ) -> JsonWebKey | str:
     """Checks the algorithm and role, then drops JOSE metadata that could
     reject an otherwise valid import (``use``, ``key_ops``, ``ext``)."""
@@ -339,6 +414,8 @@ def _decode_asymmetric(
         input_format: Literal["spki", "pkcs8", "jwk"]
         input_data: bytes | JsonWebKey
         if format.tag == "jwk":
+            if isinstance(algorithm, signature_module.MlDsa):
+                return _unsupported(method, _ML_DSA_JWK)
             checked = _check_jwk(data, algorithm, role)
             if isinstance(checked, str):
                 return _invalid_key(method, checked)
@@ -364,7 +441,10 @@ def _decode_asymmetric(
             if format.tag == "pkcs1":
                 converted = (
                     _pkcs1_to_pkcs8(der)
-                    if spec.public_format == "spki"
+                    if isinstance(
+                        algorithm,
+                        (signature_module.RsaPss, signature_module.RsaPkcs1v15, key_wrap.RsaOaep),
+                    )
                     else _Problem("InvalidKey", "PKCS#1 holds RSA private keys only")
                 )
             elif format.tag == "sec1":
@@ -375,6 +455,8 @@ def _decode_asymmetric(
                 )
             elif format.tag == "pkcs8" and curve is not None:
                 converted = _check_ec_pkcs8(der, curve) or der
+            elif format.tag == "pkcs8" and isinstance(algorithm, signature_module.MlDsa):
+                converted = _ml_dsa_pkcs8(der, algorithm)
             if isinstance(converted, _Problem):
                 if converted.reason == "Unsupported":
                     return _unsupported(method, converted.description)
@@ -498,12 +580,14 @@ def _encode_asymmetric(
         target: Literal["jwk", "spki", "pkcs8"] = (
             "jwk" if format.tag == "jwk" else "spki" if format.tag == "spki" else "pkcs8"
         )
+        if target == "jwk" and isinstance(key.algorithm, signature_module.MlDsa):
+            return _unsupported("encode", _ML_DSA_JWK)
         if isinstance(stored, bytes):
-            # RSA keys and EC private keys are stored in the format asked for.
-            if target == "pkcs8" and role == "private" and spec.seed_prefix is None:
-                return succeed(stored)
+            # Stored keys are PKCS#8 or SPKI after the spec's prefix, if any.
+            if target == "pkcs8" and role == "private":
+                return succeed(_asymmetric.concat(spec.seed_prefix, stored))
             if target == "spki" and role == "public" and spec.public_format == "spki":
-                return succeed(stored)
+                return succeed(_asymmetric.concat(spec.public_prefix, stored))
 
         def run(subtle: SubtleCrypto) -> bytes | JsonWebKey:
             if isinstance(stored, CryptoKey):
