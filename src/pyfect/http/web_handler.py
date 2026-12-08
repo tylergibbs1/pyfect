@@ -16,7 +16,7 @@ import asyncio
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Any, Never, Protocol
+from typing import Any, Never, Protocol, cast
 
 from pyfect import _background as background
 from pyfect._core import Effect, _WithFiber
@@ -45,7 +45,7 @@ from pyfect.http.server_request import (
     SourceRequest,
     to_url,
 )
-from pyfect.http.server_response import HttpServerResponse, omits_body
+from pyfect.http.server_response import HttpServerResponse, omits_body, parse_content_length
 from pyfect.http.web import WebRequest, WebResponse
 from pyfect.http.wire import WireResponse, from_wire, to_wire
 from pyfect.layer import Layer
@@ -54,6 +54,7 @@ from pyfect.run import await_fiber, run_async_exit, run_fork
 from pyfect.scope import CloseableScope, Scope
 from pyfect.stream import Stream, from_async_iterable
 from pyfect.stream import succeed as stream_succeed
+from pyfect.stream import suspend as stream_suspend
 
 type Fork = Callable[[Effect[None, Never, Any], Context[Any]], Fiber[None, Never]]
 """Starts a request's fiber: the handled app and the request's services."""
@@ -250,21 +251,39 @@ def _to_web(
     match wire.body:
         case None | bytes():
             body = wire.body
+        case _ if isinstance(raw, AsyncIterable):
+            # A raw body is sent as it is (Effect's ``toWeb``); its reader owns closing it.
+            body = cast("AsyncIterable[bytes]", raw)
         case stream:
             body = _StreamBody(stream, context or Context.empty(), abandon, signal)
     return WebResponse(body, status=wire.status, status_text=wire.status_text, headers=wire.headers)
 
 
-def response_from_web(response: WebResponse) -> HttpServerResponse:
+def response_from_web(response: WebResponse, *, raw: bool = False) -> HttpServerResponse:
     """A server response sending ``response`` (Effect's
     ``HttpServerResponse.fromWeb``): its cookies parsed from
-    ``set-cookie``, its body streamed."""
+    ``set-cookie``, its body streamed. With ``raw``, a streamed body is
+    handed on as it is: whoever reads the sent response owns closing it,
+    and the request's scope may close before it is read."""
     body = response.body
     wire_body: bytes | Stream[bytes, object] | None
     if body is None or isinstance(body, bytes):
         wire_body = body
+    elif raw:
+        return from_wire(
+            WireResponse(response.status, response.status_text, response.header_lines, None)
+        ).set_body(
+            _body.raw(
+                body,
+                content_type=response.get("content-type"),
+                content_length=parse_content_length(response.get("content-length")),
+            )
+        )
     else:
-        wire_body = from_async_iterable(response.chunks(), lambda error: error)
+        # Read lazily: ``WebResponse.buffer`` replaces the body.
+        wire_body = stream_suspend(
+            lambda: from_async_iterable(response.chunks(), lambda error: error)
+        )
     return from_wire(
         WireResponse(response.status, response.status_text, response.header_lines, wire_body)
     )

@@ -30,10 +30,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "propagates store failures",
         "exposes the request baggage to the handler",
     ),
-    "effect/test/http/HttpServerResponse.test.ts": (
-        "fromWeb reads the current body after the source is cloned",
-        "fromWeb with raw passes the original body to toWeb",
-    ),
     "effect/test/http/HttpTraceContext.test.ts": (
         "parses members leniently, skipping invalid ones",
         "encodes values and properties, skipping invalid keys",
@@ -70,8 +66,4 @@ TITLES: dict[str, tuple[str, ...]] = {
         "layerClientSecurity sends credentials where the scheme declares them",
     ),
     "platform/node/test/NodeHttpClient.test.ts": ("converts response headers once",),
-    "platform/node/test/NodeHttpServer.test.ts": (
-        "serves a raw fromWeb body",
-        "cancels a raw fromWeb body when the headers are rejected",
-    ),
 }

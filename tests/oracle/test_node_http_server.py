@@ -36,6 +36,7 @@ Omitted:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import socket
@@ -51,11 +52,13 @@ from pyfect import effect, layer, stream
 from pyfect import exit as Exit
 from pyfect.byte_size import ByteSize
 from pyfect.http import body as http_body
-from pyfect.http import router, server, server_response, url_params
+from pyfect.http import live_server, router, server, server_response, url_params
 from pyfect.http.client import HttpClient
 from pyfect.http.incoming_message import MaxBodySize
 from pyfect.http.server_request import HttpServerRequest, ServerRequest
 from pyfect.http.server_response import HttpServerResponse
+from pyfect.http.web import WebResponse
+from pyfect.http.web_handler import response_from_web
 from pyfect.net.net_address import InetAddressV4
 from pyfect.scope import Scope, scoped
 
@@ -934,6 +937,48 @@ def test_answers_a_response_with_an_invalid_status_with_a_500_and_closes_the_raw
     [response] = parse_responses(run_live(program()), head=method == "HEAD")
     assert response.status == 500
     assert len(observed) == 1 and isinstance(observed[0], Exit.Failure)
+    assert chunks.closed
+
+
+def _run_live_in_asyncio(program: fx.Effect[Any, Any, Any]) -> Any:
+    """``run_live`` in an asyncio loop, which reading an async iterable body needs."""
+    provided = scoped(program).pipe(fx.provide(live_server.layer_test()))
+    return asyncio.run(fx.run_async(provided.or_die()))
+
+
+def test_serves_a_raw_from_web_body() -> None:
+    """serves a raw fromWeb body"""
+    app = router.add(
+        "GET",
+        "/",
+        effect.sync(lambda: response_from_web(WebResponse(_Chunks(b"bo", b"dy")), raw=True)),
+    )
+
+    @fx.fn
+    def program():
+        yield from router.serve(app).build()
+        client = yield from HttpClient()
+        response = yield from client.get("/")
+        return (yield from response.text)
+
+    assert _run_live_in_asyncio(program()) == "body"
+
+
+def test_cancels_a_raw_from_web_body_when_the_headers_are_rejected() -> None:
+    """cancels a raw fromWeb body when the headers are rejected"""
+    chunks = _Chunks(b"ok")
+    app = effect.succeed(
+        response_from_web(WebResponse(chunks), raw=True).set_header("x-invalid", "a\nb")
+    )
+
+    @fx.fn
+    def program():
+        yield from server.serve(app).build()
+        client = yield from HttpClient()
+        response = yield from client.get("/")
+        return response.status
+
+    assert _run_live_in_asyncio(program()) == 500
     assert chunks.closed
 
 

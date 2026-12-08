@@ -34,6 +34,7 @@ from pyfect.http import cookies as cookies_
 from pyfect.http import request as client_request
 from pyfect.http import response as client_response
 from pyfect.http import server_response
+from pyfect.http.abort import AbortController
 from pyfect.http.server_response import HttpServerResponse
 from pyfect.http.web import WebResponse
 from pyfect.http.web_handler import response_from_web, response_to_web
@@ -339,6 +340,33 @@ def test_from_web_preserves_content_length_through_a_web_round_trip() -> None:
     round_trip = response_to_web(response)
     assert _text(round_trip) == "hello"
     assert round_trip.get("content-length") == "5"
+
+
+async def _streamed(*chunks: bytes) -> AsyncIterator[bytes]:
+    for chunk in chunks:
+        yield chunk
+
+
+def test_from_web_reads_the_current_body_after_the_source_is_cloned() -> None:
+    """fromWeb reads the current body after the source is cloned"""
+    upstream = WebResponse(_streamed(b"bo", b"dy"))
+    response = response_from_web(upstream)
+
+    async def main() -> str:
+        # ``buffer`` is what lets a Web body be read twice, like ``clone``: it replaces the body.
+        await upstream.buffer()
+        return await response_to_web(response).text()
+
+    assert asyncio.run(main()) == "body"
+
+
+def test_from_web_with_raw_passes_the_original_body_to_to_web() -> None:
+    """fromWeb with raw passes the original body to toWeb"""
+    upstream = WebResponse(_streamed(b"body"))
+    response = response_from_web(upstream, raw=True)
+    web = response_to_web(response, signal=AbortController().signal)
+    assert web.body is upstream.body
+    assert _text(web) == "body"
 
 
 def test_supports_repeated_reads_of_raw_web_response_bodies() -> None:
