@@ -403,6 +403,14 @@ OMISSIONS: tuple[Omission, ...] = (
         r"^uses the current globalThis\.fetch on each request by default$",
     ),
     _some(
+        "effect/test/Scheduler.test.ts",
+        _JS_RUNTIME + ": the browser dispatch Effect picks without `setImmediate` "
+        "(`scheduler.postTask`, `MessageChannel`, `setTimeout`); pyfect's schedulers run on "
+        "threads or an asyncio loop (`scheduler.py`)",
+        r"^yields through (scheduler\.postTask|MessageChannel)"
+        r"|^falls back to a cancellable setTimeout|^rethrows a task error from a timer",
+    ),
+    _some(
         "platform/node-shared/test/NodeChildProcessSpawner.test.ts",
         "Node's proxy process: it starts commands from a small Node process, since a spawn can "
         "stall the event loop of a Node process that holds much memory outside the JavaScript "

@@ -46,10 +46,4 @@ TITLES: dict[str, tuple[str, ...]] = {
         "concat appends rules of filters with the same default",
         "restrict keeps paths both operands keep",
     ),
-    "effect/test/Scheduler.test.ts": (
-        "yields through scheduler.postTask and cancels a run made redundant by flush",
-        "yields through MessageChannel in browsers without scheduler.postTask",
-        "falls back to a cancellable setTimeout (%o)",
-        "rethrows a task error from a timer, so it is reported as uncaught",
-    ),
 }
