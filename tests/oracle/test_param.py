@@ -10,6 +10,7 @@ from typing import Any
 import pyfect as fx
 from pyfect import config as config_
 from pyfect import config_provider, layer, testing
+from pyfect import schema as S
 from pyfect.cli import Argument, Config, Flag, command, prompt
 from pyfect.cli import cli_error as CliError
 from pyfect.cli import param as Param
@@ -95,6 +96,44 @@ def test_registers_and_parses_the_alternate_flag_declared_by_or_else_result(env:
     assert [single.name for single in flag.param.singles()] == ["config", "config-url"]
     _, result = yield from flag.parse(flags(config_url=["https://example.com"]))
     assert result == Err("https://example.com")
+
+
+@testing.effect
+def test_reports_rejected_values_for_the_selected_alternative_flag(env: Services[Any]):
+    """reports rejected values for the selected alternative flag"""
+    port = Flag.integer("port").or_else(lambda: Flag.integer("listen-port"))
+
+    def positive(value: int) -> int:
+        if value > 0:
+            return value
+        raise ValueError(f"got {value}")
+
+    cases = [
+        (
+            port.filter(lambda p: p > 0, lambda p: f"Expected a positive port, got {p}"),
+            "Expected a positive port, got 0",
+        ),
+        (
+            port.map_try_catch(positive, lambda error: f"Expected a positive port, {error}"),
+            "Expected a positive port, got 0",
+        ),
+        (
+            port.with_schema(S.Int.check(S.is_greater_than(0))),
+            "Schema validation failed: Expected a value greater than 0",
+        ),
+    ]
+    for flag, message in cases:
+
+        class App(Config):
+            value = flag
+
+        run = command.run_with(command.make("app", App), version="1.0.0")
+        for args in (["--port", "0", "--listen-port", "5"], ["--listen-port", "0"]):
+            error = yield from run(args).flip()
+            assert isinstance(error, CliError.ShowHelp)
+            assert len(error.errors) == 1
+            assert isinstance(error.errors[0], CliError.ValidationError)
+            assert error.errors[0].message == message
 
 
 # --- optional ------------------------------------------------------------------------

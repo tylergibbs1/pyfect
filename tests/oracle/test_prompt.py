@@ -2,8 +2,10 @@
 
 Each test's docstring is the Effect test title. Prompts run on the
 ``MockTerminal`` port in ``_mock_terminal``; key presses queued before the
-prompt starts are read in order. ``Prompt.Date`` values are aware local
-datetimes where Effect has a JavaScript ``Date``.
+prompt starts are read in order. Effect 4.2's tests run on ``TestTerminal``
+(``testing.TestTerminal``), whose script ends; the tests ported with it use it.
+``Prompt.Date`` values are aware local datetimes where Effect has a JavaScript
+``Date``.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ from pyfect.cli.prompt import (
 from pyfect.file_system import FileInfo, FileSystem, FileType, NoopFileSystem, layer_noop
 from pyfect.queue import Queue
 from pyfect.terminal import QuitError, Terminal, TerminalService, UserInput
-from pyfect.testing import Services
+from pyfect.testing import Services, TestTerminal
 
 from ._mock_terminal import display_lines, input_key, input_text
 from ._mock_terminal import mock_terminal_layer as terminal_layer
@@ -55,6 +57,14 @@ test_layer = layer.merge(
     layer.succeed(PromptTheme, make_theme(colors=True)),
 )
 env = testing.layer_fixture(test_layer, scope="function")
+
+scripted_layer = layer.merge(
+    layer_noop(),
+    path.layer,
+    TestTerminal.layer(),
+    layer.succeed(PromptTheme, make_theme(colors=True)),
+)
+"""Effect 4.2's ``TestLayer``: a ``TestTerminal`` whose input ends with its script."""
 
 
 def strip_ansi(text: str) -> str:
@@ -1227,3 +1237,31 @@ def test_input_variant_exposes_the_input_field_with_user_input(env: Services[Env
     yield from input_key("y")
     yield from input_key("enter")
     assert (yield from prompt.run(custom)) == "xy"
+
+
+@testing.effect
+def test_list_preserves_an_empty_string_delimiter():
+    """Prompt.List / preserves an empty string delimiter"""
+
+    @fx.gen
+    def body():
+        yield from testing.input_text("hello\n")
+        result = yield from prompt.run(prompt.list_("Letters", delimiter=""))
+        assert result == ["h", "e", "l", "l", "o"]
+
+    yield from body.pipe(fx.provide(scripted_layer))
+
+
+@testing.effect
+def test_select_fails_with_quit_error_when_scripted_input_runs_out():
+    """Prompt.Select / fails with QuitError when scripted input runs out"""
+
+    @fx.gen
+    def body():
+        yield from testing.input_key("x")
+        error = yield from prompt.run(
+            prompt.select([Choice("Alpha", "alpha")], message="Pick")
+        ).flip()
+        assert isinstance(error, QuitError)
+
+    yield from body.pipe(fx.provide(scripted_layer))

@@ -24,6 +24,9 @@ take no real time::
   synchronously or on the running asyncio loop.
 - ``with_live``, ``TestClock.layer()``: the live clock inside a test, and a
   test clock inside any program.
+- ``TestTerminal``: a terminal reading scripted key presses (``input_text``, ``input_key``,
+  ``end_input``) and recording what is displayed (``terminal_output``); provide
+  ``TestTerminal.layer()``.
 - ``TestConsole``: a console recording every call; ``effect`` tests run
   with a fresh one, read back with ``log_lines``, ``error_lines``,
   ``warn_lines``, ``info_lines``, ``debug_lines`` and ``trace_lines``.
@@ -86,6 +89,14 @@ from pyfect.testing._runtime import (
 )
 from pyfect.testing._scheduler_rounds import SchedulerRounds, count_scheduler_rounds
 from pyfect.testing._schema import SchemaAsserts, SchemaCheck
+from pyfect.testing._terminal import (
+    TestTerminal,
+    end_input,
+    input_key,
+    input_text,
+    terminal_output,
+    test_terminal,
+)
 
 __all__ = [
     "Arbitrary",
@@ -104,6 +115,7 @@ __all__ = [
     "TestClock",
     "TestConsole",
     "TestDecorator",
+    "TestTerminal",
     "TestTimeoutError",
     "adjust",
     "assert_exit_fail",
@@ -116,9 +128,12 @@ __all__ = [
     "effect",
     "effect_fixture",
     "effect_prop",
+    "end_input",
     "error_lines",
     "flaky",
     "info_lines",
+    "input_key",
+    "input_text",
     "layer_fixture",
     "leave_out_host_freezes",
     "live",
@@ -130,9 +145,11 @@ __all__ = [
     "run_test_async_exit",
     "run_test_exit",
     "set_time",
+    "terminal_output",
     "test_clock",
     "test_clock_with",
     "test_console",
+    "test_terminal",
     "trace_lines",
     "warn_lines",
     "with_live",

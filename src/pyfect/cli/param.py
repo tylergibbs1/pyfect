@@ -29,6 +29,7 @@ from pyfect.cli.cli_error import (
     InvalidValue,
     MissingArgument,
     MissingOption,
+    ValidationError,
 )
 from pyfect.cli.primitive import FileFormat, PathType, Primitive
 from pyfect.cli.terminal_capabilities import TerminalCapabilities
@@ -475,8 +476,13 @@ def map_effect[X, A](
     return Transformed(param, make)
 
 
-def _invalid(single: Single[Any], value: object, expected: str) -> CliError:
-    return InvalidValue(single.name, _js_string(value), expected, single.kind)
+def _invalid(param: Param[Any], value: object, expected: str) -> CliError:
+    """An ``InvalidValue`` naming the tree's one flag or argument; a tree with alternatives
+    (``or_else``) can't say which one gave ``value``, so it is a ``ValidationError``."""
+    singles = extract_single_params(param)
+    if len(singles) != 1:
+        return ValidationError(expected)
+    return InvalidValue(singles[0].name, _js_string(value), expected, singles[0].kind)
 
 
 def _js_string(value: object) -> str:
@@ -488,13 +494,12 @@ def _js_string(value: object) -> str:
 def map_try_catch[X, A](
     param: Param[X], f: Callable[[X], A], on_error: Callable[[Exception], str]
 ) -> Param[A]:
-    single = get_underlying_single_or_throw(param)
 
     def apply(value: X) -> Effect[A, CliError, Environment]:
         try:
             return succeed(f(value))
         except Exception as error:
-            return fail(_invalid(single, value, on_error(error)))
+            return fail(_invalid(param, value, on_error(error)))
 
     return map_effect(param, apply)
 
@@ -506,7 +511,7 @@ def filter_map[X, A](
         result = f(value)
         if result is not None:
             return succeed(result.value)
-        return fail(_invalid(get_underlying_single_or_throw(param), value, on_none(value)))
+        return fail(_invalid(param, value, on_none(value)))
 
     return map_effect(param, apply)
 
@@ -686,17 +691,8 @@ def with_schema[A, B](param: Param[A], schema: Codec[B, A, Environment, object])
     decode = S.decode_unknown_effect(schema)
 
     def apply(value: A) -> Effect[B, CliError, Environment]:
-        single = get_underlying_single_or_throw(param)
         return decode(value).map_error(
-            lambda error: cast(
-                "CliError",
-                InvalidValue(
-                    single.name,
-                    _js_string(value),
-                    f"Schema validation failed: {error.message}",
-                    single.kind,
-                ),
-            )
+            lambda error: _invalid(param, value, f"Schema validation failed: {error.message}")
         )
 
     return map_effect(param, apply)

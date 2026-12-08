@@ -158,4 +158,11 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "records the declared path template only on the endpoint request",
         ),
     },
+    # An invalid primary value fails the parse instead of falling back to the alternate or its
+    # default, so input a CLI accepted before is rejected.
+    11527: {
+        "effect/test/cli/Param.test.ts": (
+            "orElse and orElseResult keep the primary error when the alternate is absent",
+        ),
+    },
 }

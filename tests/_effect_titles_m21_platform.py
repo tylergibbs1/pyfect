@@ -52,19 +52,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "falls back to a cancellable setTimeout (%o)",
         "rethrows a task error from a timer, so it is reported as uncaught",
     ),
-    "effect/test/TestTerminal.test.ts": (
-        "readLine returns scripted lines, then the partial line, then quits",
-        "open input waits for more input until endInput",
-        "input left unread by a closed reader goes to the next waiting reader",
-    ),
-    "effect/test/cli/Param.test.ts": (
-        "reports rejected values for the selected alternative flag",
-        "orElse and orElseResult keep the primary error when the alternate is absent",
-    ),
-    "effect/test/cli/Prompt.test.ts": (
-        "preserves an empty string delimiter",
-        "fails with QuitError when scripted input runs out",
-    ),
     "effect/test/cli/completions/completions.test.ts": (
         "--completions offers the active CliConfig.builtIns on every command",
         "offers a global flag spelling only where the parser resolves it to that flag",

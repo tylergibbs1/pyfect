@@ -233,7 +233,8 @@ def list_(
     validate: Validate[str] = succeed,
     theme: ThemeOptions | None = None,
 ) -> Prompt[list[str]]:
-    """``string``, split at ``delimiter``."""
-    separator = delimiter or ","
+    """``string``, split at ``delimiter``; an empty ``delimiter`` splits it into characters."""
     prompt = string(message, default=default, validate=validate, theme=theme)
-    return prompt.map(lambda text: text.split(separator))
+    if not delimiter:
+        return prompt.map(list)
+    return prompt.map(lambda text: text.split(delimiter))
