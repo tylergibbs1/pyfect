@@ -97,14 +97,19 @@ class MemoMap:
     last scope using it closes. ``fork`` gives a map that reuses this one's
     layers and keeps its own builds to itself."""
 
-    __slots__ = ("_entries", "_parent")
+    __slots__ = ("_entries", "_fresh", "_parent")
 
     def __init__(self, parent: MemoMap | None = None) -> None:
         self._parent = parent
+        self._fresh: frozenset[Layer[Any, Any, Any]] = frozenset()
         self._entries: dict[Layer[Any, Any, Any], _Entry] = {}
 
-    def fork(self) -> MemoMap:
-        return MemoMap(self)
+    def fork(self, *, fresh: Iterable[Layer[Any, Any, Any]] = ()) -> MemoMap:
+        """A child map that reuses this map's layers, except those in ``fresh``,
+        which it builds again (Effect's ``forkMemoMap`` with ``fresh``)."""
+        child = MemoMap(self)
+        child._fresh = frozenset(fresh)
+        return child
 
     def get[O, E, R](
         self, layer: Layer[O, E, R], scope: CloseableScope
@@ -116,7 +121,9 @@ class MemoMap:
         if entry is not None:
             entry.observe(scope)
             return entry.deferred.wait()
-        return self._parent.get(layer, scope) if self._parent is not None else None
+        if self._parent is None or layer in self._fresh:
+            return None
+        return self._parent.get(layer, scope)
 
     def get_or_else_memoize[O, E, R](
         self,
@@ -158,10 +165,11 @@ class CurrentMemoMap(Tag[MemoMap]):
     it, so layers built further out are reused."""
 
 
-def fork_or_create(ctx: Context) -> MemoMap:
-    """A fork of ``ctx``'s memo map, or a new map if it has none."""
+def fork_or_create(ctx: Context, *, fresh: Iterable[Layer[Any, Any, Any]] = ()) -> MemoMap:
+    """A fork of ``ctx``'s memo map (building ``fresh`` again), or a new map if
+    it has none."""
     found, current = ctx.lookup(CurrentMemoMap)
-    return current.fork() if found else MemoMap()
+    return current.fork(fresh=fresh) if found else MemoMap()
 
 
 class Layer(Generic[ROut_contra, E_co, RIn_co]):

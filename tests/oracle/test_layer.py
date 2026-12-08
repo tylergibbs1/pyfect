@@ -779,3 +779,29 @@ def test_with_parent_span_supports_data_last_usage_with_external_spans():
     ids = layer.effect(SpanId, ParentSpan().map(_span_name))
     context = yield from fx.scoped(ids.with_parent_span(parent).build())
     assert context.get(SpanId) == parent.span_id
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+@testing.effect
+def test_forked_memo_maps_build_fresh_layers_again_but_reuse_other_parent_layers():
+    """forked memo maps build fresh layers again but reuse other parent layers"""
+    log: list[str] = []
+    fresh_layer = make_layer1(log)
+    shared_layer = make_layer2(log)
+    parent = layer.MemoMap()
+    child = parent.fork(fresh=[fresh_layer])
+
+    scope1 = fx.CloseableScope()
+    scope2 = fx.CloseableScope()
+
+    yield from fresh_layer.build_with_memo_map(parent, scope1)
+    yield from shared_layer.build_with_memo_map(parent, scope1)
+    yield from fresh_layer.build_with_memo_map(child, scope2)
+    yield from shared_layer.build_with_memo_map(child, scope2)
+
+    yield from scope2.close(fx.Success(None))
+    yield from scope1.close(fx.Success(None))
+
+    assert log == [ACQUIRE1, ACQUIRE2, ACQUIRE1, RELEASE1, RELEASE2, RELEASE1]
