@@ -174,9 +174,12 @@ def _number(value: float) -> str:
         return ".nan"
     if math.isinf(value):
         return ".inf" if value > 0 else "-.inf"
-    if value == 0.0 and math.copysign(1.0, value) < 0:
+    text = js_number(value)
+    # JavaScript writes a whole float as an integer; a float stays a float here,
+    # so ``parse`` reads it back as one (``-0.0`` included).
+    if math.copysign(1.0, value) < 0 and value == 0.0:
         return "-0.0"
-    return js_number(value)
+    return text if any(char in text for char in ".e") else f"{text}.0"
 
 
 def _literal_block(text: str) -> tuple[str, list[str]] | None:

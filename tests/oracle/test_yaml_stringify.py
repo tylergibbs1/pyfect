@@ -18,6 +18,8 @@ from collections.abc import Callable
 from typing import Any, cast
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from pyfect.encoding import yaml
 from pyfect.encoding.encoding_error import EncodingError
@@ -395,3 +397,81 @@ def test_rejects_an_indent_that_is_not_a_positive_integer():
         result = yaml.stringify({"a": [1]}, indent=indent)
         assert isinstance(result, Err)
         assert "Indent must be a positive integer" in result.error.message
+
+
+_NUMBERS: list[object] = [1.0, -0.0, 0.0, 1e20, -3.0, 2.5, 1e21, 1e-7, math.inf, -math.inf]
+
+
+def _same_number(found: object, expected: object) -> bool:
+    if type(found) is not type(expected):
+        return False
+    if isinstance(expected, float) and isinstance(found, float):
+        return math.copysign(1.0, found) == math.copysign(1.0, expected) and found == expected
+    return found == expected
+
+
+def test_round_trips_floats_and_ints_keeping_their_type():
+    """(pyfect) a whole float prints as a float, so ``parse`` reads it back as a ``float``,
+    not an ``int`` (JavaScript has one number type; ``1.0`` prints as ``1`` in Effect)"""
+    values: list[object] = [*_NUMBERS, 0, 1, -1, 10**20]
+    parsed = cast("dict[str, list[object]]", _oracle(_printed({"x": values})))
+    assert all(map(_same_number, parsed["x"], values)), parsed
+    nan = cast("list[float]", _oracle(_printed([math.nan])))[0]
+    assert isinstance(nan, float)
+    assert math.isnan(nan)
+    assert _printed({"a": 1.0, "b": 1}) == "a: 1.0\nb: 1\n"
+
+
+def test_stringify_all_keeps_float_types():
+    """(pyfect) ``stringify_all`` prints whole floats as floats too"""
+    result = yaml.stringify_all([1.0, 1, {"x": 1e20}])
+    assert isinstance(result, Ok)
+    documents = [yaml.parse(text) for text in result.value.split("\n---\n")]
+    assert all(map(_same_number, documents[:2], [1.0, 1]))
+    assert _same_number(cast("dict[str, object]", documents[2])["x"], 1e20)
+
+
+def _identical(found: object, expected: object) -> bool:
+    """Equal with the same types all the way down, ``-0.0`` and ``nan`` included."""
+    if type(found) is not type(expected):
+        return False
+    if isinstance(expected, float):
+        found_float = cast("float", found)
+        if math.isnan(expected):
+            return math.isnan(found_float)
+        return _same_number(found_float, expected)
+    if isinstance(expected, list):
+        found_list = cast("list[object]", found)
+        expected_list = cast("list[object]", expected)
+        return len(found_list) == len(expected_list) and all(
+            map(_identical, found_list, expected_list)
+        )
+    if isinstance(expected, dict):
+        found_dict = cast("dict[str, object]", found)
+        expected_dict = cast("dict[str, object]", expected)
+        return found_dict.keys() == expected_dict.keys() and all(
+            _identical(found_dict[key], value) for key, value in expected_dict.items()
+        )
+    return found == expected
+
+
+_TEXT = st.text(st.characters(codec="utf-8", exclude_categories=("Cs",)), max_size=12)
+_SCALARS = (
+    st.none()
+    | st.booleans()
+    | st.integers(min_value=-(10**30), max_value=10**30)
+    | st.floats()
+    | _TEXT
+)
+_VALUES = st.recursive(
+    _SCALARS,
+    lambda inner: st.lists(inner, max_size=4) | st.dictionaries(_TEXT, inner, max_size=4),
+    max_leaves=12,
+)
+
+
+@given(_VALUES)
+@settings(max_examples=300, deadline=None)
+def test_parse_reads_back_what_stringify_prints(value: object):
+    """(pyfect) ``parse(stringify(value))`` is ``value``, with the same types"""
+    assert _identical(_oracle(_printed(value)), value)

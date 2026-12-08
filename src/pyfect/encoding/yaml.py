@@ -851,7 +851,8 @@ def stringify(value: object, /, *, indent: int = 2) -> Result[str, EncodingError
     dates such as ``2024-01-01``) and strings starting with ``---`` or ``...``
     are quoted too. Non-printable characters are escaped. A multiline string
     whose lines have no surrounding whitespace prints as a literal block
-    scalar. Non-finite floats print as ``.inf``, ``-.inf`` and ``.nan``.
+    scalar. Floats print as floats (``1.0``, not Effect's ``1``), so they
+    read back as ``float``; non-finite ones as ``.inf``, ``-.inf`` and ``.nan``.
 
     A value whose class has ``to_json`` prints as what it gives, as
     ``JSON.stringify``'s ``toJSON``. Any other value, a cycle, nesting past
