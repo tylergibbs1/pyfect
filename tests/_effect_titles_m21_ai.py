@@ -36,11 +36,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "lists and calls caller-specific tools from a tool source across overlapping requests",
     ),
     "effect/test/ai/McpServer/McpServer.test.ts": (
-        "evicts the least recently used idle HTTP session when maxSessions is reached",
-        "keeps an HTTP session with an in-flight stream alive past maxSessions until the stream completes",  # noqa: E501
-        "validates maxSessions and accepts unbounded",
-        "protects a newly initialized HTTP session until its initialize response completes",
-        "does not pin a legacy HTTP session from a stateless subscription carrying its session header",  # noqa: E501
         "applies static precedence, owns routing, and per-request listing",
         "advertises tools capability, runs middleware and allowlist visibility, and maps errors",
         "wrapped services share server state and intercept tool sources",

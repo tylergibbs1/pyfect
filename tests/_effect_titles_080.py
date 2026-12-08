@@ -180,6 +180,18 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "records the declared path template only on the endpoint request",
         ),
     },
+    # layer_http's max_sessions (default 1000) answers an initialize past the cap with a 503;
+    # Effect's maxSessions (default 10_000, or "unbounded") evicts the least recently used
+    # idle session instead, whose id then gets a 404.
+    11310: {
+        "effect/test/ai/McpServer/McpServer.test.ts": (
+            "evicts the least recently used idle HTTP session when maxSessions is reached",
+            "keeps an HTTP session with an in-flight stream alive past maxSessions until the stream completes",  # noqa: E501
+            "validates maxSessions and accepts unbounded",
+            "protects a newly initialized HTTP session until its initialize response completes",
+            "does not pin a legacy HTTP session from a stateless subscription carrying its session header",  # noqa: E501
+        ),
+    },
     # An invalid primary value fails the parse instead of falling back to the alternate or its
     # default, so input a CLI accepted before is rejected.
     11527: {
