@@ -19,6 +19,7 @@ import pyfect as fx
 from pyfect import testing
 from pyfect.duration import seconds
 from pyfect.scheduler import CurrentScheduler, MixedScheduler
+from pyfect.tracer import CurrentTracer, Ended, NativeSpan, SpanRequest, Started, Tracer
 
 from ._task_queue import TaskQueue
 
@@ -547,3 +548,87 @@ def test_admits_a_queued_zero_permit_waiter_after_exhausting_the_release_budget(
     yield from fx.sync(run_all)
     assert (yield from sem.take_if_available(1))
     assert not (yield from sem.take_if_available(1))
+
+
+# --- Effect 4.2.1 -------------------------------------------------------------------------
+
+
+def test_is_semaphore_accepts_a_semaphore_and_rejects_a_partitioned_semaphore():
+    """isSemaphore accepts a Semaphore and rejects a PartitionedSemaphore"""
+    assert isinstance(fx.Semaphore(1), fx.Semaphore)
+    assert not isinstance(fx.PartitionedSemaphore[str](1), fx.Semaphore)
+
+
+def _record_spans[A, E](eff: fx.Effect[A, E], spans: list[NativeSpan]) -> fx.Effect[A, E]:
+    def span(request: SpanRequest) -> NativeSpan:
+        made = NativeSpan(request)
+        spans.append(made)
+        return made
+
+    return eff.pipe(fx.provide_service(CurrentTracer, Tracer.make(span)))
+
+
+@testing.effect
+def test_traces_only_the_queued_wait_leaving_the_body_in_the_caller_span():
+    """traces only the queued wait, leaving the body in the caller span"""
+    spans: list[NativeSpan] = []
+
+    @fx.gen
+    def program():
+        caller = yield from fx.current_span()
+        sem = yield from fx.Semaphore.make(1)
+        yield from sem.with_permits_traced(fx.void, "wait")
+        assert spans == []
+
+        @fx.gen
+        def body():
+            assert isinstance(spans[0].status, Ended)
+            assert (yield from fx.current_span()) is caller
+
+        yield from sem.take(1)
+        waiter = yield from sem.with_permits_traced(body, "wait").fork(start_immediately=True)
+        assert [span.name for span in spans] == ["wait"]
+        assert spans[0].parent is caller
+        assert isinstance(spans[0].status, Started)
+        yield from sem.release(1)
+        yield from waiter.join()
+
+    yield from _record_spans(program, spans).with_span("caller")
+
+
+@testing.effect
+def test_ends_an_interrupted_wait_without_leaking_permits():
+    """ends an interrupted wait without leaking permits"""
+    spans: list[NativeSpan] = []
+
+    @fx.gen
+    def program():
+        sem = yield from fx.Semaphore.make(1)
+        yield from sem.take(1)
+        waiter = yield from sem.with_permits_traced(fx.void, "wait").fork(start_immediately=True)
+        yield from waiter.interrupt()
+        status = spans[0].status
+        assert isinstance(status, Ended)
+        assert isinstance(status.exit, fx.Failure)
+        assert status.exit.cause.has_interrupts
+        assert (yield from sem.release(1)) == 1
+
+    yield from _record_spans(program, spans)
+
+
+@testing.effect
+def test_a_tracer_that_raises_leaves_no_request_queued():
+    """pyfect: a raising tracer fails the traced wait as a defect, and a later request is
+    not stuck behind a request nobody waits on."""
+
+    def span(request: SpanRequest) -> NativeSpan:
+        raise RuntimeError("tracer down")
+
+    sem = yield from fx.Semaphore.make(1)
+    yield from sem.take(1)
+    traced = sem.with_permits_traced(fx.void, "wait")
+    ex = yield from traced.pipe(fx.provide_service(CurrentTracer, Tracer.make(span))).exit()
+    assert isinstance(ex, fx.Failure)
+    assert ex.cause.has_dies
+    yield from sem.release(1)
+    assert (yield from sem.take(1).timeout_option("1 second")) is not None

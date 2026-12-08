@@ -265,16 +265,19 @@ class _Callback[A, E, R](Effect[A, E, R]):
     """Suspend the fiber until ``register``'s resume callback is called.
 
     ``register`` may return a canceler effect, run if the fiber is
-    interrupted while waiting.
+    interrupted while waiting. ``blocked_on`` is what a supervisor is told
+    the parked fiber waits on (Effect's ``blockedOn``): the wait primitive,
+    or ``None`` for an untracked outside wait.
     """
 
-    __slots__ = ("register",)
+    __slots__ = ("blocked_on", "register")
 
-    def __init__(self, register: Register[A, E, R]) -> None:
+    def __init__(self, register: Register[A, E, R], blocked_on: object | None = None) -> None:
         self.register = register
+        self.blocked_on = blocked_on
 
     def _step(self, fiber: Fiber[Any, Any]) -> Step:
-        return fiber._suspend(self.register)
+        return fiber._suspend(self.register, self.blocked_on)
 
 
 @final

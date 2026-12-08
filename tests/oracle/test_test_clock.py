@@ -17,13 +17,14 @@ of a context; pyfect contexts have no JSON form).
 """
 
 import math
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 
 import pyfect as fx
 from pyfect import testing
 from pyfect.duration import nanos, seconds, to_millis
+from pyfect.supervisor import CurrentSupervisor
 from pyfect.testing import TestClock
 
 HOUR = 3600.0
@@ -338,3 +339,36 @@ def test_adjust_waits_for_woken_fibers_when_the_advancing_fiber_yields_on_its_op
 def test_layer_can_adjust_when_provided_without_an_ambient_scope() -> None:
     """TestClock.test.ts "layer - can adjust when provided without an ambient Scope"."""
     fx.run_blocking(testing.adjust("1 second").pipe(fx.provide(TestClock.layer())))
+
+
+class _Starts:
+    """A supervisor recording the fibers that start."""
+
+    def __init__(self) -> None:
+        self.started: list[fx.Fiber[Any, Any]] = []
+
+    def on_start(self, fiber: fx.Fiber[Any, Any], parent: fx.Fiber[Any, Any] | None, /) -> None:
+        self.started.append(fiber)
+
+    def on_end(self, fiber: fx.Fiber[Any, Any], exit: fx.Exit[Any, Any], /) -> None:
+        pass
+
+    def on_block(self, fiber: fx.Fiber[Any, Any], blocked_on: object | None, /) -> None:
+        pass
+
+    def on_unblock(self, fiber: fx.Fiber[Any, Any], /) -> None:
+        pass
+
+
+@testing.effect
+def test_a_tests_supervisor_never_sees_the_warning_timer():
+    """TestClock.test.ts "observed by a Supervisor - a test's Supervisor never sees the warning timer"."""  # noqa: E501
+    starts = _Starts()
+    sleeper = yield from (
+        fx.sleep("1 minute")
+        .fork(start_immediately=True)
+        .pipe(fx.provide_service(CurrentSupervisor, starts))
+    )
+    yield from testing.adjust("1 minute")
+    yield from sleeper.join()
+    assert starts.started == [sleeper]

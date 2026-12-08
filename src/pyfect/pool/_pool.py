@@ -467,7 +467,7 @@ class Pool[A = Unsubscripted, E = Never]:
                 return None
             return _Sync(lambda: self._cancel(waiter))
 
-        return _Callback(register)
+        return _Callback(register, self)
 
     def _cancel(self, waiter: Waiter) -> None:
         with self.state.lock:

@@ -1263,6 +1263,22 @@ def check_semaphore(sem: fx.Semaphore) -> None:
         fx.Effect[fx.Some[int] | None, NotFound, Port],
     )
     assert_type(nf_or_port().pipe(sem.with_permits), fx.Effect[int, NotFound, Port])
+    assert_type(sem.with_permits_traced(nf_or_port(), "wait"), fx.Effect[int, NotFound, Port])
+    assert_type(nf_or_port().with_supervisor(_NoSupervisor()), fx.Effect[int, NotFound, Port])
+
+
+class _NoSupervisor:
+    def on_start(self, fiber: fx.Fiber[Any, Any], parent: fx.Fiber[Any, Any] | None, /) -> None:
+        pass
+
+    def on_end(self, fiber: fx.Fiber[Any, Any], exit: fx.Exit[Any, Any], /) -> None:
+        pass
+
+    def on_block(self, fiber: fx.Fiber[Any, Any], blocked_on: object | None, /) -> None:
+        pass
+
+    def on_unblock(self, fiber: fx.Fiber[Any, Any], /) -> None:
+        pass
 
 
 def check_partitioned_semaphore(

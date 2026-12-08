@@ -68,28 +68,9 @@ TITLES: dict[str, tuple[str, ...]] = {
     "effect/test/Schedule.test.ts": (
         "min - keeps a completed %s child inactive for the current run",
     ),
-    "effect/test/Semaphore.test.ts": (
-        "isSemaphore accepts a Semaphore and rejects a PartitionedSemaphore",
-        "traces only the queued wait, leaving the body in the caller span",
-        "ends an interrupted wait without leaking permits",
-    ),
     "effect/test/Stream.test.ts": ("throttleEnforce - ignores wall clock rollback",),
-    "effect/test/Supervisor.test.ts": (
-        "a fork reports the forker as parent before the forker continues, and a root fiber has none",  # noqa: E501
-        "a wait that completes at once, or a yield, does not block",
-        "a blocked fiber unblocks when its wait completes or it is interrupted",
-        "a fiber keeps its first Supervisor when its context changes, and its forks take the new one",  # noqa: E501
-        "a Deferred wait reports the Deferred",
-        "a race reports the Set of fibers it forked",
-        "a transaction that retries reports the TxRefs it read",
-        "Effect.callback reports its blockedOn option, or undefined without one",
-        "combine calls each Supervisor once, outer first, even when the combinations overlap",
-        "Supervisor.layer adds to the Supervisor in place, unless it is already there",
-        "Effect.withSupervisor observes its own child fiber and what it forks, and returns the result",  # noqa: E501
-    ),
     "effect/test/TestClock.test.ts": (
         "stateUnsafe lists the pending sleeps soonest first, with the Latch each sleeper blocks on",
-        "a test's Supervisor never sees the warning timer",
     ),
     "effect/test/Tracer.test.ts": (
         "ends its span under the caller's tracer context and restores the caller's frame",

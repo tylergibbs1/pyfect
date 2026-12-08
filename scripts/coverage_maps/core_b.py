@@ -1,7 +1,7 @@
 """Effect core B: concurrency, resources and runtime entry. ``Effect.ts``
 itself is in core A (every export); this cluster covers the modules around
 it: Scope, Layer, Context, ManagedRuntime, Fiber, References, Scheduler,
-Semaphore, Latch and Runtime."""
+Semaphore, Latch, Supervisor and Runtime."""
 
 from api_coverage import Cluster, Module
 
@@ -129,6 +129,12 @@ LATCH = Module(
     pythonic={"isLatch": (ISINSTANCE, "`isinstance(x, Latch)`")},
 )
 
+SUPERVISOR = Module(
+    "Supervisor",
+    "effect/src/Supervisor.ts",
+    ("pyfect.supervisor",),
+)
+
 RUNTIME = Module(
     "Runtime",
     "effect/src/Runtime.ts",
@@ -143,7 +149,7 @@ RUNTIME = Module(
 CLUSTER = Cluster(
     "core-b",
     "Effect core B (Scope, Layer, Context, ManagedRuntime, Fiber, References, Scheduler,"
-    " Semaphore, Latch, Runtime)",
+    " Semaphore, Latch, Supervisor, Runtime)",
     (
         SCOPE,
         LAYER,
@@ -154,6 +160,7 @@ CLUSTER = Cluster(
         SCHEDULER,
         SEMAPHORE,
         LATCH,
+        SUPERVISOR,
         RUNTIME,
     ),
 )

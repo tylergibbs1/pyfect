@@ -43,6 +43,7 @@ from pyfect.encoding import tar
 from pyfect.encoding import zip as encoding_zip
 from pyfect.pull import catch_done
 from pyfect.scheduler import BACKGROUND, Cancel, Scheduler, Task
+from pyfect.tracer import CurrentTracer, Ended, NativeSpan, SpanRequest, Tracer
 
 _BUDGETS = (1, 2, 3, 31, 32, 33)
 _PREFIXES = range(36)
@@ -385,6 +386,44 @@ def _semaphore_case(*, parked: bool) -> _Case:
     return _Case(setup, op, check, wake)
 
 
+def _semaphore_traced_case(*, parked: bool) -> _Case:
+    """``with_permits_traced``: the permits come back however the op ends, the
+    body ran at most once, and the wait's span, if one was made, has ended."""
+
+    def setup() -> fx.Effect[tuple[fx.Semaphore, list[NativeSpan]]]:
+        made = fx.Semaphore.make(1)
+        sem = made.tap(lambda s: s.take(1)) if parked else made
+        return sem.map(lambda s: (s, list[NativeSpan]()))
+
+    def op(state: tuple[fx.Semaphore, list[NativeSpan]], seen: list[Any]) -> fx.Effect[Any]:
+        sem, spans = state
+
+        def span(request: SpanRequest) -> NativeSpan:
+            made = NativeSpan(request)
+            spans.append(made)
+            return made
+
+        traced = sem.with_permits_traced(_ran(seen), "wait")
+        return traced.pipe(fx.provide_service(CurrentTracer, Tracer.make(span)))
+
+    def check(
+        state: tuple[fx.Semaphore, list[NativeSpan]], seen: list[Any]
+    ) -> fx.Effect[str | None]:
+        sem, spans = state
+        open_spans = [span for span in spans if not isinstance(span.status, Ended)]
+
+        def verdict(free: int) -> str | None:
+            kept = free == 1 and len(seen) <= 1 and not open_spans
+            return None if kept else f"free {free}, saw {seen}, open spans {open_spans}"
+
+        return sem.available.map(verdict)
+
+    def wake(state: tuple[fx.Semaphore, list[NativeSpan]]) -> fx.Effect[Any]:
+        return _once_parked(state[0].release(1)) if parked else fx.void
+
+    return _Case(setup, op, check, wake)
+
+
 def _semaphore_take_scoped_case(*, parked: bool) -> _Case:
     """Permits taken are held by the scope's finalizer; an interrupted take holds none."""
 
@@ -639,6 +678,8 @@ _CASES: dict[str, _Case] = {
     "ai budget request reservation": _budget_case("request"),
     "semaphore.take (free)": _semaphore_case(parked=False),
     "semaphore.take (woken)": _semaphore_case(parked=True),
+    "semaphore.with_permits_traced (free)": _semaphore_traced_case(parked=False),
+    "semaphore.with_permits_traced (woken)": _semaphore_traced_case(parked=True),
     "semaphore.take_scoped (free)": _semaphore_take_scoped_case(parked=False),
     "semaphore.take_scoped (woken)": _semaphore_take_scoped_case(parked=True),
     "partitioned_semaphore.take (free)": _partitioned_semaphore_case(parked=False),

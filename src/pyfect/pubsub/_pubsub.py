@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any, Never, overload
+from typing import Any, Never, cast, overload
 
 from pyfect._core import Effect, _Gen, _Succeed, _Suspend, _Sync, _WithFiber
 from pyfect._fiber import Fiber
@@ -107,9 +107,7 @@ class PubSub[A = Unsubscripted]:
                 if hub.atomic.publish(value):
                     hub.complete_subscribers()
                     return _TRUE
-            return hub.strategy.handle_surplus(
-                hub.atomic, hub.subscribers, [value], hub.is_shutdown_now, hub.ended_now
-            )
+            return self._handle_surplus([value])
 
         return _Suspend(run)
 
@@ -136,11 +134,28 @@ class PubSub[A = Unsubscripted]:
                 hub.complete_subscribers()
             if not surplus:
                 return _TRUE
-            return hub.strategy.handle_surplus(
-                hub.atomic, hub.subscribers, surplus, hub.is_shutdown_now, hub.ended_now
-            )
+            return self._handle_surplus(surplus)
 
         return _Suspend(run)
+
+    def _handle_surplus(self, elements: Iterable[A]) -> Effect[bool]:
+        """The strategy's ``handle_surplus``. The built-in back pressure also
+        gets this hub as the ``owner`` its publishers block on; a user
+        strategy keeps the signature it was written against."""
+        hub = self._hub
+        strategy = hub.strategy
+        if type(strategy).handle_surplus is BackPressureStrategy[Any].handle_surplus:
+            return cast("BackPressureStrategy[A]", strategy).handle_surplus(
+                hub.atomic,
+                hub.subscribers,
+                elements,
+                hub.is_shutdown_now,
+                hub.ended_now,
+                owner=self,
+            )
+        return strategy.handle_surplus(
+            hub.atomic, hub.subscribers, elements, hub.is_shutdown_now, hub.ended_now
+        )
 
     def end(self, value: A) -> Effect[bool]:
         """Publish nothing more. Subscribers take what they have not read,
@@ -207,7 +222,7 @@ class PubSub[A = Unsubscripted]:
 
     def await_shutdown(self) -> Effect[None]:
         """Wait until the hub is shut down."""
-        return _Suspend(lambda: self._hub.shutdown_waiters.wait(self.is_shutdown_unsafe))
+        return _Suspend(lambda: self._hub.shutdown_waiters.wait(self.is_shutdown_unsafe, self))
 
     def size(self) -> Effect[int]:
         """How many messages are stored unread (0 once shut down)."""

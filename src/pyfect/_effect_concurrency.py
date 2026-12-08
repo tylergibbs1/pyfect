@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Never
+from typing import TYPE_CHECKING, Any, Never
 
 from pyfect import _core
 from pyfect._effect_args import require_effect
@@ -15,6 +15,7 @@ from pyfect.duration import Input as DurationInput
 if TYPE_CHECKING:
     from pyfect._core import Effect
     from pyfect._fiber import Fiber, Uninterruptible
+    from pyfect._supervisor_ref import Supervisor
     from pyfect.errors import TimeoutException
     from pyfect.option import Option
     from pyfect.scope import CloseableScope, Scope
@@ -88,6 +89,28 @@ class ConcurrencyMethods(EffectBase[A_co, E_co, R_co]):
         from pyfect._fiber_all import await_all_children
 
         return await_all_children(as_effect(self))
+
+    def with_supervisor(self, supervisor: Supervisor) -> Effect[A_co, E_co, R_co]:
+        """Run this effect in a new child fiber whose context adds
+        ``supervisor`` to the supervisor in place, and join it. The region's
+        own fiber is observed as well as everything it forks: inside,
+        ``Fiber.get_current()`` is the child, and a supervisor already in
+        place sees the caller block on it."""
+        from pyfect._supervisor_ref import CurrentSupervisor
+        from pyfect.supervisor import combine
+
+        inner = as_effect(self)
+
+        def body(fiber: Fiber[Any, Any]) -> Effect[A_co, E_co, R_co]:
+            current = fiber.get_ref(CurrentSupervisor)
+            installed = supervisor if current is None else combine(current, supervisor)
+            fork: Effect[Fiber[A_co, E_co], Never, R_co] = _core._Locally(
+                inner.fork(start_immediately=True, uninterruptible="inherit"),
+                lambda ctx: ctx.add(CurrentSupervisor, installed),
+            )
+            return fork.flat_map(lambda child: child.join().on_interrupt(child.interrupt()))
+
+        return _core._WithFiber(body)
 
     def race[B, E2 = Never, R2 = Never](
         self, that: Effect[B, E2, R2]

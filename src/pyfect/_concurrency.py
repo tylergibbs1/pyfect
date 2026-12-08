@@ -118,6 +118,9 @@ def _race(effects: list[Effect[Any, Any, Any]], *, first_exit_wins: bool) -> Eff
 
     def body(parent: Fiber[Any, Any]) -> Effect[Any, Any, Any]:
         fibers: list[Fiber[Any, Any]] = []
+        # The racers still running: what a supervisor is told the race
+        # blocks on (Effect's ``fibers`` set).
+        running: set[Fiber[Any, Any]] = set()
 
         def register(resume: Callable[[Effect[Any, Any, Any]], None]) -> None:
             remaining = len(effects)
@@ -144,6 +147,8 @@ def _race(effects: list[Effect[Any, Any, Any]], *, first_exit_wins: bool) -> Eff
                 # interrupts it; building it (the runtime metrics hook) can
                 # settle the race too, and then it never runs.
                 fibers.append(fiber)
+                running.add(fiber)
+                fiber.add_observer_unsafe(lambda _: running.discard(fiber))
                 fiber.add_observer_unsafe(observer)
                 return not decided
 
@@ -166,7 +171,7 @@ def _race(effects: list[Effect[Any, Any, Any]], *, first_exit_wins: bool) -> Eff
             return _run_finalizer(interrupt_all(live), ex)
 
         parent._push(_OnExit(_VOID, stop_losers))
-        return _Callback(register)
+        return _Callback(register, running)
 
     return _WithFiber(body)
 

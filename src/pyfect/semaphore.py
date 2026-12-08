@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Never
+from typing import TYPE_CHECKING, Any, Never, Unpack
 
 from pyfect._core import (
     WOKEN,
@@ -26,14 +26,16 @@ from pyfect._effect_base import Frame, Step
 from pyfect._fiber import current_fiber
 from pyfect._primitives import _OnExit
 from pyfect._waiters import of_this_run, wake_soon
+from pyfect.exit import Exit, Failure, Success
 from pyfect.option import Option, Some
 from pyfect.scope import CloseableScope, Scope
 
 if TYPE_CHECKING:
     from pyfect._fiber import Fiber
-    from pyfect.exit import Exit
+    from pyfect.tracer._model import SpanOptions
 
 _VOID: Effect[None] = _Succeed(None)
+_ACQUIRED: Exit[None, Never] = Success(None)
 
 
 class _Waiter:
@@ -53,9 +55,10 @@ class _Turn(Frame):
     """Below a parked request. When resumed, the request takes its permits
     if it is now the first queued request that fits, in this same step
     (handed on with ``run_known``), else it parks again; however the wait ends otherwise
-    (an interrupt), the request leaves the queue."""
+    (an interrupt), the request leaves the queue. ``end_span`` ends the
+    wait's span (``with_permits_traced``) in the step the wait ends."""
 
-    __slots__ = ("restore", "semaphore", "then", "waiter")
+    __slots__ = ("end_span", "restore", "semaphore", "then", "waiter")
 
     def __init__(
         self,
@@ -63,28 +66,37 @@ class _Turn(Frame):
         waiter: _Waiter,
         restore: Restore,
         then: Callable[[], Effect[Any, Any, Any]],
+        end_span: Callable[[Exit[Any, Any]], None] | None,
     ) -> None:
         self.semaphore = semaphore
         self.waiter = waiter
         self.restore = restore
         self.then = then
+        self.end_span = end_span
 
     def _on_success(self, value: Any, fiber: Fiber[Any, Any]) -> Step:
         semaphore = self.semaphore
         with semaphore._lock:
             if semaphore._first_available() is not self.waiter:
                 fiber._push(self)
-                return self.restore(_Callback(semaphore._park(self.waiter)))
+                return self.restore(_Callback(semaphore._park(self.waiter), semaphore))
             semaphore._taken += self.waiter.n
             woken = semaphore._leave(self.waiter)
         _resume_all(woken)
-        return run_known(self.then())
+        # As Effect: claim, guard the permits (``then``), then end the span,
+        # in one step, so no yield lengthens the span.
+        acquired = self.then()
+        if self.end_span is not None:
+            self.end_span(_ACQUIRED)
+        return run_known(acquired)
 
     def _on_failure(self, cause: Any, fiber: Fiber[Any, Any]) -> Step:
         semaphore = self.semaphore
         with semaphore._lock:
             woken = semaphore._leave(self.waiter)
         _resume_all(woken)
+        if self.end_span is not None:
+            self.end_span(Failure(cause))
         return super()._on_failure(cause, fiber)
 
 
@@ -92,9 +104,11 @@ class _Take(Effect[Any, Any, Any]):
     """Take ``n`` permits and continue with ``then()`` in the same step, or
     queue a request, install its ``_Turn`` and park, also in one step, so no
     interrupt can leave a request queued with nobody waiting on it.
-    ``restore`` makes only the park interruptible."""
+    ``restore`` makes only the park interruptible. With ``trace``, a queued
+    request makes a span of that name and options, ended when the wait
+    ends."""
 
-    __slots__ = ("n", "restore", "semaphore", "then")
+    __slots__ = ("n", "restore", "semaphore", "then", "trace")
 
     def __init__(
         self,
@@ -102,11 +116,13 @@ class _Take(Effect[Any, Any, Any]):
         n: int,
         restore: Restore,
         then: Callable[[], Effect[Any, Any, Any]],
+        trace: tuple[str, SpanOptions] | None = None,
     ) -> None:
         self.semaphore = semaphore
         self.n = n
         self.restore = restore
         self.then = then
+        self.trace = trace
 
     def _step(self, fiber: Fiber[Any, Any]) -> Step:
         semaphore = self.semaphore
@@ -119,8 +135,24 @@ class _Take(Effect[Any, Any, Any]):
                 waiter = semaphore._queue(n)
         if waiter is None:
             return run_known(self.then())
-        fiber._push(_Turn(semaphore, waiter, self.restore, self.then))
-        return self.restore(_Callback(semaphore._park(waiter)))
+        turn = _Turn(semaphore, waiter, self.restore, self.then, None)
+        fiber._push(turn)
+        if self.trace is not None:
+            # With the turn on the stack: a tracer that raises takes the request out.
+            turn.end_span = _wait_span(fiber, *self.trace)
+        return self.restore(_Callback(semaphore._park(waiter), semaphore))
+
+
+def _wait_span(
+    fiber: Fiber[Any, Any], name: str, options: SpanOptions
+) -> Callable[[Exit[Any, Any]], None]:
+    """A span of the fiber's, started now; what ends it."""
+    from pyfect.clock import Clock
+    from pyfect.tracer._refs import TracerTimingEnabled
+    from pyfect.tracer._spans import _SpanEnder, make_span_unsafe
+
+    span = make_span_unsafe(fiber, name, options)
+    return _SpanEnder(span, fiber.get_ref(Clock), fiber.get_ref(TracerTimingEnabled))
 
 
 def _as_is[A, E, R](effect: Effect[A, E, R]) -> Effect[A, E, R]:
@@ -227,16 +259,30 @@ class Semaphore:
         Only the wait is interruptible: once taken, the permits are guarded
         in the same step."""
         require_effect(eff, "eff")
+        return self._with_permits(eff, n, None)
 
+    def _with_permits[A, E, R](
+        self, eff: Effect[A, E, R], n: int, trace: tuple[str, SpanOptions] | None
+    ) -> Effect[A, E, R]:
         def body(restore: Restore) -> Effect[A, E, R]:
             def released(ex: Exit[A, E]) -> Effect[A, E]:
                 # Effect's ``OnExit`` with no finalizer effect: the exit, an op.
                 self._release(n)
                 return _FromExit(ex)
 
-            return self._take_then(n, restore, lambda: _OnExit(restore(eff), released))
+            return _Take(self, n, restore, lambda: _OnExit(restore(eff), released), trace)
 
         return uninterruptible_mask(body)
+
+    def with_permits_traced[A, E, R](
+        self, eff: Effect[A, E, R], span_name: str, n: int = 1, **options: Unpack[SpanOptions]
+    ) -> Effect[A, E, R]:
+        """``with_permits``, tracing only the wait for the permits: a child
+        span named ``span_name`` is made only if the request has to queue. It
+        ends when the permits are taken or the wait is interrupted, and never
+        wraps ``eff``, which runs in the caller's span."""
+        require_effect(eff, "eff")
+        return self._with_permits(eff, n, (span_name, options))
 
     def with_permits_if_available[A, E, R](
         self, eff: Effect[A, E, R], n: int = 1

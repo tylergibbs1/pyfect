@@ -119,8 +119,9 @@ class WaitList:
         # has no waiter of another run to wake now, and skips looking for one.
         self._run: object = _MIXED
 
-    def wait(self, ready: Callable[[], bool]) -> Effect[None]:
-        """Park until notified, or not at all if ``ready()`` already holds."""
+    def wait(self, ready: Callable[[], bool], blocked_on: object) -> Effect[None]:
+        """Park until notified, or not at all if ``ready()`` already holds. A
+        supervisor is told the fiber blocks on ``blocked_on``, the primitive."""
 
         def register(resume: Callable[[Effect[None]], None]) -> Effect[None] | None:
             from pyfect._fiber import current_fiber
@@ -139,7 +140,7 @@ class WaitList:
                 self._waiters.append(waiter)
             return _Sync(lambda: self._discard(waiter))
 
-        return _Callback(register)
+        return _Callback(register, blocked_on)
 
     def notify_ready(self) -> None:
         """Wake, in order, each waiter whose condition holds when its turn

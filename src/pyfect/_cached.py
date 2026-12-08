@@ -105,7 +105,7 @@ class _Cache[A, E, R]:
             if self.exit is not None and (clock.monotonic_nanos_unsafe() < self.expires_at):
                 return _FromExit(self.exit)
             self.exit = None
-            run = _Run(Fiber(fiber._run_scheduler, fiber._context, None))
+            run = _Run(Fiber(fiber._run_scheduler, fiber._context, None, forked_by=fiber))
             self.current = run
             joined = self._join(fiber, run)
         # Started at once, as in Effect: it runs right after this fiber parks.

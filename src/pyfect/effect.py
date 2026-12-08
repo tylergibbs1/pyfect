@@ -199,12 +199,18 @@ def suspend[A, E = Never, R = Never](thunk: Callable[[], Effect[A, E, R]]) -> Ef
 
 def callback[A, E = Never, R = Never](
     register: Callable[[Callable[[Effect[A, E, R]], None]], Effect[object, Never, R] | None],
+    *,
+    blocked_on: object | None = None,
 ) -> Effect[A, E, R]:
     """Wrap a callback-based API. ``register`` receives ``resume``; call it
     once, from any thread, with the effect to continue with. Return an
     effect to run if the fiber is interrupted while waiting, or ``None``.
+
+    Pass ``blocked_on`` when only the program itself can complete the wait,
+    as in a custom synchronization primitive: a ``Supervisor`` receives it
+    in ``on_block`` while the fiber waits, and ``None`` without it.
     """
-    return _Callback(register)
+    return _Callback(register, blocked_on)
 
 
 def while_loop[A, E = Never, R = Never](
@@ -400,7 +406,10 @@ def _blocking[A, E](thunk: Callable[[], A], catch: Callable[[Exception], E] | No
     return os_wait(register, waits_for="work")
 
 
-never: Effect[Never] = _Callback(lambda _resume: None)
+_never: _Callback[Never, Never, Never] = _Callback(lambda _resume: None)
+# A fiber blocked on ``never`` tells its supervisor it waits on ``never`` itself.
+_never.blocked_on = _never
+never: Effect[Never] = _never
 """Never completes. Can be interrupted."""
 
 void: Effect[None] = _Succeed(None)

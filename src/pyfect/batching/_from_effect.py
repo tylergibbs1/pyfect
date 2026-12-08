@@ -18,6 +18,9 @@ from pyfect.exit import Exit, Failure, Success
 def from_effect[Q, E](f: Callable[[Entry[Q]], Effect[object, E]]) -> RequestResolver[Q, E]:
     def run_all(entries: Sequence[Entry[Q]]) -> Effect[None, E]:
         def body(parent: Fiber[Any, Any]) -> Effect[None, E]:
+            # What a supervisor is told the batch blocks on, as Effect's.
+            fibers: set[Fiber[Any, Any]] = set()
+
             def register(resume: Callable[[Effect[None]], None]) -> None:
                 remaining = len(entries)
                 for entry in entries:
@@ -28,6 +31,7 @@ def from_effect[Q, E](f: Callable[[Entry[Q]], Effect[object, E]]) -> RequestReso
                         daemon=False,
                         start_immediately=True,
                     )
+                    fibers.add(child)
 
                     def observe(ex: Exit[Any, Any], entry: Entry[Any] = entry) -> None:
                         nonlocal remaining
@@ -38,7 +42,7 @@ def from_effect[Q, E](f: Callable[[Entry[Q]], Effect[object, E]]) -> RequestReso
 
                     child.add_observer_unsafe(observe)
 
-            return _Callback(register)
+            return _Callback(register, fibers)
 
         return _WithFiber(body)
 

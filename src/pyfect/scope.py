@@ -543,7 +543,9 @@ def fork_in[A, E, R](
 
     def body(parent: Fiber[Any, Any]) -> Effect[Fiber[A, E]]:
         if scope._closed is not None:
-            unstarted: Fiber[A, E] = Fiber(parent._run_scheduler, parent._context, None)
+            unstarted: Fiber[A, E] = Fiber(
+                parent._run_scheduler, parent._context, None, forked_by=parent
+            )
             unstarted.interrupt_as_unsafe(
                 parent.id, closed("Scope", parent._interruptor_annotations())
             )

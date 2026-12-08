@@ -148,6 +148,7 @@ _EFFECT_METHODS: dict[str, Spelling] = dict.fromkeys(
         "with_parent_span",
         "with_span",
         "with_span_scoped",
+        "with_supervisor",
         "with_tracer",
         "with_tracer_enabled",
         "with_tracer_timing",

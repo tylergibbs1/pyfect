@@ -27,10 +27,7 @@ def test_saved_coverage_table_is_current(cluster: str) -> None:
 
 # Exports new in Effect 4.2 (milestone M21) that a core package ports. One that is ported by now
 # fails the test below until it leaves this list, as a listed title fails the title guard.
-OPEN_IN_M21 = {
-    "core-a": {("Effect", "withSupervisor")},
-    "core-b": {("Semaphore", "withPermitsTraced")},
-}
+OPEN_IN_M21: dict[str, set[tuple[str, str]]] = {}
 
 
 def _missing(table: str) -> set[tuple[str, str]]:

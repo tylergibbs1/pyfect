@@ -75,6 +75,7 @@ from pyfect._metric_ref import FiberRuntimeMetrics
 from pyfect._primitives import known_exit
 from pyfect._priority_buckets import PriorityBuckets
 from pyfect._stack_frame import CurrentStackFrame, InterruptorStackTrace, StackFrame, StackTrace
+from pyfect._supervisor_ref import CurrentSupervisor, Guarded
 from pyfect._tracer_ref import CurrentTracer
 from pyfect._wake_tracking import Tracking, WakeTracker
 from pyfect.cause import Cause
@@ -297,6 +298,7 @@ class Fiber(Generic[A_co, E_co]):
         "_should_yield",
         "_stack",
         "_stack_frame",
+        "_supervisor",
         "_tracer_hook",
         "_view",
         "_waiting",
@@ -312,9 +314,12 @@ class Fiber(Generic[A_co, E_co]):
         parent: Fiber[Any, Any] | None,
         *,
         interruptible: bool = True,
+        forked_by: Fiber[Any, Any] | None = None,
     ) -> None:
         """A fiber of the run driven by ``run_scheduler``. It runs on
-        ``context``'s ``CurrentScheduler``."""
+        ``context``'s ``CurrentScheduler``. ``parent`` is the fiber it is a
+        child of (interrupted with it); ``forked_by`` the fiber that forked
+        it, child or daemon, which its supervisor is told."""
         self.id = next(_fiber_ids)
         self._run_scheduler = run_scheduler
         self.current_op_count = 0  # pragma: no mutate, set before every read
@@ -351,6 +356,10 @@ class Fiber(Generic[A_co, E_co]):
         self._set_context(context)
         if self._runtime_metrics is not None:
             self._runtime_metrics.record_fiber_start(self._ctx)
+        # Read once: the fiber reports to it for its whole life, as Effect's.
+        self._supervisor: Guarded | None = self._view.supervisor
+        if self._supervisor is not None:
+            self._supervisor.on_start(self, forked_by)
 
     def __repr__(self) -> str:
         return f"Fiber(#{self.id})"
@@ -392,7 +401,7 @@ class Fiber(Generic[A_co, E_co]):
                 return None
             return _Sync(lambda: self._remove_observer(observer))
 
-        return _Callback(register)
+        return _Callback(register, self)
 
     def interrupt(self) -> Effect[None, Never, Never]:
         """Interrupt the fiber and wait until it has finished cleaning up.
@@ -947,6 +956,8 @@ class Fiber(Generic[A_co, E_co]):
                 _last_view[0] = None
         if self._parent is not None:
             self._parent._children.pop(self, None)
+        if self._supervisor is not None:
+            self._supervisor.on_end(self, ex)
         observers, self._observers = self._observers, []
         # Each taken out before it is called: an observer added from another
         # thread as the fiber finishes is called by whichever side takes it
@@ -982,14 +993,20 @@ class Fiber(Generic[A_co, E_co]):
         Required, so each port states which of the two Effect does.
 
         ``enlist`` sees the child after it is built and before it runs (as
-        Effect's ``new FiberImpl`` then ``evaluate`` in ``raceAll``), so
-        whatever must observe it, a race interrupting its losers, does so
-        from its first step; returning ``False`` interrupts it unstarted."""
+        Effect's ``new FiberImpl(parent.context)`` then ``evaluate`` in
+        ``raceAll``), so whatever must observe it, a race interrupting its
+        losers, does so from its first step; returning ``False`` interrupts
+        it unstarted. Such a child is built without a parent, as there, so a
+        supervisor's ``on_start`` gets ``None``."""
         interruptible = self._interruptible if uninterruptible == "inherit" else not uninterruptible
         # The child switches to this fiber's context: hand it this view.
         _last_view[0] = self._view
         child: Fiber[Any, Any] = Fiber(
-            self._run_scheduler, self._ctx, None if daemon else self, interruptible=interruptible
+            self._run_scheduler,
+            self._ctx,
+            None if daemon else self,
+            interruptible=interruptible,
+            forked_by=self if enlist is None else None,
         )
         if not daemon:
             self._children[child] = None
@@ -1015,7 +1032,10 @@ class Fiber(Generic[A_co, E_co]):
         self._queue_yielded(_Yielded(_VOID, ops=0, decided=False), priority)
         return SUSPEND
 
-    def _suspend(self, register: Register[Any, Any, Any]) -> Step:
+    def _suspend(self, register: Register[Any, Any, Any], blocked_on: object | None) -> Step:
+        """Park until ``register``'s resume is called. A supervisor is told
+        the fiber blocks on ``blocked_on``, unless it was resumed while
+        registering, and that it unblocks when the wait ends (``_end_wait``)."""
         wait = _Wait(self)
         try:
             canceler = register(wait.resume)
@@ -1029,6 +1049,8 @@ class Fiber(Generic[A_co, E_co]):
             # outcome, never an effect for a later step a pause could drop.
             return run_known(sync_result)
         wait.canceler = canceler
+        if self._supervisor is not None:
+            self._supervisor.on_block(self, blocked_on)
         self._waiting = wait
         if self._interrupted_and_interruptible():
             return self._cancel_wait(wait)
@@ -1044,7 +1066,7 @@ class Fiber(Generic[A_co, E_co]):
         interrupt that arrived first wins over it, at its first step, and
         the wait's canceler runs."""
         if self._waiting is wait:
-            self._waiting = None
+            self._end_wait()
             if canceler is not None:
                 # Effect keeps the canceler's frame under every wait, a
                 # wake-up's too: a cause with interrupts runs it (an
@@ -1180,10 +1202,17 @@ class Fiber(Generic[A_co, E_co]):
             return SUSPEND
         return self._abandon_wait(wait)
 
+    def _end_wait(self) -> None:
+        """The parked fiber leaves its wait, resumed or interrupted, before it
+        runs again (Effect's ``onUnblock`` in the resumed fiber's ``yieldWith``)."""
+        self._waiting = None
+        if self._supervisor is not None:
+            self._supervisor.on_unblock(self)
+
     def _abandon_wait(self, wait: _Wait) -> Step:
         """Give up a claimed wait because of an interrupt. Returns the step
         to continue with (the canceler, then the interrupt)."""
-        self._waiting = None
+        self._end_wait()
         assert self._interrupt is not None
         # As Effect's ``evaluate(failCause(interrupted))``: the interrupt is
         # an op, which meets the canceler's frame.
@@ -1270,6 +1299,7 @@ class _RunView:
     should_yield: EffectScheduler | None
     tracer_hook: ContextHook | None
     runtime_metrics: FiberRuntimeMetricsService | None
+    supervisor: Guarded | None
     stack_frame: StackFrame | None
     # The run whose fibers keep their own batches (``Fiber._queue``): only
     # the run's own scheduler, not a provided one nor ``run_sync``'s.
@@ -1298,6 +1328,8 @@ class _RunView:
             budget = max(3, context.lookup(MaxOpsBeforeYield)[1])
         hook = context.lookup(CurrentTracer)[1].context
         runtime_metrics = context.lookup(FiberRuntimeMetrics)[1]
+        installed = context.lookup(CurrentSupervisor)[1]
+        supervisor = None if installed is None else Guarded(installed)
         frame = context.lookup(CurrentStackFrame)[1]
         batch_run = (
             run_scheduler
@@ -1315,6 +1347,7 @@ class _RunView:
             should_yield,
             hook,
             runtime_metrics,
+            supervisor,
             frame,
             batch_run,
         )
@@ -1406,7 +1439,8 @@ def _end_children(
     def interrupt(parent: Fiber[Any, Any]) -> Effect[None]:
         for f in children:
             f.interrupt_as_unsafe(parent.id, annotations)
-        return _Callback(wait).as_void()
+        # As Effect's ``fiberInterruptAll``: blocked on the list of fibers.
+        return _Callback(wait, children).as_void()
 
     return _WithFiber(interrupt).flat_map(lambda _: _FromExit(ex))
 
@@ -1433,4 +1467,4 @@ def interrupt_all(
         for f in fibers:
             f.add_observer_unsafe(observer)
 
-    return _Callback(register)
+    return _Callback(register, fibers)

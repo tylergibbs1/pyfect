@@ -160,7 +160,9 @@ class _Concurrent[T, B, E, R]:
                 self.index += 1
                 continue
             if self.parent is None:
-                return _Callback(partial(self._register, eff))
+                # A supervisor is told the caller blocks on the children alive.
+                fibers: dict[Fiber[Any, Any], None] = {}
+                return _Callback(partial(self._register, eff, fibers), fibers.keys())
             self.pending = None
             if self._fork(i, eff, batch):
                 if batch.paused:
@@ -257,10 +259,13 @@ class _Concurrent[T, B, E, R]:
         return _FromExit(defect)
 
     def _register(
-        self, eff: Effect[B, E, R], cb: Callable[[Effect[Any, Any, Any]], None]
+        self,
+        eff: Effect[B, E, R],
+        fibers: dict[Fiber[Any, Any], None],
+        cb: Callable[[Effect[Any, Any, Any]], None],
     ) -> Effect[None, Never, R] | None:
         self.parent = current_fiber()
-        self.fibers = {}
+        self.fibers = fibers
         self.pending = eff
         self.resume = cb
         try:

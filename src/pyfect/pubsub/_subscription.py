@@ -190,7 +190,7 @@ class Subscription[A]:
 
         def run(fiber: Fiber[Any, Any]) -> Effect[None]:
             fiber._push(_Collect(hub, reader, poller, then, again))
-            return _Callback(register)
+            return _Callback(register, self)
 
         return cast("Effect[X]", _WithFiber(run))
 

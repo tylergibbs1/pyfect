@@ -193,7 +193,7 @@ class PartitionedSemaphore[K: Hashable = Hashable]:
                 self._total = 0
                 self._waiting += waiter.missing
                 self._waiters.add(key, waiter)
-            return restore(_Callback(waiter.register)).on_error(
+            return restore(_Callback(waiter.register, self)).on_error(
                 lambda _: _Sync(lambda: self._give_up(key, n, waiter))
             )
 

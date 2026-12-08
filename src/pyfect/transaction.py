@@ -348,9 +348,11 @@ def _await_change(state: TransactionMeta) -> Effect[None]:
     the waiter's own run."""
 
     def park(fiber: Fiber[Any, Any]) -> Effect[None]:
+        # Read now, as Effect: a supervisor is told the wait blocks on these refs.
+        refs = list(state._journal)
+
         def register(resume: Callable[[Effect[None]], None]) -> Effect[None] | None:
             key = object()
-            refs = list(state._journal)
 
             def clear() -> None:
                 with _COMMIT:
@@ -373,7 +375,7 @@ def _await_change(state: TransactionMeta) -> Effect[None]:
                 return None
             return _Sync(clear)
 
-        return _Callback(register)
+        return _Callback(register, refs)
 
     return _WithFiber(park)
 

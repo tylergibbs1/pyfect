@@ -41,10 +41,12 @@ class _Publish[A]:
     per message). ``items[admitted:]`` still wait. ``outcome`` is set when
     it ended before its fiber was resumable, or while it was woken to publish
     its messages itself (``woken``, see ``BackPressureStrategy._admit``).
-    ``lock`` is the hub's."""
+    ``lock`` is the hub's; ``owner`` the ``PubSub`` a supervisor is told
+    the publisher blocks on."""
 
     items: list[A]
     lock: Lock
+    owner: object | None = None
     admitted: int = 0
     resume: Callable[[Effect[bool]], None] | None = None
     outcome: Effect[bool] | None = None
@@ -97,7 +99,12 @@ class BackPressureStrategy[A](Strategy[A]):
         elements: Iterable[A],
         is_shutdown: Callable[[], bool],
         ended: Callable[[], Option[A]],
+        *,
+        owner: object | None = None,
     ) -> Effect[bool]:
+        """``owner`` is the ``PubSub`` a supervisor is told the publisher
+        blocks on (Effect 4.2.1's ``owner``)."""
+
         def register(resume: Callable[[Effect[bool]], None]) -> Effect[None] | None:
             with pubsub._lock:
                 self._lock = pubsub._lock
@@ -105,7 +112,7 @@ class BackPressureStrategy[A](Strategy[A]):
                 if ended() is not None:
                     resume(_FALSE)
                     return None
-                entry = _Publish(list(elements), pubsub._lock)
+                entry = _Publish(list(elements), pubsub._lock, owner)
                 if entry.items:
                     self.publishers.append(entry)
                 else:
@@ -122,7 +129,7 @@ class BackPressureStrategy[A](Strategy[A]):
                 entry.resume = resume
             return _Sync(lambda: self._leave(entry, pubsub, subscribers))
 
-        return _Callback(register)
+        return _Callback(register, owner)
 
     def on_pubsub_empty_space_unsafe(self, pubsub: Atomic[A], subscribers: Subscribers[A]) -> None:
         """Admit parked publishes into the room there is. Giving a message to
@@ -194,7 +201,8 @@ class BackPressureStrategy[A](Strategy[A]):
             self.complete_subscribers_unsafe(pubsub, subscribers)
             if entry.admitted < len(entry.items):
                 return _Callback(
-                    lambda resume: self._park_again(entry, resume, pubsub, subscribers)
+                    lambda resume: self._park_again(entry, resume, pubsub, subscribers),
+                    entry.owner,
                 )
             self._remove(entry)
             self.on_pubsub_empty_space_unsafe(pubsub, subscribers)

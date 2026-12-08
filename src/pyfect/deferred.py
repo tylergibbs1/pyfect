@@ -70,7 +70,7 @@ class Deferred[A, E = Never]:
                 return None
             return _Sync(lambda: self._leave(resume))
 
-        return _Callback(register)
+        return _Callback(register, self)
 
     def _leave(self, resume: Callable[[Effect[A, E]], None]) -> None:
         with self._lock:

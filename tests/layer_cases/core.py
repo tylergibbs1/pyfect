@@ -25,6 +25,7 @@ from pyfect import (
     platform,
     process,
     stdio,
+    supervisor,
     terminal,
     testing,
 )
@@ -49,6 +50,22 @@ class Res(Tag[_Resource], key="layer_cases/core/Res"):
 
 class Other(Tag[int], key="layer_cases/core/Other"):
     pass
+
+
+class _Quiet:
+    """A supervisor that observes nothing."""
+
+    def on_start(self, fiber: fx.Fiber[Any, Any], parent: fx.Fiber[Any, Any] | None, /) -> None:
+        pass
+
+    def on_end(self, fiber: fx.Fiber[Any, Any], exit: fx.Exit[Any, Any], /) -> None:
+        pass
+
+    def on_block(self, fiber: fx.Fiber[Any, Any], blocked_on: object | None, /) -> None:
+        pass
+
+    def on_unblock(self, fiber: fx.Fiber[Any, Any], /) -> None:
+        pass
 
 
 def _expect(found: object, wanted: object) -> AnyEffect:
@@ -325,6 +342,10 @@ CASES: dict[str, Case] = {
         layer=lambda: terminal_capabilities.layer,
         needs=stdio.layer_test,
         use=lambda: _get(terminal_capabilities.TerminalCapabilities),
+    ),
+    "pyfect.supervisor.layer": Case(
+        layer=lambda: supervisor.layer(_Quiet()),
+        use=lambda: fx.void.fork().flat_map(lambda fiber: fiber.join()),
     ),
 }
 

@@ -157,7 +157,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
                 if self._offer(item):
                     return _ADDED
                 if isinstance(self._state, st.Open) and self._strategy == "suspend":
-                    return _Callback(register)
+                    return _Callback(register, self)
                 return _REFUSED
             finally:
                 lock.release()
@@ -216,7 +216,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
                 resume(_Succeed(rest))
                 return None
 
-        return _Callback(register)
+        return _Callback(register, self)
 
     def offer_all_unsafe[T](self: Queue[T, Any], items: Iterable[T]) -> list[T]:
         """``offer_all`` without waiting: the items that did not fit."""
@@ -385,7 +385,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
                 case st.Open(takers=takers) | st.Closing(takers=takers):
                     if not self._items:
                         ready = self._finished_or(lambda: bool(self._items))
-                        return takers.wait(ready).and_then(_Suspend(self._peek_attempt))
+                        return takers.wait(ready, self).and_then(_Suspend(self._peek_attempt))
                     return _Succeed(self._items[0])
 
     @overload
@@ -460,7 +460,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
                 case st.Done(cause=cause):
                     return _catch_done(cause, None)
                 case st.Open(awaiters=awaiters) | st.Closing(awaiters=awaiters):
-                    return awaiters.wait(self._finished_or(lambda: False)).and_then(
+                    return awaiters.wait(self._finished_or(lambda: False), self).and_then(
                         _Suspend(self._await_done_attempt)
                     )
 
@@ -609,7 +609,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
             resume(_FALSE)  # the queue was shut down
             return None
 
-        return _Callback(register)
+        return _Callback(register, self)
 
     def _park_many_again(self, entry: st.OfferMany[A]) -> Effect[list[A]]:
         def register(resume: Callable[[Effect[list[A]]], None]) -> Effect[None] | None:
@@ -620,7 +620,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
             resume(_Succeed(entry.items[entry.admitted :]))  # the queue was shut down
             return None
 
-        return _Callback(register)
+        return _Callback(register, self)
 
     def _parked_again(self, entry: st.Offer[A]) -> bool:
         """Park a woken offer again in its place (the room it was woken for
@@ -685,7 +685,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
                 return _FailCause(cause)
             case st.Open(takers=takers) | st.Closing(takers=takers):
                 ready = self._finished_or(lambda: self._can_take(minimum))
-                return takers.wait(ready).and_then(retry)
+                return takers.wait(ready, self).and_then(retry)
 
     def _finished_or(self, ready: Callable[[], bool]) -> Callable[[], bool]:
         return lambda: isinstance(self._state, st.Done) or ready()

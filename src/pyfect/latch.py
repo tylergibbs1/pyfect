@@ -86,7 +86,7 @@ class Latch:
 
     def wait(self) -> Effect[None]:
         """Wait until the latch is open or released (Effect's ``await``)."""
-        return _Callback(self._register)
+        return _Callback(self._register, self)
 
     def when_open[A, E, R](self, eff: Effect[A, E, R]) -> Effect[A, E, R]:
         """Run ``eff`` once the latch lets this fiber through."""
