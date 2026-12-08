@@ -1393,10 +1393,6 @@ def test_a_later_finalizer_of_the_pools_scope_can_get_an_item_after_idle_items_e
     assert result == [fx.Success(2)]
 
 
-def _stats(idle: int, used: int, pending: int, low: int, high: int) -> PoolStats:
-    return PoolStats(idle=idle, used=used, pending=pending, min=low, max=high)
-
-
 @testing.effect
 def test_stats_counts_leased_items_rather_than_borrowers_and_parked_waiters_as_pending():
     """counts leased items rather than borrowers, and parked waiters as pending"""
@@ -1409,21 +1405,31 @@ def test_stats_counts_leased_items_rather_than_borrowers_and_parked_waiters_as_p
 
     pool = yield from fx.Pool.make(fx.sync(acquire), size=2, concurrency=2)
     yield from _wait_until(lambda: acquired == 2)
-    assert (yield from pool.stats()) == _stats(2, 0, 0, 2, 2)
+    assert (yield from pool.stats()) == PoolStats(
+        idle=2, used=0, acquiring=0, pending=0, min=2, max=2
+    )
     outer = yield from fx.Scope()
     leases = outer.fork_unsafe()
     yield from _in(leases, pool.get())
     yield from _in(leases, pool.get())
-    assert (yield from pool.stats()) == _stats(1, 1, 0, 2, 2)
+    assert (yield from pool.stats()) == PoolStats(
+        idle=1, used=1, acquiring=0, pending=0, min=2, max=2
+    )
     yield from _in(leases, pool.get())
     yield from _in(leases, pool.get())
-    assert (yield from pool.stats()) == _stats(0, 2, 0, 2, 2)
+    assert (yield from pool.stats()) == PoolStats(
+        idle=0, used=2, acquiring=0, pending=0, min=2, max=2
+    )
     waiter = outer.fork_unsafe()
     fiber = yield from _in(waiter, pool.get()).fork(start_immediately=True)
-    assert (yield from pool.stats()) == _stats(0, 2, 1, 2, 2)
+    assert (yield from pool.stats()) == PoolStats(
+        idle=0, used=2, acquiring=0, pending=1, min=2, max=2
+    )
     yield from leases.close(_DONE)
     yield from fiber.join()
-    assert (yield from pool.stats()) == _stats(1, 1, 0, 2, 2)
+    assert (yield from pool.stats()) == PoolStats(
+        idle=1, used=1, acquiring=0, pending=0, min=2, max=2
+    )
     yield from waiter.close(_DONE)
 
 
@@ -1438,9 +1444,13 @@ def test_stats_counts_a_reserved_item_as_used_after_its_borrowers_return():
     yield from _in(lease, pool.get())
     yield from _in(reservation, pool.reserve(resource))
     yield from lease.close(_DONE)
-    assert (yield from pool.stats()) == _stats(0, 1, 0, 1, 1)
+    assert (yield from pool.stats()) == PoolStats(
+        idle=0, used=1, acquiring=0, pending=0, min=1, max=1
+    )
     yield from reservation.close(_DONE)
-    assert (yield from pool.stats()) == _stats(1, 0, 0, 1, 1)
+    assert (yield from pool.stats()) == PoolStats(
+        idle=1, used=0, acquiring=0, pending=0, min=1, max=1
+    )
 
 
 @testing.effect
@@ -1459,9 +1469,13 @@ def test_stats_counts_an_invalidated_item_as_used_until_its_last_borrower_return
     yield from pool.invalidate(item)
     yield from _wait_until(lambda: acquired == 2)
     # The invalidated session is still open, so both count against ``max``.
-    assert (yield from pool.stats()) == _stats(1, 1, 0, 1, 1)
+    assert (yield from pool.stats()) == PoolStats(
+        idle=1, used=1, acquiring=0, pending=0, min=1, max=1
+    )
     yield from lease.close(_DONE)
-    assert (yield from pool.stats()) == _stats(1, 0, 0, 1, 1)
+    assert (yield from pool.stats()) == PoolStats(
+        idle=1, used=0, acquiring=0, pending=0, min=1, max=1
+    )
 
 
 @testing.effect
@@ -1476,7 +1490,9 @@ def test_stats_does_not_count_failed_acquisitions():
 
     pool = yield from fx.Pool.make(fx.suspend(attempt), size=2)
     yield from _wait_until(lambda: len(pool.state.items) == 2)
-    assert (yield from pool.stats()) == _stats(1, 0, 0, 2, 2)
+    assert (yield from pool.stats()) == PoolStats(
+        idle=1, used=0, acquiring=0, pending=0, min=2, max=2
+    )
 
 
 # --- Effect 4.2.1 -------------------------------------------------------------------------
