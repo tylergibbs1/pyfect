@@ -68,8 +68,8 @@
     "sha256": "8f52bb6acbf6d623303c168befb215b53b437a21f2f18f67e277da31b7552489"
   },
   "cli": {
-    "date": "2026-11-25",
-    "sha256": "2b650522bbd1230fa836abbc75f4a14255e43b490c341cf54f7d6f5b773a1731"
+    "date": "2026-12-08",
+    "sha256": "bbdfcc97e353b9e51aee76a8e9c558a1f7312bb5dfba396a59afd8a3e025b677"
   },
   "clickhouse": {
     "date": "2026-11-10",

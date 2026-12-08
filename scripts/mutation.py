@@ -133,8 +133,6 @@ _SCHEMA_DESELECT = tuple(
 
 _RUNTIME_DESELECT = (
     "interleave/test_harness.py::test_a_simulated_thread_resumes_through_the_scheduler",
-    # Reads a process-wide metric, which mutmut's second in-process run finds updated.
-    "oracle/test_effect_section4.py::test_frequency_state_is_the_live_map",
 )
 
 GROUPS: dict[str, Group] = {
