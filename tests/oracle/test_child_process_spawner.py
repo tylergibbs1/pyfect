@@ -124,6 +124,14 @@ def test_should_spawn_a_simple_command_and_collect_output(node_services: Service
 
 
 @testing.effect
+def test_should_keep_output_when_spawn_is_passed_as_a_callback(node_services: Services[Platform]):
+    """should keep output when spawn is passed as a callback"""
+    service = yield from spawner()
+    [handle] = yield from fx.for_each([make("sh", ["-c", "echo err >&2"])], service.spawn)
+    assert (yield from decode(handle.stderr)) == "err"
+
+
+@testing.effect
 def test_should_spawn_echo_command(node_services: Services[Platform]):
     """should spawn echo command"""
     handle = yield from make("echo", ["hello", "world"])
@@ -730,6 +738,110 @@ def test_should_support_chained_pipes_with_different_options(node_services: Serv
     assert output == "error"
 
 
+@testing.effect
+def test_should_not_block_on_large_unforwarded_output_from_earlier_stages(
+    node_services: Services[Platform],
+):
+    """should not block on large unforwarded output from earlier stages"""
+    handle = yield from (
+        make("sh", ["-c", "head -c 2000000 /dev/zero >&2; echo payload"])
+        .pipe_to(make("sh", ["-c", "cat >&2; head -c 2000000 /dev/zero"]))
+        .pipe_to(make("cat"), from_="stderr")
+    )
+    assert (yield from decode(handle.stdout)) == "payload"
+
+
+@testing.effect
+def test_should_feed_an_unforwarded_output_sink_after_the_forwarded_output_ends(
+    node_services: Services[Platform],
+):
+    """should feed an unforwarded output sink after the forwarded output ends"""
+    received: fx.Deferred[None] = fx.Deferred()
+    total = [0]
+
+    def count(chunk: bytes) -> fx.Effect[None]:
+        total[0] += len(chunk)
+        return received.succeed(None).as_(None) if total[0] == 2_000_000 else fx.void
+
+    each: fx.Sink[None, bytes] = sink.for_each(count)
+    handle = yield from make(
+        "sh", ["-c", "exec 1>&-; head -c 2000000 /dev/zero >&2"], stderr=each.as_(b"")
+    ).pipe_to(make("cat"))
+    assert (yield from decode(handle.stdout)) == ""
+    yield from received.wait()
+
+
+@testing.effect
+def test_should_drain_an_unforwarded_output_after_its_sink_stops(
+    node_services: Services[Platform],
+):
+    """should drain an unforwarded output after its sink stops"""
+    handle = yield from make(
+        "sh", ["-c", "head -c 2000000 /dev/zero >&2; echo payload"], stderr=sink.succeed(b"")
+    ).pipe_to(make("cat"))
+    assert (yield from decode(handle.stdout)) == "payload"
+    assert (yield from handle.exit_code) == 0
+
+
+@testing.effect
+def test_should_fail_the_pipeline_when_an_unforwarded_output_sink_fails_after_the_last_stage_exits(
+    node_services: Services[Platform],
+):
+    """should fail the pipeline when an unforwarded output sink fails after the last stage exits"""
+    failing: fx.Sink[bytes, bytes, Never, PlatformError] = sink.unwrap(
+        testing.with_live(fx.sleep("100 millis")).as_(sink.fail(source_error))
+    )
+    handle = yield from make("sh", ["-c", "exec 1>&-; echo error >&2"], stderr=failing).pipe_to(
+        make("cat")
+    )
+    assert (yield from handle.exit_code.flip()) == source_error
+    assert (yield from handle.exit_status.flip()) == source_error
+
+
+@testing.effect
+def test_should_report_a_sink_defect_without_waiting_for_other_sinks(
+    node_services: Services[Platform],
+):
+    """should report a sink defect without waiting for other sinks"""
+    defect = RuntimeError("sink-defect")
+    stalled: fx.Sink[bytes, bytes, Never, PlatformError] = sink.unwrap(fx.never)
+    handle = yield from (
+        make("echo", ["x"], stderr=sink.die(defect))
+        .pipe_to(make("cat", stderr=stalled))
+        .pipe_to(make("cat"))
+    )
+    caught = yield from handle.exit_code.as_(None).catch_defect(fx.succeed)
+    assert caught is defect
+
+
+@testing.effect
+def test_should_keep_a_settled_pipeline_status_when_an_earlier_stage_fails_later(
+    node_services: Services[Platform],
+):
+    """should keep a settled pipeline status when an earlier stage fails later"""
+    gate: fx.Deferred[None] = fx.Deferred()
+    late: Stream[bytes, PlatformError] = stream.unwrap(gate.wait().as_(stream.fail(source_error)))
+    handle = yield from make("sh", ["-c", "exec 1>&-; cat >/dev/null"], stdin=late).pipe_to(
+        make("cat")
+    )
+    assert (yield from handle.exit_code) == 0
+    yield from gate.succeed(None)
+    yield from testing.with_live(fx.sleep("100 millis"))
+    assert (yield from handle.exit_code) == 0
+
+
+@testing.effect
+def test_a_pipeline_fails_with_an_earlier_stage_input_failure_seen_before_it_settles(
+    node_services: Services[Platform],
+):
+    """A failed input stream of an earlier command fails the pipeline's status
+    when it comes first (Effect's shared pipeline failure)."""
+    handle = yield from make(
+        "sh", ["-c", "exec 1>&-; cat >/dev/null"], stdin=failing_input
+    ).pipe_to(make("sh", ["-c", "sleep 0.2"]))
+    assert (yield from handle.exit_code.flip()) == source_error
+
+
 # --- error handling -----------------------------------------------------------------
 
 
@@ -886,6 +998,19 @@ def test_should_handle_fd_gaps_e_g_fd3_and_fd5_without_fd4(node_services: Servic
     fd5 = yield from decode(handle.get_output_fd(5))
     assert (yield from handle.exit_code) == 0
     assert (fd3, fd5) == ("on fd3", "on fd5")
+
+
+@testing.effect
+def test_should_not_block_on_large_unforwarded_fds_from_an_earlier_stage(
+    node_services: Services[Platform],
+):
+    """should not block on large unforwarded fds from an earlier stage"""
+    handle = yield from make(
+        "sh",
+        ["-c", "head -c 2000000 /dev/zero >&3 && head -c 2000000 /dev/zero >&4 && echo payload"],
+        additional_fds={3: OutputFd(), 4: DuplexFd()},
+    ).pipe_to(make("cat"))
+    assert (yield from decode(handle.stdout)) == "payload"
 
 
 @testing.effect
@@ -1677,3 +1802,128 @@ def test_scope_release_closes_stdin_for_a_child_that_drains_it_on_the_kill_signa
     yield from fx.scoped(run())
     with open(marker) as written:
         assert written.read() == "eof"
+
+
+# --- exitStatus ---------------------------------------------------------------------
+
+
+@testing.effect
+def test_returns_exited_for_a_normal_exit(node_services: Services[Platform]):
+    """returns Exited for a normal exit"""
+    handle = yield from make(sys.executable, ["-c", "raise SystemExit(42)"])
+    assert (yield from handle.exit_status) == process.Exited(ExitCode(42))
+
+
+@testing.effect
+def test_returns_signaled_when_terminated_by_sigterm(node_services: Services[Platform]):
+    """returns Signaled when terminated by SIGTERM"""
+    handle = yield from make("sleep", ["10"])
+    yield from handle.kill(kill_signal=signal.SIGTERM)
+    assert (yield from handle.exit_status) == process.Signaled(signal.SIGTERM)
+
+
+@testing.effect
+def test_a_handle_made_without_exit_status_reads_it_from_exit_code(
+    node_services: Services[Platform],
+):
+    """A ``ChildProcessHandle`` built without ``exit_status`` (a test double made
+    before it had one) gives ``Exited`` with its ``exit_code``."""
+    handle = ChildProcessHandle(
+        pid=process.ProcessId(1),
+        exit_code=fx.succeed(ExitCode(3)),
+        is_running=fx.succeed(False),
+        kill=lambda **_: fx.void,
+        stdin=sink.drain,
+        stdout=stream.empty,
+        stderr=stream.empty,
+        all=stream.empty,
+        get_input_fd=lambda _: sink.drain,
+        get_output_fd=lambda _: stream.empty,
+        unref=fx.succeed(fx.void),
+    )
+    assert (yield from handle.exit_status) == process.Exited(ExitCode(3))
+
+
+# --- inherited file descriptors -----------------------------------------------------
+
+
+@contextlib.contextmanager
+def _open_temp_fd(tmp: str, name: str):
+    file = os.path.join(tmp, name)
+    fd = os.open(file, os.O_RDWR | os.O_CREAT | os.O_TRUNC)
+    try:
+        yield fd, file
+    finally:
+        os.close(fd)
+
+
+@testing.effect
+def test_routes_stdout_stderr_and_additional_fds_directly_to_inherited_file_descriptors(
+    node_services: Services[Platform], tmp: str
+):
+    """routes stdout, stderr, and additionalFds directly to inherited file descriptors"""
+    fs = yield from FileSystem()
+    with (
+        _open_temp_fd(tmp, "log") as (log_fd, log_path),
+        _open_temp_fd(tmp, "extra") as (
+            extra_fd,
+            extra_path,
+        ),
+    ):
+
+        @fx.fn
+        def run():
+            handle = yield from make(
+                "sh",
+                ["-c", "echo out; echo err >&2; printf 'hello fd3' >&3"],
+                stdin="ignore",
+                stdout=log_fd,
+                stderr=log_fd,
+                additional_fds={3: extra_fd},
+            )
+            code = yield from handle.exit_code
+            assert (yield from fs.read_file_string(log_path)).strip() == "out\nerr"
+            assert (yield from fs.read_file_string(extra_path)) == "hello fd3"
+            assert (yield from decode(handle.all)) == ""
+            assert (yield from decode(handle.get_output_fd(3))) == ""
+            yield from stream.make(b"dropped").run(handle.stdin)
+            return code
+
+        assert (yield from fx.scoped(run())) == ExitCode(0)
+        os.fstat(log_fd)
+        os.fstat(extra_fd)
+
+
+@testing.effect
+def test_fails_with_bad_argument_for_invalid_numeric_file_descriptors(
+    node_services: Services[Platform],
+):
+    """fails with BadArgument for invalid numeric file descriptors
+
+    Effect's ``1.5`` and ``NaN`` are not ``int``s: making such a command raises
+    ``TypeError``."""
+    commands = [
+        lambda: make("echo", ["test"], stdout=-1),
+        lambda: make("echo", ["test"], stderr=-2),
+        lambda: make("echo", ["test"], stdin=-1),
+        lambda: make("echo", ["test"], additional_fds={3: -1}),
+    ]
+    for command in commands:
+        error = yield from fx.scoped(fx.suspend(command)).flip()
+        assert isinstance(error.reason, BadArgument)
+    for invalid in (1.5, float("nan"), True):
+        with pytest.raises(TypeError):
+            make("echo", ["test"], stdout=invalid)  # pyright: ignore[reportArgumentType]
+        with pytest.raises(TypeError):
+            make("echo", ["test"], additional_fds={3: invalid})  # pyright: ignore[reportArgumentType]
+
+
+@testing.effect
+def test_fails_with_a_typed_platform_error_for_an_unopened_file_descriptor(
+    node_services: Services[Platform],
+):
+    """fails with a typed PlatformError for an unopened file descriptor"""
+    for options in ({"stdout": 99999}, {"additional_fds": {3: 99999}}):
+        error = yield from fx.scoped(make("echo", ["test"], **options)).flip()  # pyright: ignore[reportArgumentType]
+        assert isinstance(error, PlatformError)
+        assert error.reason.method == "spawn"

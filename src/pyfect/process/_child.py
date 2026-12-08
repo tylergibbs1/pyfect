@@ -28,13 +28,13 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
-from typing import Never
 
 from pyfect._core import Effect
 from pyfect.duration import Duration, millis
 from pyfect.effect import callback, fail, gen, succeed, suspend, sync, try_
 from pyfect.platform_error import PlatformError, from_exception, system_error
 from pyfect.process._command import StandardCommand
+from pyfect.process._handle import ExitCode, Exited, ExitStatus, Signaled
 from pyfect.process._os import Latch
 from pyfect.process.command_line import Format, display
 from pyfect.scheduler import Cancel, CurrentScheduler, LoopClosedError, Scheduler
@@ -236,18 +236,34 @@ class Child:
 
         return suspend(decide)
 
-    def exit_code_error(self, code: int) -> Effect[Never, PlatformError]:
-        """A signal ended the leader: ``exit_code`` fails."""
-        name = signal.Signals(-code).name
-        return fail(
-            system_error(
-                "Unknown",
-                module="ChildProcess",
-                method="exit_code",
-                description=f"Process interrupted due to receipt of signal: '{name}'",
-                path_or_descriptor=self.command_line,
+
+def status_of(code: int) -> ExitStatus:
+    """The ``ExitStatus`` of a ``Popen.returncode``: a negative one is the signal that ended
+    the process."""
+    if code >= 0:
+        return Exited(ExitCode(code))
+    try:
+        return Signaled(signal.Signals(-code))
+    except ValueError:
+        return Signaled(-code)
+
+
+def exit_code_of(status: ExitStatus, command_line: str) -> Effect[ExitCode, PlatformError]:
+    """``exit_code`` of a process that ended with ``status``: it fails for a signal."""
+    match status:
+        case Exited(code=code):
+            return succeed(code)
+        case Signaled(signal=ended_by):
+            name = ended_by.name if isinstance(ended_by, signal.Signals) else f"signal {ended_by}"
+            return fail(
+                system_error(
+                    "Unknown",
+                    module="ChildProcess",
+                    method="exit_code",
+                    description=f"Process interrupted due to receipt of signal: '{name}'",
+                    path_or_descriptor=command_line,
+                )
             )
-        )
 
 
 class _GroupPoll:

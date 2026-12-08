@@ -413,7 +413,8 @@ OMISSIONS: tuple[Omission, ...] = (
         r"|^never sends a spawn that is interrupted|^reports a duplex write failure"
         r"|^retires proxy processes|^runs the proxy process from a packaged"
         r"|^sends spawns waiting on a proxy process|^stops escalating, does not signal on release"
-        r"|^stops the proxy process",
+        r"|^stops the proxy process|^keeps a proxy process whose reply waits"
+        r"|^rejects numeric file descriptors with BadArgument$",
     ),
     # --- Schema: the module docstrings of tests/oracle/test_schema*.py give these groups.
     *_whole(

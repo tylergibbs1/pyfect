@@ -56,23 +56,5 @@ TITLES: dict[str, tuple[str, ...]] = {
         "--completions offers the active CliConfig.builtIns on every command",
         "offers a global flag spelling only where the parser resolves it to that flag",
     ),
-    "effect/test/process/ChildProcessSpawnerTest.ts": (
-        "should keep output when spawn is passed as a callback",
-        "should not block on large unforwarded output from earlier stages",
-        "should feed an unforwarded output sink after the forwarded output ends",
-        "should drain an unforwarded output after its sink stops",
-        "should fail the pipeline when an unforwarded output sink fails after the last stage exits",
-        "should report a sink defect without waiting for other sinks",
-        "should keep a settled pipeline status when an earlier stage fails later",
-        "should not block on large unforwarded fds from an earlier stage",
-        "returns Exited for a normal exit",
-        "routes stdout, stderr, and additionalFds directly to inherited file descriptors",
-        "fails with BadArgument for invalid numeric file descriptors",
-        "fails with a typed PlatformError for an unopened file descriptor",
-    ),
     "effect/test/workers/Worker.test.ts": ("run discards messages buffered for a failed run",),
-    "platform/node-shared/test/NodeChildProcessSpawner.test.ts": (
-        "keeps a proxy process whose reply waits behind a blocked event loop",
-        "rejects numeric file descriptors with BadArgument",
-    ),
 }

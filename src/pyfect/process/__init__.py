@@ -51,7 +51,16 @@ from pyfect.process._command import (
     make,
     parse_fd_name,
 )
-from pyfect.process._handle import ChildProcessHandle, ExitCode, Kill, ProcessId, Reref
+from pyfect.process._handle import (
+    ChildProcessHandle,
+    ExitCode,
+    Exited,
+    ExitStatus,
+    Kill,
+    ProcessId,
+    Reref,
+    Signaled,
+)
 from pyfect.process._live import SpawnOptions, build_spawn_options, layer
 from pyfect.process._spawner import ChildProcessSpawner, ChildProcessSpawnerService, Spawn
 from pyfect.process.command_line import CommandLineError, Word
@@ -69,6 +78,8 @@ __all__ = [
     "DuplexFd",
     "Encoding",
     "ExitCode",
+    "ExitStatus",
+    "Exited",
     "FlattenedPipeline",
     "InputFd",
     "Kill",
@@ -80,6 +91,7 @@ __all__ = [
     "PipedCommand",
     "ProcessId",
     "Reref",
+    "Signaled",
     "Spawn",
     "SpawnOptions",
     "StandardCommand",

@@ -10,6 +10,7 @@ from typing import Never, NewType, Protocol
 from pyfect._core import Effect
 from pyfect._effect_args import require_effect
 from pyfect.duration import Input as DurationInput
+from pyfect.effect import never
 from pyfect.platform_error import PlatformError
 from pyfect.sink import Sink
 from pyfect.sink._sink import require_sink
@@ -22,9 +23,32 @@ ExitCode = NewType("ExitCode", int)
 ProcessId = NewType("ProcessId", int)
 """A child process's operating-system identifier."""
 
+
+@dataclass(frozen=True, slots=True)
+class Exited:
+    """A child process that exited with ``code``."""
+
+    code: ExitCode
+
+
+@dataclass(frozen=True, slots=True)
+class Signaled:
+    """A child process a signal ended: an ``int`` only for a signal ``signal.Signals`` does
+    not name (a real-time signal, say)."""
+
+    signal: signal.Signals | int
+
+
+type ExitStatus = Exited | Signaled
+"""How a child process ended (Effect's ``ExitStatus``)."""
+
 type Reref = Effect[None, PlatformError]
 """Given back by ``ChildProcessHandle.unref``: running it makes the scope
 own the process again."""
+
+
+_FROM_EXIT_CODE: Effect[ExitStatus, PlatformError] = never.as_(Exited(ExitCode(0)))
+"""``exit_status`` left out: read from ``exit_code`` (a marker of its own, never run)."""
 
 
 class Kill(Protocol):
@@ -47,6 +71,9 @@ class ChildProcessHandle:
 
     - ``exit_code``: waits for the exit; fails if a signal ended the
       process, or with the error of a stream feeding one of its inputs.
+    - ``exit_status``: waits for the exit; ``Exited`` with the code, or ``Signaled`` with the
+      signal that ended the process. Fails as ``exit_code`` does, but for a signal. A handle
+      made without one reads ``exit_code`` as ``Exited``.
     - ``stdin``: a sink writing standard input; text is encoded with the
       command's ``StdinConfig.encoding``.
     - ``stdout``, ``stderr``: byte streams of its output; ``all`` both,
@@ -69,10 +96,13 @@ class ChildProcessHandle:
     get_input_fd: Callable[[int], Sink[None, bytes, Never, PlatformError]]
     get_output_fd: Callable[[int], Stream[bytes, PlatformError]]
     unref: Effect[Reref, PlatformError]
+    exit_status: Effect[ExitStatus, PlatformError] = _FROM_EXIT_CODE
 
     def __post_init__(self) -> None:
-        for name in ("exit_code", "is_running", "unref"):
+        for name in ("exit_code", "is_running", "unref", "exit_status"):
             require_effect(getattr(self, name), name)
+        if self.exit_status is _FROM_EXIT_CODE:
+            object.__setattr__(self, "exit_status", self.exit_code.map(Exited))
         require_sink(self.stdin, "stdin")
         for name in ("stdout", "stderr", "all"):
             require_stream(getattr(self, name), name)

@@ -93,6 +93,7 @@ class Reader:
         "_chunks",
         "_closing",
         "_cond",
+        "_discarding",
         "_ended",
         "_error",
         "_fd",
@@ -107,6 +108,7 @@ class Reader:
         self._chunks: deque[bytes] = deque()
         self._ended = False
         self._closing = False
+        self._discarding = False
         self._error: OSError | None = None
         self._waiters: list[Resume[tuple[bytes, ...], PlatformError | Done]] = []
         threading.Thread(target=self._run, name="pyfect-process-reader", daemon=True).start()
@@ -120,6 +122,14 @@ class Reader:
         that has exited wrote); then pulls end the stream."""
         with self._cond:
             self._closing = True
+            self._cond.notify()
+
+    def discard(self) -> None:
+        """Read and drop everything from now on, so the child never waits on
+        a full pipe nobody reads (Node's ``resume`` on an unread stream)."""
+        with self._cond:
+            self._discarding = True
+            self._chunks.clear()
             self._cond.notify()
 
     def fail(self, error: OSError) -> None:
@@ -171,8 +181,8 @@ class Reader:
         for resume in waiters:
             resume(suspend(self._pull))
 
-    def _wanted(self) -> bool:
-        return bool(self._waiters) and not self._chunks
+    def _wanted_or_discarded(self) -> bool:
+        return self._discarding or (bool(self._waiters) and not self._chunks)
 
     def _run(self) -> None:
         try:
@@ -183,7 +193,7 @@ class Reader:
 
     def _read_once(self) -> bool:  # noqa: PLR0911
         with self._cond:
-            while not self._ended and not self._closing and not self._wanted():
+            while not self._ended and not self._closing and not self._wanted_or_discarded():
                 self._cond.wait()
             if self._ended:
                 return False
@@ -208,6 +218,8 @@ class Reader:
         with self._cond:
             if self._ended:  # failed meanwhile
                 return False
+            if self._discarding:
+                return True
             self._chunks.append(data)
             waiters, self._waiters = self._waiters, []
         self._wake(waiters)

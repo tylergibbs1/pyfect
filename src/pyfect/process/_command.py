@@ -47,13 +47,17 @@ type StdioKind = Literal["pipe", "inherit", "ignore"]
 """How the operating system sets up a standard stream: a pipe to the
 parent, the parent's own stream, or nothing (``/dev/null``)."""
 
-type CommandInput = StdioKind | Stream[bytes, PlatformError]
-"""A child's standard input: a ``StdioKind``, or a stream written into
-it."""
+type CommandInput = StdioKind | int | Stream[bytes, PlatformError]
+"""A child's standard input: a ``StdioKind``, an open descriptor of the
+parent's the child reads directly (the handle's ``stdin`` then drains), or a
+stream written into it."""
 
-type CommandOutput = StdioKind | Sink[bytes, bytes, Never, PlatformError]
-"""A child's standard output or error: a ``StdioKind``, or a sink its
-bytes are transduced through as the handle's stream is read."""
+type CommandOutput = StdioKind | int | Sink[bytes, bytes, Never, PlatformError]
+"""A child's standard output or error: a ``StdioKind``, an open descriptor
+of the parent's the child writes directly (the handle's stream is then
+empty), or a sink its bytes are transduced through as the handle's stream
+is read. In a pipeline, a sink on an earlier command's output that is not
+piped on is fed that output in the background."""
 
 type PipeFrom = Literal["stdout", "stderr", "all"] | int
 """Which output of a command a pipe reads: an ``int`` is an additional
@@ -82,6 +86,24 @@ type Encoding = Literal[
 buffer encodings)."""
 
 
+def _is_fd(value: object) -> bool:
+    """An ``int`` given as a descriptor; ``bool`` is not one. Whether it is
+    a valid one is checked when the command is spawned, as Effect does."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _input(value: CommandInput, name: str) -> CommandInput:
+    if not isinstance(value, str) and not _is_fd(value):
+        require_stream(value, name)
+    return value
+
+
+def _output(value: CommandOutput, name: str) -> CommandOutput:
+    if not isinstance(value, str) and not _is_fd(value):
+        require_sink(value, name)
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class StdinConfig:
     """A child's standard input; with ``end_on_done`` (the default) the pipe
@@ -93,8 +115,7 @@ class StdinConfig:
     encoding: Encoding = "utf-8"
 
     def __post_init__(self) -> None:
-        if not isinstance(self.stream, str):
-            require_stream(self.stream, "stream")
+        _input(self.stream, "stream")
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,7 +182,9 @@ class DuplexFd:
             require_sink(self.sink, "sink")
 
 
-type AdditionalFd = InputFd | OutputFd | DuplexFd
+type AdditionalFd = InputFd | OutputFd | DuplexFd | int
+"""An additional descriptor's setup; an ``int`` is an open descriptor of the
+parent's the child gets directly at that number."""
 
 _FIRST_EXTRA_FD = 3
 
@@ -343,7 +366,8 @@ def make(
     - ``stdin``, ``stdout``, ``stderr``: see ``CommandInput``,
       ``CommandOutput``, ``StdinConfig``, ``StdoutConfig`` and
       ``StderrConfig``; each is a pipe by default.
-    - ``additional_fds``: descriptors from 3 up, by number; lower ones are skipped.
+    - ``additional_fds``: descriptors from 3 up, by number; lower ones are skipped. An
+      ``int`` value is an open descriptor of the parent's, given to the child as it is.
     - ``kill_signal``, ``force_kill_after``: how the scope ending the
       command kills it: the signal (``SIGTERM`` by default), then
       ``SIGKILL`` after this long if the process group is still alive.
@@ -377,8 +401,10 @@ def _options(options: MakeOptions) -> CommandOptions:
         }
     )
     for fd, config in fds.items():
-        if not isinstance(config, (InputFd, OutputFd, DuplexFd)):  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise TypeError(f"additional_fds[{fd}] must be an InputFd, OutputFd or DuplexFd")
+        if not isinstance(config, (InputFd, OutputFd, DuplexFd)) and not _is_fd(config):
+            raise TypeError(
+                f"additional_fds[{fd}] must be an InputFd, OutputFd, DuplexFd or a descriptor"
+            )
     return CommandOptions(
         cwd=None if cwd is None else os.fspath(cwd),
         env=None if env is None else dict(env),
@@ -431,18 +457,6 @@ def _shell_script(template: TemplateStrings | TemplateLike, values: tuple[Any, .
 def with_options(command: StandardCommand, **changes: Any) -> StandardCommand:
     """``command`` with some of its ``CommandOptions`` replaced."""
     return StandardCommand(command.command, command.args, replace(command.options, **changes))
-
-
-def _input(value: CommandInput, name: str) -> CommandInput:
-    if not isinstance(value, str):
-        require_stream(value, name)
-    return value
-
-
-def _output(value: CommandOutput, name: str) -> CommandOutput:
-    if not isinstance(value, str):
-        require_sink(value, name)
-    return value
 
 
 def _prefix(command: Command, executable: str, args: tuple[Word, ...]) -> Command:
