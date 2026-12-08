@@ -5,7 +5,9 @@ parent, attributes, events, links, timing, kind and status."""
 from __future__ import annotations
 
 import random
+import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal, Never, NotRequired, Protocol, TypedDict
 
 from pyfect import config
@@ -50,6 +52,7 @@ __all__ = [
     "Link",
     "OtlpSpan",
     "ResourceSpan",
+    "Sampler",
     "ScopeSpan",
     "SpanContextHook",
     "Status",
@@ -132,6 +135,40 @@ class TraceData(TypedDict):
     resourceSpans: list[ResourceSpan]
 
 
+@dataclass(frozen=True, slots=True)
+class Sampler:
+    """Keeps the share ``ratio`` (from 0 to 1) of traces, decided from the trace ID, so every
+    span of a trace gets the same decision (OpenTelemetry's ``TraceIdRatioBased``). With
+    ``parent_based``, the default, a span with a parent follows the parent's ``sampled`` flag,
+    even when made with ``sampled=True``, and only root spans use ``ratio``.
+
+    A sampler only drops spans: one pyfect leaves unsampled, such as a span below
+    ``MinimumTraceLevel``, is never exported."""
+
+    ratio: float
+    parent_based: bool = True
+
+    def keeps(self, trace_id: str, parent: AnySpan | None) -> bool:
+        """Whether a span of ``trace_id`` under ``parent``, which pyfect marked sampled, is
+        exported."""
+        if self.parent_based and parent is not None:
+            return parent.sampled
+        if self.ratio >= 1:
+            return True
+        if self.ratio <= 0:
+            return False
+        # As OpenTelemetry's probability sampler, a trace is kept when the last 56 bits of its
+        # ID reach ``(1 - ratio) * 2**56``. Effect compares the top 52 of them, which a double
+        # holds exactly; so does this. A trace ID without hex digits there is kept.
+        digits = trace_id[-14:-1]
+        if _HEX.fullmatch(digits) is None:
+            return True
+        return int(digits, 16) >= (1 - self.ratio) * 2**52
+
+
+_HEX = re.compile(r"[0-9a-fA-F]+")
+
+
 class SpanContextHook(Protocol):
     """Runs one fiber step inside ``span``, the fiber's current span: call
     ``run()`` and return what it returns (Effect's ``context`` option)."""
@@ -172,19 +209,26 @@ class _OtlpTracerSpan:
         "status",
     )
 
-    def __init__(self, request: SpanRequest, export: Callable[[_OtlpTracerSpan], None]) -> None:
+    def __init__(
+        self,
+        request: SpanRequest,
+        export: Callable[[_OtlpTracerSpan], None],
+        sampler: Sampler | None = None,
+    ) -> None:
         self.name: str = request.name
         self.parent: AnySpan | None = request.parent
         self.annotations: Context = request.annotations
         self.links: list[SpanLink] = request.links
         self.kind: SpanKind = request.kind
-        self.sampled: bool = request.sampled
         self.status: SpanStatus = Started(request.start_time)
         self._export = export
         self._trace_id: str | None = None
         self._span_id: str | None = None
         self._attributes: dict[str, object] | None = None
         self._events: list[_SpanEvent] | None = None
+        self.sampled: bool = request.sampled and (
+            sampler is None or sampler.keeps(self.trace_id, self.parent)
+        )
 
     def __repr__(self) -> str:
         return f"OtlpSpan({self.name!r})"
@@ -327,12 +371,14 @@ def make(
     max_batch_size: int | None = None,
     context: SpanContextHook | None = None,
     shutdown_timeout: DurationInput | None = None,
+    sampler: Sampler | None = None,
 ) -> Effect[Tracer, Never, Flusher | OtlpSerialization | HttpClient | Scope]:
     """A tracer exporting each sampled span to ``url`` when it ends, in
     batches of ``max_batch_size`` (1000) every ``export_interval`` (5
     seconds), flushed for at most ``shutdown_timeout`` (3 seconds) when the
     scope closes. ``context`` runs every step of a fiber inside a span
-    (an OpenTelemetry-style bridge)."""
+    (an OpenTelemetry-style bridge). A ``sampler`` drops a share of the traces; without one,
+    every span pyfect marks sampled is exported."""
 
     @gen
     def build():
@@ -364,7 +410,7 @@ def make(
                 made.push(_otlp_span(span))
 
         return Tracer(
-            lambda request: _OtlpTracerSpan(request, export),
+            lambda request: _OtlpTracerSpan(request, export, sampler),
             None if context is None else _context_hook(context),
         )
 
@@ -381,6 +427,7 @@ def layer(
     max_batch_size: int | None = None,
     context: SpanContextHook | None = None,
     shutdown_timeout: DurationInput | None = None,
+    sampler: Sampler | None = None,
 ) -> Layer[Flusher, Never, OtlpSerialization | HttpClient]:
     """Installs ``make``'s tracer, with the shared ``layer_flusher``."""
     tracer = make(
@@ -392,6 +439,7 @@ def layer(
         max_batch_size=max_batch_size,
         context=context,
         shutdown_timeout=shutdown_timeout,
+        sampler=sampler,
     )
     return _layer.effect(CurrentTracer, tracer).pipe(_layer.provide_merge(exporter.layer_flusher))
 

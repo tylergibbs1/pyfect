@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 import pyfect as fx
-from pyfect import cause, exit, layer
+from pyfect import cause, config_provider, exit, layer
 from pyfect._version import VERSION
 from pyfect.http import body as http_body
 from pyfect.layer import Layer
@@ -27,13 +27,16 @@ from pyfect.tracer import ExternalSpan, NativeSpan, Span, SpanLink, Started
 from ._otlp import Collector, client_layer, collector
 
 
-def _capture() -> tuple[Collector, Layer[otlp_exporter.Flusher]]:
+def _capture(
+    sampler: otlp_tracer.Sampler | None = None,
+) -> tuple[Collector, Layer[otlp_exporter.Flusher]]:
     seen, http = collector()
     tracing = (
         otlp_tracer.layer(
             url="http://localhost:4318/v1/traces",
             resource={"service_name": "test", "service_version": "service-version"},
             export_interval="1 hour",
+            sampler=sampler,
         )
         .pipe(layer.provide(otlp_serialization.layer_json))
         .pipe(layer.provide(client_layer(http)))
@@ -197,3 +200,106 @@ def test_exports_a_span_once_when_end_is_called_again() -> None:
 
     span = _export_span(exit.void, end_again)
     assert span["status"] == {"code": 0}
+
+
+def _exported_names(seen: Collector) -> list[str]:
+    return [span["name"] for scope in _scope_spans(seen) for span in scope["spans"]]
+
+
+def _emit_spans() -> fx.Effect[None, Any, Any]:
+    """Ends a root span with a local child, a span continued from a sampled remote parent, and
+    a span forced to be sampled under an unsampled remote parent."""
+    parent = ExternalSpan(trace_id="0af7651916cd43dd8448eb211c80319c", span_id="b7ad6b7169203331")
+    unsampled = ExternalSpan(trace_id=parent.trace_id, span_id=parent.span_id, sampled=False)
+
+    @fx.gen
+    def program():
+        yield from fx.void.with_span("local").with_span("root")
+        yield from fx.void.with_span("remote", parent=parent)
+        yield from fx.void.with_span("forced", parent=unsampled, sampled=True)
+        yield from _flush()
+
+    return program
+
+
+def test_sampler_samples_by_the_last_56_bits_of_the_trace_id() -> None:
+    """sampler / samples by the last 56 bits of the trace ID"""
+    seen, tracing = _capture(otlp_tracer.Sampler(0.5, parent_based=False))
+
+    @fx.gen
+    def program():
+        for name, trace_id in [
+            ("below", "ffffffffffffffffff7fffffffffffff"),
+            ("at", "00000000000000000080000000000000"),
+        ]:
+            parent = ExternalSpan(trace_id=trace_id, span_id="0000000000000001")
+            yield from fx.void.with_span(name, parent=parent)
+        yield from _flush()
+
+    fx.run_sync(program.pipe(layer.provide(tracing)))
+    assert _exported_names(seen) == ["at"]
+
+
+@pytest.mark.parametrize(("ratio", "expected"), [(0.5, ["span"]), (0, [])])
+def test_sampler_keeps_trace_ids_that_are_not_hex_unless_the_ratio_is_0(
+    ratio: float, expected: list[str]
+) -> None:
+    """sampler / keeps trace IDs that are not hex unless the ratio is 0"""
+    parent = ExternalSpan(trace_id="trace-456", span_id="0000000000000001")
+    seen, tracing = _capture(otlp_tracer.Sampler(ratio, parent_based=False))
+
+    @fx.gen
+    def program():
+        yield from fx.void.with_span("span", parent=parent)
+        yield from _flush()
+
+    fx.run_sync(program.pipe(layer.provide(tracing)))
+    assert _exported_names(seen) == expected
+
+
+def test_sampler_keeps_the_parents_decision_by_default() -> None:
+    """sampler / keeps the parent's decision by default"""
+    seen, tracing = _capture(otlp_tracer.Sampler(0))
+    fx.run_sync(_emit_spans().pipe(layer.provide(tracing)))
+    assert _exported_names(seen) == ["remote"]
+
+
+def test_without_a_sampler_every_sampled_span_is_exported() -> None:
+    seen, tracing = _capture()
+    fx.run_sync(_emit_spans().pipe(layer.provide(tracing)))
+    assert _exported_names(seen) == ["local", "root", "remote", "forced"]
+
+
+@pytest.mark.parametrize(
+    ("trace_id", "kept"),
+    [
+        # 13 hex digits before the last one; ``int`` would also read these, JavaScript does not
+        ("0000000000000000001_000000000000", True),
+        ("000000000000000000 0000000000000", True),
+        ("0000000000000000000000000000000f", False),
+    ],
+)
+def test_a_sampler_reads_only_hex_digits(trace_id: str, kept: bool) -> None:
+    assert otlp_tracer.Sampler(0.5, parent_based=False).keeps(trace_id, None) is kept
+
+
+@pytest.mark.parametrize("sampler", ["always_off", "jaeger_remote"])
+def test_layer_from_config_ignores_otel_traces_sampler_until_0_8_0(sampler: str) -> None:
+    # Effect 4.2 reads OTEL_TRACES_SAMPLER; that waits for 0.8.0 (tests/_effect_titles_080.py).
+    seen, http = collector()
+    env = {
+        "OTEL_SERVICE_NAME": "test",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://localhost:4318/v1/traces",
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "OTEL_BSP_SCHEDULE_DELAY": "3600000",
+        "OTEL_TRACES_SAMPLER": sampler,
+        "OTEL_TRACES_SAMPLER_ARG": "1.5",
+    }
+    tracing = (
+        otlp_tracer.layer_from_config()
+        .pipe(layer.provide(otlp_serialization.layer_json))
+        .pipe(layer.provide(client_layer(http)))
+        .pipe(layer.provide(config_provider.layer(config_provider.from_env(env))))
+    )
+    fx.run_sync(_emit_spans().pipe(layer.provide(tracing)))
+    assert _exported_names(seen) == ["local", "root", "remote", "forced"]

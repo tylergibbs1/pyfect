@@ -56,16 +56,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "--completions offers the active CliConfig.builtIns on every command",
         "offers a global flag spelling only where the parser resolves it to that flag",
     ),
-    "effect/test/observability/OtlpConfig.test.ts": (
-        "does not install exporters when only the endpoint is set",
-    ),
-    "effect/test/observability/OtlpTracer.test.ts": (
-        "samples by the last 56 bits of the trace ID",
-        "keeps trace IDs that are not hex unless the ratio is 0",
-        "keeps the parent's decision by default",
-        "follows OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG",
-        "fails on an unsupported OTEL_TRACES_SAMPLER or OTEL_TRACES_SAMPLER_ARG",
-    ),
     "effect/test/process/ChildProcessSpawnerTest.ts": (
         "should keep output when spawn is passed as a callback",
         "should not block on large unforwarded output from earlier stages",

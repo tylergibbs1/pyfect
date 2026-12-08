@@ -17,7 +17,14 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     # another domain or path replaces the first. Effect keys them by name, domain and path and
     # makes ``Cookies.cookies`` an ordered array. Effect also builds each ``toHttpEffect`` app
     # and ``serve`` with a fresh router, where today a sub-app's routes land on the outer one.
+    #
+    # OtlpTracer.layerFromConfig reads OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG: a deployment
+    # that sets them for other SDKs starts dropping spans, and an unsupported value fails the layer.
     10149: {
+        "effect/test/observability/OtlpTracer.test.ts": (
+            "follows OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG",
+            "fails on an unsupported OTEL_TRACES_SAMPLER or OTEL_TRACES_SAMPLER_ARG",
+        ),
         "effect/test/encoding/Yaml.test.ts": (
             "rejects block keys with content after their closing quote",
             "rejects %s with parse and parseAll",

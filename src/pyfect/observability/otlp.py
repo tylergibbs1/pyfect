@@ -24,7 +24,7 @@ from pyfect.observability.otlp_exporter import Compression, Flusher
 from pyfect.observability.otlp_metrics import AggregationTemporality
 from pyfect.observability.otlp_resource import ResourceOptions
 from pyfect.observability.otlp_serialization import OtlpSerialization
-from pyfect.observability.otlp_tracer import SpanContextHook
+from pyfect.observability.otlp_tracer import Sampler, SpanContextHook
 
 __all__ = ["layer", "layer_from_config", "layer_json", "layer_protobuf"]
 
@@ -43,10 +43,12 @@ def layer(
     metrics_export_interval: DurationInput | None = None,
     metrics_temporality: AggregationTemporality = "cumulative",
     tracer_export_interval: DurationInput | None = None,
+    tracer_sampler: Sampler | None = None,
     shutdown_timeout: DurationInput | None = None,
 ) -> Layer[Flusher, Never, HttpClient | OtlpSerialization]:
     """The OTLP logger, metrics exporter and tracer, posting below
-    ``base_url``; they share one ``Flusher``."""
+    ``base_url``; they share one ``Flusher``. ``tracer_sampler`` is the tracer's
+    ``sampler``."""
     base = _request.get(base_url)
 
     def url(path: str) -> str:
@@ -82,6 +84,7 @@ def layer(
             max_batch_size=max_batch_size,
             context=tracer_context,
             shutdown_timeout=shutdown_timeout,
+            sampler=tracer_sampler,
         ),
     )
 
@@ -121,6 +124,7 @@ def layer_json(
     metrics_export_interval: DurationInput | None = None,
     metrics_temporality: AggregationTemporality = "cumulative",
     tracer_export_interval: DurationInput | None = None,
+    tracer_sampler: Sampler | None = None,
     shutdown_timeout: DurationInput | None = None,
 ) -> Layer[Flusher, Never, HttpClient]:
     """``layer`` with OTLP/JSON bodies."""
@@ -137,6 +141,7 @@ def layer_json(
         metrics_export_interval=metrics_export_interval,
         metrics_temporality=metrics_temporality,
         tracer_export_interval=tracer_export_interval,
+        tracer_sampler=tracer_sampler,
         shutdown_timeout=shutdown_timeout,
     ).pipe(_layer.provide(otlp_serialization.layer_json))
 
@@ -155,6 +160,7 @@ def layer_protobuf(
     metrics_export_interval: DurationInput | None = None,
     metrics_temporality: AggregationTemporality = "cumulative",
     tracer_export_interval: DurationInput | None = None,
+    tracer_sampler: Sampler | None = None,
     shutdown_timeout: DurationInput | None = None,
 ) -> Layer[Flusher, Never, HttpClient]:
     """``layer`` with OTLP/protobuf bodies."""
@@ -171,5 +177,6 @@ def layer_protobuf(
         metrics_export_interval=metrics_export_interval,
         metrics_temporality=metrics_temporality,
         tracer_export_interval=tracer_export_interval,
+        tracer_sampler=tracer_sampler,
         shutdown_timeout=shutdown_timeout,
     ).pipe(_layer.provide(otlp_serialization.layer_protobuf))

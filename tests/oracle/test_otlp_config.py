@@ -109,3 +109,27 @@ def test_does_not_install_exporters_when_otel_sdk_disabled_is_true():
         assert seen.requests == []
 
     yield from program.pipe(layer.provide(built))
+
+
+@testing.effect
+def test_does_not_install_exporters_when_only_the_endpoint_is_set():
+    """Otlp.layerFromConfig does not install exporters when only the endpoint is set"""
+    seen, built = _test_layer(
+        {
+            "OTEL_SERVICE_NAME": "otel-config-test",
+            "OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector.example",
+            "OTEL_BLRP_MAX_EXPORT_BATCH_SIZE": "1",
+            "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "1",
+            "OTEL_METRIC_EXPORT_INTERVAL": "1000",
+        }
+    )
+
+    @fx.gen
+    def program():
+        yield from fx.log("endpoint-only log")
+        yield from metric.counter("otel_endpoint_only_counter").update(1)
+        yield from fx.void.with_span("endpoint-only-span")
+        yield from testing.adjust("1 second")
+        assert seen.requests == []
+
+    yield from program.pipe(layer.provide(built))
