@@ -25,6 +25,12 @@ which a late entry from another client has to respect.
 appends the event, runs its handler and succeeds with the handler's result;
 `write_many([...])` writes several under one lock; `log.entries` reads the journal.
 
+`log.replay()` runs the handlers over the journal again, or only over the events of
+`replay(groups=[...])`, to rebuild a projection; it writes nothing. Entries go through the
+compactors and are applied in id order in one `HandlerTransaction`. The projection has to
+start empty, so `event_log.layer(..., replay=True)`, which replays before the log is
+ready, suits in-memory projections over a persisted journal.
+
 <CodeOutput>
 
 <include meta='title="groceries.py"'>../../snippets/eventlog/groceries.py</include>
@@ -69,6 +75,9 @@ Pass `key_type`: without it the key is `object`, so a callback that types its ke
 `event_journal.layer_memory` keeps entries in memory. `sql_event_journal.layer()` keeps
 them in a [SQL](/docs/sql) database (SQLite or PostgreSQL), with local writes serialized
 across processes. Entry ids are UUID v7, so the journal is ordered by time.
+A journal whose storage other processes write can set `external_changes` to a
+subscription to the entries they commit: the log invalidates their reactivity keys without
+running their handlers, which ran where they were committed.
 
 ## Sync with a server
 

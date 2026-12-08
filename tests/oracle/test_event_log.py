@@ -1083,9 +1083,11 @@ def test_invalidates_entries_another_tab_commits_once():
         yield from changes.offer(remote_entry)
         yield from changes.fail(EventLogRemoteError(method="changes", cause="offline"))
         connections = yield from fx.Queue[None].unbounded()
-        yield from registry.register_remote(
-            _remote(lambda **_: connections.offer(None).as_(changes))
-        )
+
+        def connect(**_: object) -> fx.Effect[fx.Queue[RemoteEntry, EventLogRemoteError]]:
+            return connections.offer(None).as_(changes)
+
+        yield from registry.register_remote(_remote(connect))
         yield from connections.take()
         # The reconnection is a barrier: the echo has been processed.
         yield from testing.adjust("200 millis")
