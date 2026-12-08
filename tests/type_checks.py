@@ -7052,6 +7052,7 @@ def check_http_api(
     def admin_client(http: fx.http.HttpClientService[Any, Any]) -> None:
         api_client.group(users_only, ApiAdmin, http_client=http)  # pyright: ignore[reportArgumentType]
         assert_type(api_client.group(api, ApiAdmin, http_client=http), fx.Effect[ApiAdmin])
+        assert_type(api_client.from_group(ApiAdmin), fx.Effect[ApiAdmin, Never, HttpClient])
 
     del admin_client
 

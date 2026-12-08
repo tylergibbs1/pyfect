@@ -26,7 +26,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "adds Retry-After to a declared 429 from HttpMiddleware.rateLimit",
     ),
     "effect/test/httpapi/HttpApiClient.test.ts": (
-        "builds a group client with the HttpClient and client middleware from the context",
         "keeps an outer endpoint's path redaction for an endpoint called from its middleware",
         "sends an optional NoContent payload only when it is supplied",
         "encodes a payload codec targeting Void using its wire schema",

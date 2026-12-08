@@ -167,6 +167,38 @@ def group[G: HttpApiGroup[Any, Any]](
     return context().map(build)
 
 
+_group = group
+"""``group``, for ``from_group``, whose parameter has the same name."""
+
+
+def from_group[G: HttpApiGroup[Any, Any]](
+    group: type[G],
+    *,
+    transform_client: Callable[
+        [HttpClientService[HttpClientError, Never]], HttpClientService[Any, Any]
+    ]
+    | None = None,
+    transform_response: TransformResponse | None = None,
+    base_url: str | Url | None = None,
+) -> Effect[G, Never, HttpClient]:
+    """The client of a group declared without an ``HttpApi``, sending through the
+    ``HttpClient`` service (``transform_client`` changes it first). Its client middleware are
+    read from the context, as ``make`` does, and get ``group`` itself."""
+    api = HttpApi.make(cast("AnyGroup", group).identifier).add(group)
+
+    def with_client(http: HttpClientService[HttpClientError, Never]) -> Effect[G]:
+        sending = http if transform_client is None else transform_client(http)
+        return _group(
+            api,
+            group,
+            http_client=sending,
+            transform_response=transform_response,
+            base_url=base_url,
+        )
+
+    return HttpClient().flat_map(with_client)
+
+
 def endpoint[P, Q, B, CB, H, S1, CS, E, M](
     api: HttpApi[Any],
     group: AnyGroup,
@@ -551,6 +583,7 @@ __all__ = [
     "compile_path",
     "decode_response",
     "endpoint",
+    "from_group",
     "get_group",
     "group",
     "is_upgraded",

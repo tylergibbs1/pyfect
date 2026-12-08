@@ -26,7 +26,7 @@ from pyfect._core import Effect
 from pyfect.encoding import sse
 from pyfect.exit import Exit, Failure, Success
 from pyfect.http import response
-from pyfect.http.client import HttpClientService, TracerHeaderFilter
+from pyfect.http.client import HttpClient, HttpClientService, TracerHeaderFilter
 from pyfect.http.client import make as make_http_client
 from pyfect.http.error import DecodeError, HttpClientError, StatusCodeError
 from pyfect.http.request import HttpClientRequest
@@ -46,6 +46,7 @@ from pyfect.http_api.api import (
     SuccessParseOptions,
 )
 from pyfect.http_api.group import HttpApiGroup
+from pyfect.http_api.middleware import ClientMiddlewareOptions, HttpApiMiddleware, layer_client
 from pyfect.schema import SchemaError
 from pyfect.scope import scoped
 from pyfect.stream import Stream
@@ -964,6 +965,45 @@ def test_applies_transform_client_to_endpoint_clients_exactly_once() -> None:
     _run(effect.gen(program))
     assert len(transformations) == 1
     assert [url for _, url in sent] == ["https://api.example.com/health"] * 2
+
+
+def test_from_group_builds_a_group_client_with_the_http_client_and_client_middleware() -> None:
+    """HttpApiClient / fromGroup / builds a group client with the HttpClient and client middleware from the context"""  # noqa: E501
+
+    class Auth(HttpApiMiddleware, key="HttpApiClient/fromGroup/Auth"):
+        pass
+
+    users = (
+        HttpApiGroup.make("users")
+        .add(
+            ep.get(
+                "getUser",
+                "/users/:id",
+                params=struct({"id": S.String}),
+                success=struct({"id": S.String}),
+            )
+        )
+        .middleware(Auth)
+    )
+    sent: list[tuple[HttpClientRequest, str]] = []
+    middleware_groups: list[object] = []
+
+    def auth(options: ClientMiddlewareOptions) -> Any:
+        middleware_groups.append(options.group)
+        return options.next(options.request)
+
+    def program() -> Any:
+        users_client = yield from client.from_group(users, base_url="https://api.example.com")
+        return (yield from users_client.method("getUser")(params={"id": "1"}))
+
+    user = _run(
+        effect.gen(program)
+        .pipe(fx.provide_service(HttpClient, _responding('{"id":"1"}', sent=sent)))
+        .pipe(fx.provide(layer_client(Auth, auth)))
+    )
+    assert user == {"id": "1"}
+    assert [url for _, url in sent] == ["https://api.example.com/users/1"]
+    assert middleware_groups == [users]
 
 
 _OPERATIONS_API = HttpApi.make("Api").add(
