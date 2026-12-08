@@ -8,12 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/FiberDiagnostics.test.ts": (
-        "snapshot and stats report live fibers by state",
-        "unjoinedDefects reports unawaited defects, skips awaited ones, and filters with except",
-        "settle waits for a fiber that is still finishing",
-        "watch calls onStall once per quiet period and again after progress",
-    ),
     "effect/test/FileSystem.test-utils.ts": (
         "glob drops paths a `!` pattern excludes",
         "glob applies dot per rule and lists every path for an empty filter",
