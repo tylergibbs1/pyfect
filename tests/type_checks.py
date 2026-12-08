@@ -9816,6 +9816,22 @@ def eventlog_checks() -> None:
 
     del use
 
+    # Building the service without ``replay=`` is deprecated (required in 0.8.0).
+    def build_without_replay(log: ev_log.EventLogService) -> None:
+        ev_log.EventLogService(
+            lambda _: fx.succeed([]), log.entries, log.destroy, log.synced, lambda _: fx.succeed([])
+        )  # pyright: ignore[reportDeprecated]
+        ev_log.EventLogService(
+            lambda _: fx.succeed([]),
+            log.entries,
+            log.destroy,
+            log.synced,
+            lambda _: fx.succeed([]),
+            replay=lambda _: fx.void,
+        )
+
+    del build_without_replay
+
     handlers = ev_log.group(
         group,
         lambda h: h.handle(user_created, lambda i: fx.sync(lambda: i.payload["id"]).as_void()),
