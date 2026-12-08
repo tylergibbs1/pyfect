@@ -11,6 +11,7 @@ from pathlib import Path
 import _effect_bodies
 import pytest
 from _effect_bodies import Drift, body_hash, drift, hashes_in_source, refresh
+from _effect_titles import calls_in_source
 
 
 @pytest.fixture(scope="module")
@@ -113,3 +114,30 @@ def test_the_record_round_trips(tmp_path: Path) -> None:
     record = _record(_BEFORE) | {"x/test/A.test.ts": {"maps ${} to \0": "abc"}}
     _effect_bodies.dump(record, path)
     assert _effect_bodies.load(path) == record
+
+
+def test_a_regex_literal_with_quotes_ends_where_its_call_does() -> None:
+    # Effect's completions tests match scripts with /... '[^']*' .../: the quote in the regex
+    # must not open a string that runs on into the next tests' bodies.
+    source = """
+describe("Fish", () => {
+  it("matches", () => {
+    assert.isTrue(/^complete( -n '[^']*')? -f$/.test(line))
+    assert.match(script, /\\{\\s+if \\(-not "x/)
+  })
+  it("next", () => { f(`a`) })
+})
+"""
+    calls = dict(calls_in_source(source))
+    assert set(calls) == {"matches", "next"}
+    assert calls["matches"].endswith("})") and "next" not in calls["matches"]
+    later = source.replace("f(`a`)", "f(`b`)")
+    assert hashes_in_source(later, ["matches"]) == hashes_in_source(source, ["matches"])
+    # A string after an operator is still a string, comment markers and all.
+    assert body_hash('it("u", () => f({ u: "https://a" }))') != body_hash(
+        'it("u", () => f({ u: "https://b" }))'
+    )
+    # Division is not a regex: the quote after it still opens a string.
+    assert dict(calls_in_source('it("d", () => { x = a / b; y = "/" })')) == {
+        "d": 'it("d", () => { x = a / b; y = "/" })'
+    }

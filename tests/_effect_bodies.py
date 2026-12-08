@@ -25,7 +25,13 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 import _effect_ref
-from _effect_titles import calls_in_source, effect_files_in, ported_titles, skip_string
+from _effect_titles import (
+    calls_in_source,
+    effect_files_in,
+    ported_titles,
+    skip_regex,
+    skip_string,
+)
 
 MANIFEST = Path(__file__).with_name("_effect_bodies.json")
 RECORD = "uv run python tests/_effect_bodies.py"
@@ -33,7 +39,7 @@ RECORD = "uv run python tests/_effect_bodies.py"
 type Hashes = Mapping[str, Mapping[str, str]]
 """Effect test file (under ``packages``) to ported title to the hash of its test's body."""
 
-_STRING_OR_COMMENT = re.compile(r"[\"'`]|//|/\*")
+_LITERAL_OR_COMMENT = re.compile(r"[\"'`/]")
 _SPACE_BY_PUNCTUATION = re.compile(r" ?([^\w$ ]) ?")
 _TRAILING_COMMA = re.compile(r",(?=[)\]}])")
 
@@ -41,14 +47,20 @@ _TRAILING_COMMA = re.compile(r",(?=[)\]}])")
 def _without_comments(text: str) -> str:
     out: list[str] = []
     index = 0
-    while match := _STRING_OR_COMMENT.search(text, index):
+    while match := _LITERAL_OR_COMMENT.search(text, index):
         out.append(text[index : match.start()])
-        if match.group() == "//":
+        if (end := skip_regex(text, match.start())) > match.start():
+            out.append(text[match.start() : end])
+            index = end
+        elif text.startswith("//", match.start()):
             end = text.find("\n", match.start())
             index = len(text) if end < 0 else end
-        elif match.group() == "/*":
+        elif text.startswith("/*", match.start()):
             end = text.find("*/", match.start() + 2)
             index = len(text) if end < 0 else end + 2
+        elif match.group() == "/":
+            out.append("/")
+            index = match.start() + 1
         else:
             index = skip_string(text, match.start())
             out.append(text[match.start() : index])

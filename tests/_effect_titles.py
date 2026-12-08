@@ -42,14 +42,57 @@ def skip_string(text: str, start: int) -> int:
     return index
 
 
+_OPERATOR_BEFORE_REGEX = frozenset("(,=:[!&|?{};+-*%<>~^")
+_KEYWORD_BEFORE_REGEX = re.compile(r"(?<![\w$])(?:return|typeof|case|in|of|yield|await)$")
+
+
+def _regex_can_open(text: str, start: int) -> bool:
+    """Whether a ``/`` at ``start`` opens a regex literal: it follows an operator or a keyword,
+    or starts the text, where a division would follow an operand."""
+    before = text[max(0, start - 200) : start].rstrip()
+    if not before or before[-1] in _OPERATOR_BEFORE_REGEX:
+        return True
+    return _KEYWORD_BEFORE_REGEX.search(before[-7:]) is not None
+
+
+def skip_regex(text: str, start: int) -> int:
+    """The index after the regex literal opening at ``start``, or ``start`` when the ``/`` there
+    is a division (what precedes it is an operand) or not a literal on one line."""
+    if text[start] != "/" or text.startswith(("//", "/*"), start):
+        return start
+    if not _regex_can_open(text, start):
+        return start
+    in_class = False
+    index = start + 1
+    while index < len(text) and text[index] != "\n":
+        char = text[index]
+        if char == "\\":
+            index += 1
+        elif char == "[":
+            in_class = True
+        elif char == "]":
+            in_class = False
+        elif char == "/" and not in_class:
+            index += 1
+            while index < len(text) and text[index].isalpha():
+                index += 1
+            return index
+        index += 1
+    return start
+
+
 def skip_balanced(text: str, start: int) -> int:
-    """The index after the bracket opening at ``start``, skipping strings and comments."""
+    """The index after the bracket opening at ``start``, skipping strings, regex literals and
+    comments."""
     depth = 0
     index = start
     while index < len(text):
         char = text[index]
         if char in "\"'`":
             index = skip_string(text, index)
+            continue
+        if char == "/" and (end := skip_regex(text, index)) > index:
+            index = end
             continue
         if text.startswith("//", index):
             end = text.find("\n", index)
