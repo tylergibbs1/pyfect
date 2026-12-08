@@ -547,22 +547,53 @@ def test_rejects_alone_and_before_or_after_valid_shapes(name: str, malformed: st
 
 
 @pytest.mark.parametrize(
-    ("name", "source"),
+    ("name", "source", "expected"),
     [
-        ("indentless mapping value", "a:\n- - 1\n  - 2\n"),
-        ("indented mapping value", "a:\n  - - 1\n    - 2\n"),
-        ("root sequence", "- - 1\n  - 2\n"),
-        ("blank line between nested entries", "- - 1\n\n  - 2\n"),
-        ("nested entry after a scalar item", "a:\n- 1\n- - 2\n"),
-        ("nested mapping item", "a:\n- - b: 1\n"),
-        ("single-line nested sequence", "- - 1\n"),
-        ("empty nested entry", "- -\n"),
+        ("an indentless mapping value", "a:\n- - 1\n  - 2\n", {"a": [[1, 2]]}),
+        ("an indented mapping value", "a:\n  - - 1\n    - 2\n", {"a": [[1, 2]]}),
+        ("a root sequence", "- - 1\n  - 2\n", [[1, 2]]),
+        ("a blank line between nested entries", "- - 1\n\n  - 2\n", [[1, 2]]),
+        ("a nested entry after a scalar item", "a:\n- 1\n- - 2\n", {"a": [1, [2]]}),
+        ("a nested mapping item", "a:\n- - b: 1\n", {"a": [[{"b": 1}]]}),
+        ("a single-line nested sequence", "- - 1\n", [[1]]),
+        ("an empty nested entry", "- -\n", [[None]]),
+        ("three levels", "- - - 1\n    - 2\n  - 3\n- 4\n", [[[1, 2], 3], 4]),
+        (
+            "extra space after the outer dash",
+            "-   - 1\n    - b: 1\n      c: 2\n",
+            [[1, {"b": 1, "c": 2}]],
+        ),
+        (
+            "anchors, aliases, flow collections and block scalars",
+            "- - &a x\n  - *a\n  - [1, {b: c}]\n  - |\n    text\n",
+            [["x", "x", [1, {"b": "c"}], "text\n"]],
+        ),
     ],
 )
-def test_unsupported_compact_nested_block_sequences_rejects(name: str, source: str):
-    """unsupported compact nested block sequences rejects %s"""
+def test_compact_nested_block_sequences_parses(name: str, source: str, expected: object):
+    """compact nested block sequences parses %s"""
+    assert yaml.parse(source) == expected, name
+
+
+def test_parses_yaml_1_2_2_example_8_15_block_sequence_entry_types():
+    """parses YAML 1.2.2 example 8.15 (block sequence entry types)"""
+    assert yaml.parse(
+        "- # Empty\n- |\n block node\n- - one # Compact\n  - two # sequence\n"
+        "- one: two # Compact mapping\n"
+    ) == [None, "block node\n", ["one", "two"], {"one": "two"}]
+
+
+def test_rejects_a_less_indented_nested_entry():
+    """compact nested block sequences rejects a less-indented nested entry"""
     with pytest.raises(ValueError):
-        yaml.parse(source)
+        yaml.parse("- - 1\n - 2\n")
+
+
+def test_reads_or_refuses_a_compact_sequence_of_any_depth():
+    """(pyfect) each level reads its entry from the line in place, so a line of 200,000
+    dashes is read or refused (nested too deeply) without copying the line per level"""
+    result = yaml.parse_all("- " * 200_000 + "1")
+    assert isinstance(result, Ok) or "nested too deeply" in result.error.message
 
 
 @pytest.mark.parametrize(
@@ -570,6 +601,7 @@ def test_unsupported_compact_nested_block_sequences_rejects(name: str, source: s
     [
         ("mapping value", "a: one\n  - two\n", {"a": "one - two"}),
         ("sequence item", "- one\n  - two\n", ["one - two"]),
+        ("nested sequence item", "- - 1\n   - 2\n", [["1 - 2"]]),
     ],
 )
 def test_preserves_a_dash_in_a_plain_continuation_of_a(name: str, source: str, expected: object):

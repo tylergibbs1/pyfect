@@ -7,8 +7,4 @@ Only this area's packages edit this file: each deletes the titles it ports.
 
 from __future__ import annotations
 
-TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/encoding/Yaml.test.ts": (
-        "parses YAML 1.2.2 example 8.15 (block sequence entry types)",
-    ),
-}
+TITLES: dict[str, tuple[str, ...]] = {}

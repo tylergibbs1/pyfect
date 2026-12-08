@@ -5,19 +5,23 @@ the ``yaml`` 2.9.0 package).
 ``parse`` reads back as the same values; the rest of this note is about
 ``parse``.
 
-One document: block and flow collections, indentless sequence values,
-multiline plain and quoted scalars, block scalars, anchors and aliases, YAML
-1.1 merge keys (an unquoted ``<<`` merges a mapping or a list of mappings;
-explicit keys win over merged ones, earlier sources over later ones), with
-the YAML 1.2 core schema (``null`` / ``~``, booleans, ints including ``0x``
-and ``0o``, floats, ``.inf``, ``.nan``; dates stay strings). Unlike YAML 1.2,
-a multiline flow collection's closing bracket may sit at its parent's
-indentation.
+A document: block and flow collections (with single ``key: value`` pairs in
+flow sequences and flow keys without values), compact nested block sequences
+(``- - value``), indentless sequence values, multiline plain and quoted
+scalars, block scalars, anchors and aliases, YAML 1.1 merge keys (an unquoted
+``<<`` merges a mapping or a list of mappings; explicit keys win over merged
+ones, earlier sources over later ones), with the YAML 1.2 core schema
+(``null`` / ``~``, booleans, ints including ``0x`` and ``0o``, floats,
+``.inf``, ``.nan``; dates stay strings). Unlike YAML 1.2, a multiline flow
+collection's closing bracket may sit at its parent's indentation. ``parse``
+reads one document, ``parse_all`` a stream of them separated by ``---`` and
+``...``, each with its own anchors.
 
-Not supported, as in Effect: compact nested block sequences (``- - value``),
-multiline quoted scalars in flow collections, explicit complex keys, tags and
-directives, recursive aliases, and document streams. Mapping keys are
-strings. Malformed or unsupported text raises ``ValueError``.
+Not supported: multiline quoted scalars in flow collections, explicit keys,
+recursive aliases, and (until pyfect 0.8.0, which follows Effect 4.2 there) tags,
+which stay text, and directives, which are skipped. Mapping keys are strings.
+Malformed or unsupported text raises ``ValueError`` (``parse``) or is an
+``EncodingError`` (``parse_all``).
 """
 
 from __future__ import annotations
@@ -644,8 +648,12 @@ class _Parser:
         else:
             mapping.set(_parse_key(raw_key), value, fail)
 
-    def _sequence(self, indent: int) -> list[object]:
+    def _sequence(self, indent: int, first: tuple[_Line, int] | None = None) -> list[object]:
+        """The block sequence at ``indent``; ``first`` is a line and the column of an entry
+        that shares the line with the dash of an enclosing entry (``- - value``)."""
         output: list[object] = []
+        if first is not None:
+            self._sequence_entry(output, *first, indent)
         while True:
             self._skip_ignored()
             line = self._line(self._index)
@@ -656,22 +664,32 @@ class _Parser:
             if not _is_sequence_entry(line.text):
                 return output
             self._index += 1
-            item = trim_start(line.text[1:])
-            if _is_sequence_entry(item):
-                self._fail(line, "Compact nested block sequences are not supported")
-            separator = _mapping_separator(item)
-            if separator == -1:
-                output.append(self._node_value(item, indent))
-            else:
-                # The mapping is indented to its first key, which may sit more
-                # than one space after the dash.
-                key_offset = len(line.text) - len(item)
-                if "\t" in line.text[1:key_offset]:
-                    self._fail(line, "Tabs cannot be used for YAML indentation")
-                mapping_indent = indent + key_offset
-                mapping = _MappingBuilder()
-                self._mapping_entry(mapping, item, separator, mapping_indent, line)
-                output.append(self._mapping(mapping_indent, mapping))
+            self._sequence_entry(output, line, 0, indent)
+
+    def _sequence_entry(self, output: list[object], line: _Line, dash: int, indent: int) -> None:
+        """The entry whose dash is at ``dash`` in ``line.text``, at ``indent``. A compact
+        collection after the dash is indented to its first character, which may sit more
+        than one space after the dash."""
+        text = line.text
+        start = dash + 1
+        while _is_space(text[start : start + 1]):
+            start += 1
+        offset = start - dash
+        if text.startswith("-", start) and text[start + 1 : start + 2] in ("", " "):
+            if "\t" in text[dash + 1 : start]:
+                self._fail(line, "Tabs cannot be used for YAML indentation")
+            output.append(with_fresh_stack(lambda: self._sequence(indent + offset, (line, start))))
+            return
+        item = text[start:]
+        separator = _mapping_separator(item)
+        if separator == -1:
+            output.append(self._node_value(item, indent))
+            return
+        if "\t" in text[dash + 1 : start]:
+            self._fail(line, "Tabs cannot be used for YAML indentation")
+        mapping = _MappingBuilder()
+        self._mapping_entry(mapping, item, separator, indent + offset, line)
+        output.append(self._mapping(indent + offset, mapping))
 
     def _node_value(
         self, raw_value: str, parent_indent: int, *, allow_indentless: bool = False
