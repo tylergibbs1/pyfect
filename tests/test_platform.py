@@ -201,7 +201,7 @@ def test_copy_makes_missing_parents_and_keeps_symbolic_links(
     yield from fs.copy(str(source / "f"), str(tmp_path / "new" / "deep" / "f"))
     yield from fs.copy(str(source), str(tmp_path / "copy"))
     assert (tmp_path / "new" / "deep" / "f").read_text() == "x"
-    assert os.readlink(tmp_path / "copy" / "link") == str(source / "f")
+    assert os.readlink(tmp_path / "copy" / "link") == "f"
     assert os.readlink(tmp_path / "copy" / "dangling") == "/nonexistent"
 
 

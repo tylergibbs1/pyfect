@@ -204,8 +204,8 @@ class FileSystemService(ABC):
     def remove(
         self, path: str, *, recursive: bool = False, force: bool = False
     ) -> Effect[None, PlatformError]:
-        """Remove a file, or a directory with ``recursive``. With ``force``
-        a missing path is no error."""
+        """Remove a file or a directory. A directory must be empty unless
+        ``recursive``. With ``force`` a missing path is no error."""
 
     @abstractmethod
     def rename(self, old_path: str, new_path: str) -> Effect[None, PlatformError]:

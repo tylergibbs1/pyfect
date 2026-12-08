@@ -148,7 +148,21 @@ def _remove(path: str, recursive: bool, force: bool) -> None:
     elif recursive:
         shutil.rmtree(path)
     else:
-        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
+        _remove_empty_directory(path, force)
+
+
+def _remove_empty_directory(path: str, force: bool) -> None:
+    """``rmdir``, which removes only an empty directory, in one call. A directory with entries
+    fails as it did before 0.8.0, with ``EISDIR`` (``BadResource``)."""
+    try:
+        os.rmdir(path)
+    except FileNotFoundError:
+        if not force:
+            raise
+    except OSError as error:
+        if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path) from error
 
 
 def _nanos(time: datetime | float) -> int:

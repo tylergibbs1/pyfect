@@ -134,6 +134,14 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "keeps series of one metric apart by their attributes across collections",
         ),
     },
+    # A non-empty directory that remove refuses is tagged DirectoryNotEmpty (BadResource today), and
+    # ENOTEMPTY from other calls too (Unknown today); SystemErrorTag gains a member, so an
+    # exhaustive match on it stops type checking.
+    11075: {
+        "effect/test/FileSystem.test-utils.ts": (
+            "remove deletes empty directories, requires recursive for non-empty ones and force for missing paths",  # noqa: E501
+        ),
+    },
     # An endpoint whose explicit closed ``params`` schema lacks a segment-leading path
     # parameter is accepted today (the parameter is ignored); Effect throws when it is defined.
     11114: {

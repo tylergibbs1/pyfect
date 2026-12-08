@@ -579,7 +579,11 @@ def test_make_directory_requires_parents_unless_recursive(fs_layer: Services[Fil
 def test_remove_requires_recursive_for_non_empty_directories_and_force_for_missing_paths(
     fs_layer: Services[FileSystem],
 ):
-    """remove requires recursive for non-empty directories and force for missing paths"""
+    """remove requires recursive for non-empty directories and force for missing paths
+
+    Effect 4.1.7's title. Effect 4.2 renames it, as it removes empty directories, ported here,
+    and tags the non-empty directory ``DirectoryNotEmpty``, which waits for 0.8.0
+    (``tests/_effect_titles_080.py``, #11075); until then it is ``BadResource``."""
     fs = yield from _fs()
     root = yield from fs.make_temp_directory_scoped()
     directory = f"{root}/directory"
@@ -589,9 +593,14 @@ def test_remove_requires_recursive_for_non_empty_directories_and_force_for_missi
     yield from fs.write_file_string(file, "content")
 
     error = yield from fs.remove(directory).flip()
-    assert not isinstance(error.reason, BadArgument)
+    assert isinstance(error.reason, BadResource)
     assert (error.reason.method, error.reason.path_or_descriptor) == ("remove", directory)
+    assert (yield from fs.read_file_string(f"{directory}/file")) == "content"
     yield from fs.remove(f"{directory}/", recursive=True)
+    assert not (yield from fs.exists(directory))
+
+    yield from fs.make_directory(directory)
+    yield from fs.remove(directory)
     assert not (yield from fs.exists(directory))
 
     error = yield from fs.remove(directory).flip()
@@ -604,23 +613,26 @@ def test_remove_requires_recursive_for_non_empty_directories_and_force_for_missi
 
 
 @testing.effect
-def test_copy_duplicates_directory_trees_and_replaces_files_when_overwrite_is_true(
+def test_copy_duplicates_directory_trees_with_relative_symlinks_and_replaces_files_when_overwrite_is_true(  # noqa: E501
     fs_layer: Services[FileSystem],
 ):
-    """copy duplicates directory trees and replaces files when overwrite is true"""
+    """copy duplicates directory trees with relative symlinks and replaces files when overwrite is true"""  # noqa: E501
     fs = yield from _fs()
     root = yield from fs.make_temp_directory_scoped()
     source = f"{root}/source"
     destination = f"{root}/destination.txt"
     yield from fs.make_directory(f"{source}/nested", recursive=True)
     yield from fs.write_file_string(f"{source}/nested/file.txt", "source")
+    yield from fs.symlink("file.txt", f"{source}/nested/link")
     yield from fs.write_file_string(destination, "destination")
 
     yield from fs.copy(source, f"{root}/copy/")
     yield from fs.copy(f"{source}/nested/file.txt", destination, overwrite=True)
-    yield from fs.write_file_string(f"{source}/nested/file.txt", "changed")
+    yield from fs.remove(source, recursive=True)
 
     assert (yield from fs.read_file_string(f"{root}/copy/nested/file.txt")) == "source"
+    assert (yield from fs.read_link(f"{root}/copy/nested/link")) == "file.txt"
+    assert (yield from fs.read_file_string(f"{root}/copy/nested/link")) == "source"
     assert (yield from fs.read_file_string(destination)) == "source"
 
     missing = f"{root}/missing"

@@ -1,5 +1,5 @@
 """``copy``: Node's recursive ``fs.cp``, which Effect's Node file system
-calls. Symbolic links are copied as links (a relative target made absolute),
+calls with ``verbatimSymlinks``. Symbolic links are copied as links with the same target,
 missing parents of the destination are made, and a destination that is the
 source, lies inside it, or is a directory where the source is a file (or the
 reverse) is refused before anything is written."""
@@ -49,8 +49,6 @@ def _check(source: str, target: str) -> tuple[os.stat_result, os.stat_result | N
 
 def _copy_link(source: str, target: str, existing: os.stat_result | None) -> None:
     link = os.readlink(source)
-    if not os.path.isabs(link):
-        link = os.path.abspath(os.path.join(os.path.dirname(source), link))
     if existing is not None and stat.S_ISLNK(existing.st_mode):
         os.unlink(target)
     os.symlink(link, target)

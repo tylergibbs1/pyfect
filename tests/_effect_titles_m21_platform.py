@@ -15,8 +15,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "watch calls onStall once per quiet period and again after progress",
     ),
     "effect/test/FileSystem.test-utils.ts": (
-        "remove deletes empty directories, requires recursive for non-empty ones and force for missing paths",  # noqa: E501
-        "copy duplicates directory trees with relative symlinks and replaces files when overwrite is true",  # noqa: E501
         "glob drops paths a `!` pattern excludes",
         "glob applies dot per rule and lists every path for an empty filter",
         "glob restricts a selection without the restriction adding paths",
