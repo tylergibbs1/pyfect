@@ -85,6 +85,9 @@ NOT_SHARED: dict[str, str] = {
     "pyfect.chat.chat_interaction.RegistryService": _SERVICE,
     "pyfect.chat.chat_test.Service": "one test's",
     "pyfect.cli._command.Command": "configured before the program runs, then only read",
+    "pyfect.testing._terminal.TestTerminal": (
+        "one test's terminal; its script, readers and output are under a lock of its own"
+    ),
     "pyfect.cluster.entity._queue.Replier": _ONE_OWNER,
     "pyfect.cluster.message_storage._memory.MemoryEncoded": _SERVICE,
     "pyfect.cluster.message_storage._service.MessageStorageService": _SERVICE,

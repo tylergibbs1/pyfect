@@ -485,14 +485,14 @@ def _wire(
             lambda text: encode(text, encoding), end_on_done=options.stdin.end_on_done
         )
     )
-    if not isinstance(options.stdin.stream, str | int):
+    if not isinstance(options.stdin.stream, (str, int)):
         yield from feed(options.stdin.stream, stdin)
     output_streams: dict[int, _Output] = {}
 
     def output(fd: int, option: CommandOutput) -> Generator[Effect[Any, Never, Scope], Any]:
         reader = pipes.outputs.get(fd)
         if reader is not None and _discarded(forwarded, fd):
-            if isinstance(option, str | int):
+            if isinstance(option, (str, int)):
                 reader.discard()
             else:
                 yield from pipeline.feed(reader, option)
@@ -692,7 +692,7 @@ class _Spawner:
 
 def _output_stream(reader: Reader | None, option: CommandOutput) -> _Output:
     raw: _Output = stream_.empty if reader is None else reader.stream
-    return raw if isinstance(option, str | int) else raw.transduce(option)
+    return raw if isinstance(option, (str, int)) else raw.transduce(option)
 
 
 def _source_fd(from_: PipeFrom) -> int | Literal["all"]:

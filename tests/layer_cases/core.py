@@ -160,6 +160,19 @@ def _console_log_once() -> AnyEffect:
     return run()
 
 
+def _terminal_display_once() -> AnyEffect:
+    """A fresh ``TestTerminal`` per build: each run sees only its own output."""
+
+    @fx.fn
+    def run():
+        service = yield from terminal.Terminal()
+        yield from service.display("hi")
+        output = yield from testing.terminal_output
+        return (yield from _expect(output, ["hi"]))
+
+    return run()
+
+
 @fx.fn
 def _read_config():
     value = yield from config.string("A")
@@ -291,6 +304,9 @@ CASES: dict[str, Case] = {
     "pyfect.testing.TestClock.layer": Case(layer=testing.TestClock.layer, use=_sleep_on_test_clock),
     "pyfect.testing.TestConsole.layer": Case(
         layer=testing.TestConsole.layer, use=_console_log_once
+    ),
+    "pyfect.testing.TestTerminal.layer": Case(
+        layer=testing.TestTerminal.layer, use=_terminal_display_once
     ),
     "pyfect.config_provider.layer": Case(
         layer=lambda: config_provider.layer(config_provider.from_env_record({"A": "1"})),

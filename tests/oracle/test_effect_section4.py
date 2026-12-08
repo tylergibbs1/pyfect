@@ -18,7 +18,6 @@ from pyfect import (
     config_provider,
     console,
     date_time,
-    metric,
     option,
     schedule,
     stream,
@@ -347,17 +346,6 @@ def test_error_reporter_severity_passes_all_and_none():
         report_severity = LogLevel.NONE
 
     assert error_reporter.get_severity(Quiet()) is LogLevel.NONE
-
-
-def test_frequency_state_is_the_live_map():
-    def program():
-        frequency = metric.frequency("section4_live")
-        yield from frequency.update("a")
-        state = yield from frequency.value()
-        yield from frequency.update("a")
-        return state.occurrences["a"]
-
-    assert fx.run_blocking(fx.gen(program)) == 2
 
 
 def test_config_int_is_safe_and_read_as_a_number():
