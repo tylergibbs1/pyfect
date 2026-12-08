@@ -106,6 +106,7 @@ _CLIENT_CASES: dict[str, Send] = {
     "with_rate_limiter": _limited,
     "with_circuit_breaker": _breaker,
     "with_cookies_ref": _cookies,
+    "with_baggage": lambda client, url: client.with_baggage().get(f"{url}/"),
     "with_scope": lambda client, url: fx.scoped(client.with_scope().get(f"{url}/")),
     "follow_redirects": lambda client, url: client.follow_redirects().get(f"{url}/redirect"),
 }
@@ -205,7 +206,7 @@ def test_a_response_the_program_keeps_keeps_its_connection() -> None:
 
 _NOT_CLIENT_COMBINATORS = frozenset(
     {"make", "make_with", "layer_test", "execute", "is_transient_error", "is_transient_response"}
-    | {"with_retry_after", "circuit_breaker_classifier"}
+    | {"with_retry_after", "retry_after_at_most", "circuit_breaker_classifier"}
     | {"get", "post", "put", "patch", "delete", "head", "options", "query"}
 )
 """The functions of ``pyfect.http.client`` that do not wrap a client."""
