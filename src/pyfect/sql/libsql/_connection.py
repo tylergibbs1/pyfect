@@ -1,17 +1,26 @@
 """The libSQL client's connections (Effect's ``LibsqlConnectionImpl``): one
 on the SDK client, and one on each transaction it begins. Every call is
-awaited on the SQL loop thread."""
+awaited on the SQL loop thread. ``SqlClientService.batch`` is one SDK
+``batch`` (``LibsqlSdkBatch``), taking the write lock up front as a
+transaction does."""
 
 from __future__ import annotations
 
+import contextlib
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Coroutine, Sequence
 from typing import TYPE_CHECKING, Any
 
 from pyfect._core import Effect
 from pyfect.sql import _loop
-from pyfect.sql.connection import Row, TransformRows, ValueRow
+from pyfect.sql.connection import CompiledStatement, Row, TransformRows, ValueRow
 from pyfect.sql.error import SqlError, classify_sqlite_error
-from pyfect.sql.libsql.sdk import LibsqlSdk, LibsqlSdkTransaction, ResultSet
+from pyfect.sql.libsql.sdk import (
+    LibsqlSdk,
+    LibsqlSdkBatch,
+    LibsqlSdkTransaction,
+    ResultSet,
+)
 
 if TYPE_CHECKING:
     from pyfect.stream import Stream
@@ -26,7 +35,7 @@ def _call[A](
     return _loop.call(make, catch, waits_for="work")
 
 
-class _Statements:
+class _Statements(ABC):
     """Runs statements on a client or a transaction."""
 
     __slots__ = ("_statements",)
@@ -72,6 +81,27 @@ class _Statements:
 
         return stream.die(NotImplementedError("executeStream not implemented"))
 
+    def execute_batch(
+        self, statements: Sequence[CompiledStatement], /
+    ) -> Effect[Sequence[Sequence[Row]], SqlError]:
+        sdk = self._statements
+        args = [(sql, tuple(params)) for sql, params in statements]
+
+        async def run() -> list[ResultSet]:
+            if isinstance(sdk, LibsqlSdkBatch):
+                return await sdk.batch(args, "write")
+            return await self._batch_one_by_one(args)
+
+        return _call(run, "Failed to execute batch", "execute").map(
+            lambda results: [result.records() for result in results]
+        )
+
+    @abstractmethod
+    async def _batch_one_by_one(
+        self, statements: Sequence[tuple[str, tuple[object, ...]]]
+    ) -> list[ResultSet]:
+        """``statements`` without the SDK's ``batch``."""
+
 
 class ClientConnection(_Statements):
     """Statements on the SDK client, and the transactions it begins."""
@@ -81,6 +111,21 @@ class ClientConnection(_Statements):
     def __init__(self, sdk: LibsqlSdk) -> None:
         super().__init__(sdk)
         self.sdk = sdk
+
+    async def _batch_one_by_one(
+        self, statements: Sequence[tuple[str, tuple[object, ...]]]
+    ) -> list[ResultSet]:
+        """A client without ``batch``: the statements in a transaction of
+        their own."""
+        transaction = await self.sdk.transaction("write")
+        try:
+            results = [await transaction.execute(sql, args) for sql, args in statements]
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await transaction.rollback()
+            raise
+        await transaction.commit()
+        return results
 
     def begin_transaction(self) -> Effect[OpenTransaction, SqlError]:
         sdk = self.sdk
@@ -97,6 +142,11 @@ class OpenTransaction(_Statements):
     def __init__(self, sdk: LibsqlSdkTransaction) -> None:
         super().__init__(sdk)
         self.sdk = sdk
+
+    async def _batch_one_by_one(
+        self, statements: Sequence[tuple[str, tuple[object, ...]]]
+    ) -> list[ResultSet]:
+        return [await self.sdk.execute(sql, args) for sql, args in statements]
 
     def commit(self) -> Effect[None, SqlError]:
         sdk = self.sdk

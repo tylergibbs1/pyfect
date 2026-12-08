@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 type Value = int | float | str | bytes | None
 """A value as libSQL stores it."""
@@ -92,6 +92,24 @@ class LibsqlError(Exception):
         self.raw_code = raw_code
 
 
+type InStatement = tuple[str, Sequence[object]]
+"""A statement and its arguments, as ``batch`` takes them."""
+
+
+@runtime_checkable
+class LibsqlSdkBatch(Protocol):
+    """A client or transaction that runs several statements in one request
+    (``@libsql/client``'s ``batch``). On a client the batch is a
+    transaction begun in ``mode``, rolled back when a statement fails; a
+    transaction ignores ``mode``. Without it, ``SqlClientService.batch``
+    runs the statements one at a time, in a transaction of its own outside
+    one."""
+
+    async def batch(
+        self, statements: Sequence[InStatement], mode: TransactionMode, /
+    ) -> list[ResultSet]: ...
+
+
 class LibsqlSdkTransaction(Protocol):
     """An open transaction (``@libsql/client``'s ``Transaction``)."""
 
@@ -120,8 +138,10 @@ class ManagedSdk(LibsqlSdk, Protocol):
 
 
 __all__ = [
+    "InStatement",
     "LibsqlError",
     "LibsqlSdk",
+    "LibsqlSdkBatch",
     "LibsqlSdkTransaction",
     "ManagedSdk",
     "ResultSet",

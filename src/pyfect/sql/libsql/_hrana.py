@@ -27,6 +27,7 @@ except ImportError as error:  # pragma: no cover - depends on the environment
 from pyfect.sql.libsql._targets import RemoteTarget
 from pyfect.sql.libsql._values import to_values
 from pyfect.sql.libsql.sdk import (
+    InStatement,
     LibsqlError,
     ResultSet,
     SdkProtocol,
@@ -100,6 +101,10 @@ def _http_error(response: httpx.Response) -> LibsqlError:
         if text:
             message += f": {text}"
     return LibsqlError(message, "SERVER_ERROR")
+
+
+def _stmt(sql: str, args: Sequence[object]) -> _Json:
+    return {"sql": sql, "args": [_encode(v) for v in to_values(args)], "want_rows": True}
 
 
 class _Stream:
@@ -176,8 +181,7 @@ class _Stream:
         self.closed = True
 
     async def execute(self, sql: str, args: Sequence[object], *, close: bool) -> ResultSet:
-        stmt = {"sql": sql, "args": [_encode(v) for v in to_values(args)], "want_rows": True}
-        requests: list[_Json] = [{"type": "execute", "stmt": stmt}]
+        requests: list[_Json] = [{"type": "execute", "stmt": _stmt(sql, args)}]
         if close:
             requests.append({"type": "close"})
         try:
@@ -189,6 +193,66 @@ class _Stream:
         if result.get("type") == "error":
             raise _response_error(result["error"])
         return _result_set(result["response"]["result"])
+
+    async def batch(
+        self, statements: Sequence[InStatement], mode: TransactionMode | None, *, close: bool
+    ) -> list[ResultSet]:
+        """``statements`` as one Hrana batch, each step run only if the one
+        before succeeded; with ``mode``, between a ``BEGIN`` and a ``COMMIT``,
+        and a ``ROLLBACK`` unless the commit succeeded (``@libsql/client``'s
+        ``batch``)."""
+        steps: list[_Json] = []
+
+        def step(sql: str, args: Sequence[object], condition: _Json | None) -> int:
+            entry: _Json = {"stmt": _stmt(sql, args)}
+            if condition is not None:
+                entry["condition"] = condition
+            steps.append(entry)
+            return len(steps) - 1
+
+        last = None if mode is None else step(begin_statement(mode), (), None)
+        indices: list[int] = []
+        for sql, args in statements:
+            last = step(sql, args, None if last is None else {"type": "ok", "step": last})
+            indices.append(last)
+        if mode is not None:
+            assert last is not None
+            commit = step("COMMIT", (), {"type": "ok", "step": last})
+            step("ROLLBACK", (), {"type": "not", "cond": {"type": "ok", "step": commit}})
+        requests: list[_Json] = [{"type": "batch", "batch": {"steps": steps}}]
+        if close:
+            requests.append({"type": "close"})
+        try:
+            results = await self._pipeline(requests)
+        finally:
+            if close:
+                self.closed = True
+        result = results[0]
+        if result.get("type") == "error":
+            raise _response_error(result["error"])
+        batch: _Json = result["response"]["result"]
+        step_results: list[_Json | None] = batch["step_results"]
+        step_errors: list[_Json | None] = batch["step_errors"]
+        ordered = [0, *indices] if mode is not None else indices
+        out: list[ResultSet] = []
+        for index in ordered:
+            error = step_errors[index]
+            if error is not None:
+                raise _response_error(error)
+            found = step_results[index]
+            if found is None:
+                raise LibsqlError(
+                    "Statement in a batch was not executed, "
+                    "probably because the transaction has been rolled back",
+                    "TRANSACTION_CLOSED",
+                )
+            if index != 0 or mode is None:
+                out.append(_result_set(found))
+        if mode is not None:
+            error = step_errors[len(steps) - 2]
+            if error is not None:
+                raise _response_error(error)
+        return out
 
 
 class RemoteClient:
@@ -213,6 +277,11 @@ class RemoteClient:
 
     async def execute(self, sql: str, args: Sequence[object], /) -> ResultSet:
         return await _Stream(self).execute(sql, args, close=True)
+
+    async def batch(
+        self, statements: Sequence[InStatement], mode: TransactionMode, /
+    ) -> list[ResultSet]:
+        return await _Stream(self).batch(statements, mode, close=True)
 
     async def transaction(self, mode: TransactionMode, /) -> RemoteTransaction:
         stream = _Stream(self)
@@ -243,6 +312,16 @@ class RemoteTransaction:
                 "TRANSACTION_CLOSED",
             )
         return await self._stream.execute(sql, args, close=False)
+
+    async def batch(
+        self, statements: Sequence[InStatement], mode: TransactionMode, /
+    ) -> list[ResultSet]:
+        if self._stream.closed:
+            raise LibsqlError(
+                "Cannot execute statements because the transaction is closed",
+                "TRANSACTION_CLOSED",
+            )
+        return await self._stream.batch(statements, None, close=False)
 
     async def commit(self) -> None:
         if self._stream.closed:

@@ -26,7 +26,9 @@ from pyfect.exit import Failure
 from pyfect.sql import _loop, libsql
 from pyfect.sql.error import SqlError, UnknownError
 from pyfect.sql.libsql import LibsqlClientConfig, LibsqlLiveConfig, ResultSet
-from pyfect.sql.libsql.sdk import SdkProtocol
+from pyfect.sql.libsql._local import LocalClient, LocalTransaction
+from pyfect.sql.libsql._targets import LocalTarget
+from pyfect.sql.libsql.sdk import InStatement, SdkProtocol
 
 from ._libsql import LibsqlServer
 
@@ -335,6 +337,78 @@ def test_serializes_local_statements_behind_open_transactions():
     assert (yield from read.join()) == [{"value": 1}]
 
 
+# --- batch ------------------------------------------------------------------------
+
+
+class _CountingBatches:
+    """A local client that counts its ``batch`` calls."""
+
+    protocol: SdkProtocol = "file"
+
+    def __init__(self, inner: LocalClient) -> None:
+        self.inner = inner
+        self.batches = 0
+
+    async def execute(self, sql: str, args: Sequence[object], /) -> ResultSet:
+        return await self.inner.execute(sql, args)
+
+    async def transaction(self, mode: libsql.TransactionMode, /) -> LocalTransaction:
+        return await self.inner.transaction(mode)
+
+    async def batch(
+        self, statements: Sequence[InStatement], mode: libsql.TransactionMode, /
+    ) -> list[ResultSet]:
+        self.batches += 1
+        return await self.inner.batch(statements, mode)
+
+
+@testing.effect
+def test_batch_sends_the_statements_in_one_libsql_batch():
+    """batch / sends the statements in one libsql batch"""
+    inner = yield from _on_loop(lambda: LocalClient.open(LocalTarget(":memory:", False, True)))
+    yield from fx.add_finalizer(lambda _: _on_loop(inner.close).ignore())
+    sdk = _CountingBatches(inner)
+    sql = yield from _live(sdk)
+
+    results = yield from sql.batch((sql("SELECT {} AS a", 1), sql("SELECT {} AS b", "x")))
+
+    assert results == ([{"a": 1}], [{"b": "x"}])
+    assert sdk.batches == 1
+
+
+@testing.effect
+def test_batch_keeps_nothing_from_a_batch_when_a_later_statement_fails():
+    """batch / keeps nothing from a batch when a later statement fails"""
+    sql = yield from _memory()
+    yield from sql("CREATE TABLE batch_rollback (id INTEGER PRIMARY KEY)")
+
+    error = yield from sql.batch(
+        (
+            sql("INSERT INTO batch_rollback VALUES (1)"),
+            sql("INSERT INTO batch_rollback VALUES (1)"),
+        )
+    ).flip()
+
+    assert isinstance(error, SqlError)
+    assert (yield from sql("SELECT id FROM batch_rollback")) == []
+
+
+@testing.effect
+def test_batch_in_a_transaction_runs_on_its_connection():
+    """pyfect: a batch inside ``with_transaction`` runs in that transaction
+    (the SDK transaction's ``batch``), so a rollback undoes it."""
+    sql = yield from _memory()
+    yield from sql("CREATE TABLE batch_in_transaction (id INTEGER)")
+
+    def body():
+        yield from sql.batch((sql("INSERT INTO batch_in_transaction VALUES (1)"),))
+        assert (yield from sql("SELECT id FROM batch_in_transaction")) == [{"id": 1}]
+        return (yield from fx.fail("rollback"))
+
+    yield from sql.with_transaction(fx.gen(body)).ignore()
+    assert (yield from sql("SELECT id FROM batch_in_transaction")) == []
+
+
 # --- shared tables (sqld) ---------------------------------------------------------
 
 
@@ -439,5 +513,41 @@ def test_shared_tables_with_transaction_nested_rollback(libsql_server: LibsqlSer
         )
         rows = yield from sql("select count(*) as total_rows FROM test")
         assert rows[0]["total_rows"] == 1
+
+    yield from _with_table(libsql_server, body)
+
+
+@testing.effect
+def test_shared_tables_batch_on_a_remote_server(libsql_server: LibsqlServer):
+    """pyfect: on a remote server a batch is one Hrana batch request: its
+    statements commit together, a failing one keeps nothing, and inside a
+    transaction it runs on the transaction's stream."""
+
+    def body():
+        sql = yield from libsql.LibsqlClient()
+        results = yield from sql.batch(
+            (
+                sql("INSERT INTO test (id, name) VALUES (1, 'a')"),
+                sql("SELECT name FROM test WHERE id = {}", 1),
+            )
+        )
+        assert results == ([], [{"name": "a"}])
+
+        error = yield from sql.batch(
+            (
+                sql("INSERT INTO test (id, name) VALUES (2, 'b')"),
+                sql("INSERT INTO test (id, name) VALUES (1, 'duplicate')"),
+            )
+        ).flip()
+        assert isinstance(error, SqlError)
+        assert (yield from sql("SELECT id FROM test ORDER BY id")) == [{"id": 1}]
+
+        def rolled_back():
+            yield from sql.batch((sql("INSERT INTO test (id, name) VALUES (3, 'c')"),))
+            assert len((yield from sql("SELECT id FROM test"))) == 2
+            return (yield from fx.fail("rollback"))
+
+        yield from sql.with_transaction(fx.gen(rolled_back)).ignore()
+        assert (yield from sql("SELECT id FROM test ORDER BY id")) == [{"id": 1}]
 
     yield from _with_table(libsql_server, body)

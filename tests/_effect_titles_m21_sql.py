@@ -8,10 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "sql/libsql/test/Client.integration.test.ts": (
-        "sends the statements in one libsql batch",
-        "keeps nothing from a batch when a later statement fails",
-    ),
     "sql/pg/test/Client.integration.test.ts": (
         "binds string and empty arrays using the type inferred by PostgreSQL",
         "batch applies the current statement transformer to each statement",

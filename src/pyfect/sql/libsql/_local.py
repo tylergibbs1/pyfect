@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pyfect.sql.libsql._targets import LocalTarget
 from pyfect.sql.libsql._values import to_values
 from pyfect.sql.libsql.sdk import (
+    InStatement,
     LibsqlError,
     ResultSet,
     SdkProtocol,
@@ -85,6 +86,26 @@ def execute_statement(db: sqlite3.Connection, sql: str, args: Sequence[object]) 
         return ResultSet(columns, ("",) * len(columns), rows, 0, None)
     except sqlite3.Error as error:
         raise _map_error(error) from error
+
+
+def execute_all(db: sqlite3.Connection, statements: Sequence[InStatement]) -> list[ResultSet]:
+    return [execute_statement(db, sql, args) for sql, args in statements]
+
+
+def execute_batch(
+    db: sqlite3.Connection, statements: Sequence[InStatement], mode: TransactionMode
+) -> list[ResultSet]:
+    """``statements`` in a transaction begun in ``mode``, rolled back when
+    one fails."""
+    execute_statement(db, begin_statement(mode), ())
+    try:
+        results = execute_all(db, statements)
+        execute_statement(db, "COMMIT", ())
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    return results
 
 
 class _Connection:
@@ -200,6 +221,15 @@ class LocalClient:
         finally:
             await self._give_back(conn)
 
+    async def batch(
+        self, statements: Sequence[InStatement], mode: TransactionMode, /
+    ) -> list[ResultSet]:
+        conn = await self._take()
+        try:
+            return await conn.run(lambda db: execute_batch(db, statements, mode))
+        finally:
+            await self._give_back(conn)
+
     async def transaction(self, mode: TransactionMode, /) -> LocalTransaction:
         conn = await self._take()
         try:
@@ -241,6 +271,12 @@ class LocalTransaction:
 
     async def execute(self, sql: str, args: Sequence[object], /) -> ResultSet:
         return await (await self._open()).execute(sql, args)
+
+    async def batch(
+        self, statements: Sequence[InStatement], mode: TransactionMode, /
+    ) -> list[ResultSet]:
+        conn = await self._open()
+        return await conn.run(lambda db: execute_all(db, statements))
 
     async def commit(self) -> None:
         try:
