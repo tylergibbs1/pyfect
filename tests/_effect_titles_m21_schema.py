@@ -17,9 +17,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "validates encoding through the codec's type projection",
         "owns decoded bytes when a whole frame arrives in a Node Buffer",
     ),
-    "effect/test/encoding/Tar.test.ts": (
-        "omits the end-of-archive marker when omitEndOfArchive is true",
-    ),
     "effect/test/encoding/Toml.test.ts": (
         "parses TOML 1.1 inline tables, escapes, and times without seconds",
     ),

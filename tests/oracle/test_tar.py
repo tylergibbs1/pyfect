@@ -27,9 +27,10 @@ def text(data: bytes) -> str:
     return data.decode("utf-8", "replace")
 
 
-def encode(items: list[Any]) -> fx.Effect[bytes, Any]:
+def encode(items: list[Any], *, omit_end_of_archive: bool = False) -> fx.Effect[bytes, Any]:
     source: Any = stream.from_iterable(items)
-    return source.pipe_through_channel(tar.encode()).run_bytes()
+    channel = tar.encode(omit_end_of_archive=omit_end_of_archive)
+    return source.pipe_through_channel(channel).run_bytes()
 
 
 def entries(data: bytes, chunk_size: int) -> stream.Stream[Entry[TarError], TarError]:
@@ -91,6 +92,19 @@ def test_fails_when_a_body_does_not_match_its_declared_size() -> Any:
     assert (yield from failure(encode([short]))) == "SizeMismatch"
     long = tar.file_stream("f", 2, stream.make(b"abc"))
     assert (yield from failure(encode([long]))) == "SizeMismatch"
+
+
+@testing.effect
+def test_omits_the_end_of_archive_marker_when_omit_end_of_archive_is_true() -> Any:
+    """omits the end-of-archive marker when omitEndOfArchive is true"""
+    first = yield from encode([tar.file("a.txt", "a")], omit_end_of_archive=True)
+    last = yield from encode([tar.file("b.txt", "b")])
+    output = yield from decode(first + last)
+    assert [header.path for header, _ in output] == ["a.txt", "b.txt"]
+    assert [text(body) for _, body in output] == ["a", "b"]
+    assert len((yield from encode([], omit_end_of_archive=True))) == 0
+    assert (yield from encode([])) == bytes(1024)
+    assert (yield from encode([], omit_end_of_archive=False)) == bytes(1024)
 
 
 _TREE: list[tuple[str, str, int, str]] = [

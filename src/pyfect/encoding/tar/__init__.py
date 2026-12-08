@@ -278,13 +278,15 @@ def decode[IE = Never, D = None]() -> Channel[
     return decode_channel(Decoder, Entry, TarError)
 
 
-def encode[E = Never, R = Never, IE = Never, D = None]() -> Channel[
-    tuple[bytes, ...], TarError | IE | E, D, tuple[Entry[E, R], ...], IE, D, R
-]:
+def encode[E = Never, R = Never, IE = Never, D = None](
+    *, omit_end_of_archive: bool = False
+) -> Channel[tuple[bytes, ...], TarError | IE | E, D, tuple[Entry[E, R], ...], IE, D, R]:
     """A channel encoding entries into archive bytes: a USTAR header per entry, a
     PAX header only for what USTAR cannot hold (a long or non-ASCII path, link target
     or name, a size of 8 GiB or more, a uid or gid above ``2097151``, an mtime outside
     USTAR's range, or custom ``pax`` records), and two zero blocks at the end.
+    ``omit_end_of_archive=True`` leaves those blocks out, for every fragment of a
+    concatenated archive but the last.
 
     Output is written in chunks of about 64 KiB, and large body chunks pass through
     uncopied, so bodies stream without being held in memory.
@@ -301,7 +303,7 @@ def encode[E = Never, R = Never, IE = Never, D = None]() -> Channel[
     ``R``: annotate the stream, as ``Stream[Entry[E1 | E2, R1 | R2]]``."""
 
     def transform(upstream: AnyPull, scope: CloseableScope) -> AnyPull:
-        return _Succeed(_Suspend(_EncodePull(upstream, scope).step))
+        return _Succeed(_Suspend(_EncodePull(upstream, scope, omit_end_of_archive).step))
 
     channel: Any = from_transform(
         lambda upstream, scope: _Suspend(lambda: transform(upstream, scope))
@@ -317,10 +319,21 @@ class _EncodePull:
     """``encode``'s pull: a state object rather than closures over the pull
     itself, so a finished run does not keep its entries alive."""
 
-    __slots__ = ("body", "body_scope", "done", "encoder", "entries", "index", "scope", "upstream")
+    __slots__ = (
+        "body",
+        "body_scope",
+        "done",
+        "encoder",
+        "entries",
+        "index",
+        "omit_end_of_archive",
+        "scope",
+        "upstream",
+    )
 
-    def __init__(self, upstream: AnyPull, scope: CloseableScope) -> None:
+    def __init__(self, upstream: AnyPull, scope: CloseableScope, omit_end_of_archive: bool) -> None:
         self.upstream = upstream
+        self.omit_end_of_archive = omit_end_of_archive
         self.scope = scope
         self.encoder = Encoder()
         self.entries: tuple[Entry[Any, Any], ...] = ()
@@ -388,7 +401,8 @@ class _EncodePull:
 
     def upstream_done(self, value: object) -> AnyPull:
         self.done = (value,)
-        self.encoder.finish()
+        if not self.omit_end_of_archive:
+            self.encoder.finish()
         return _Succeed(None)
 
     def on_upstream(self, next_entries: tuple[Entry[Any, Any], ...] | None) -> Any:
