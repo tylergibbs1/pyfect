@@ -41,6 +41,7 @@ from pyfect.ai.mcp_schema import (
     ElicitationDeclined,
     ElicitRequestFormParams,
     GetPromptResult,
+    InputRequired,
     InternalError,
     InvalidParams,
     JsonObject,
@@ -231,7 +232,9 @@ def register_toolkit[N: LiteralString, RP, HE, R](
     declare, are invalid input, as from ``add_tool``: a JSON-RPC invalid-params
     error, or an ``isError`` result from 2025-11-25. A declared failure is an
     ``isError`` result, and anything else is logged, reported and answered
-    with a generic ``isError`` result.
+    with a generic ``isError`` result. A handler that fails with an
+    ``InputRequired`` its tool declares (``failure=mcp_schema.INPUT_REQUIRED``)
+    asks the client for input, as an ``add_tool`` handler that returns one does.
 
     A tool with a ``content`` mapper (``tool_content``) answers a success with
     the mapper's blocks, and lists no ``outputSchema``."""
@@ -340,7 +343,9 @@ def _tool_handler(
     tool: Tool.AnyTool,
     internal_tool_error: Callable[[Cause[object]], Effect[CallToolResult, InvalidParams]],
     mapper: Callable[[Any], Sequence[ContentBlock]] | None,
-) -> Callable[[JsonObject | None], Effect[CallToolResult, InvalidParams, RequestServices]]:
+) -> Callable[
+    [JsonObject | None], Effect[CallToolResult | InputRequired, InvalidParams, RequestServices]
+]:
     # MCP content is JSON. Failures raised in "error" mode skip the toolkit's encoding.
     encode_failure = _json_encoder(tool, tool.failure_schema)
     is_declared_failure = S.is_(tool.failure_schema)
@@ -369,7 +374,7 @@ def _tool_handler(
     def mapped_result(blocks: Sequence[ContentBlock]) -> CallToolResult:
         return {"isError": False, "content": list(blocks)}
 
-    def handle_cause(cause: Cause[object]) -> Effect[CallToolResult, InvalidParams]:
+    def handle_cause(cause: Cause[object]) -> Effect[CallToolResult | InputRequired, InvalidParams]:
         found = cause.find_recoverable_error()
         if isinstance(found, Fail):
             error = found.error
@@ -379,13 +384,17 @@ def _tool_handler(
             if origin == "parameters" and _is_parameter_error(error):
                 return fail(InvalidParams(cast("AiError", error).reason.message))
             if origin == "handler" and is_declared_failure(error):
+                if isinstance(error, InputRequired):
+                    return succeed(error)
                 return declared_failure_result(error).catch_cause(internal_tool_error)
             # Effect checks this first, so a declared one is invalid input too: that is 0.8.0's.
             if origin == "handler" and isinstance(error, InvalidParams):
                 return fail(error)
         return internal_tool_error(cause)
 
-    def to_result(result: HandlerResult) -> Effect[CallToolResult, Any, McpRequestContext]:
+    def to_result(
+        result: HandlerResult,
+    ) -> Effect[CallToolResult | InputRequired, Any, McpRequestContext]:
         if not result.is_failure:
             if mapper is not None:
                 # A raising mapper is a defect: logged, and answered with the generic error.
@@ -403,7 +412,13 @@ def _tool_handler(
                 return succeed({"isError": False, "content": []})
             # The toolkit encodes successes and "return"-mode failures with their JSON codec.
             return succeed(success_result(result.encoded_result))
+        return failed(result)
+
+    def failed(result: HandlerResult) -> Effect[CallToolResult | InputRequired, Any]:
+        """A "return"-mode failure, which the toolkit encoded."""
         if result.failure_origin == "handler":
+            if isinstance(result.result, InputRequired) and is_declared_failure(result.result):
+                return succeed(result.result)
             # Effect 4.2 answers an undeclared one with the generic message: that is 0.8.0's.
             return succeed(failure_result(result.result, result.encoded_result))
         origin = Context.make(FailureOriginAnnotation, result.failure_origin or "result")
@@ -411,7 +426,7 @@ def _tool_handler(
 
     def handle(
         arguments: JsonObject | None,
-    ) -> Effect[CallToolResult, InvalidParams, RequestServices]:
+    ) -> Effect[CallToolResult | InputRequired, InvalidParams, RequestServices]:
         called: Effect[Any, Any, Any] = kit.handle(tool.name, arguments or {}, None, options)
         return (
             called.flat_map(lambda results: results.run_last())

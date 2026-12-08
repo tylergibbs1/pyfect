@@ -308,7 +308,10 @@ def _low_level_registrations(state: State) -> fx.Effect[None, Any, Any]:
                     "anything": True,
                     "forbidden": False,
                     "nested": {"type": "object", "properties": {"unchanged": False}},
+                    "referenced": {"$ref": "#/$defs/Referenced"},
                 },
+                "additionalProperties": False,
+                "$defs": {"Referenced": {"type": "string"}},
             },
         }
         yield from server.add_tool(
@@ -1031,8 +1034,10 @@ def test_rejects_direct_reverse_operations_when_the_selected_protocol_is_statele
 
 
 @testing.effect
-def test_preserves_boolean_property_semantics_when_projecting_old_tool_descriptors():
-    """McpServer protocol adapters / should preserve boolean property semantics when projecting old tool descriptors"""  # noqa: E501
+def test_projects_old_tool_input_schemas():
+    """McpServer protocol adapters / should project old tool input schemas"""
+    # true is {} and false {"not": {}}, without changing nested semantics; root $defs stay and
+    # other root keywords go.
     fixture = yield from _low_level()
     for version in ("2024-11-05", "2025-03-26"):
         client = yield from _initialize(fixture, version)
@@ -1043,7 +1048,9 @@ def test_preserves_boolean_property_semantics_when_projecting_old_tool_descripto
                 "anything": {},
                 "forbidden": {"not": {}},
                 "nested": {"type": "object", "properties": {"unchanged": False}},
+                "referenced": {"$ref": "#/$defs/Referenced"},
             },
+            "$defs": {"Referenced": {"type": "string"}},
         }
 
 

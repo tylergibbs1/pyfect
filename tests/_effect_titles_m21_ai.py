@@ -49,16 +49,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "advertises tools capability, runs middleware and allowlist visibility, and maps errors",
         "wrapped services share server state and intercept tool sources",
     ),
-    "effect/test/ai/McpServer/McpTest.test.ts": (
-        "pauses and resumes a 2026-07-28 tool call that requires input",
-        "pauses and resumes a 2026-07-28 prompt that requires input",
-    ),
-    "effect/test/ai/McpServer/ProtocolAdapters.test.ts": (
-        "should request input and resume when a toolkit handler fails with InputRequired",
-        "should reject a toolkit input request when the client omits its capability",
-        "should keep an undeclared InputRequired-tagged failure as an error result",
-        "should project old tool input schemas",
-    ),
     "effect/test/ai/TranscriptionModel.test.ts": (
         "transcribe defaults usage and metadata",
         "transcribeLive fails when the provider only transcribes recordings",

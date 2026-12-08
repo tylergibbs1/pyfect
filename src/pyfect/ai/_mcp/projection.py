@@ -126,8 +126,8 @@ def _is_object_schema(schema: object) -> bool:
 def _legacy_input_schema(schema: Mapping[str, Any]) -> Wire:
     """``type``, ``properties`` and ``required``, all the schema of a revision
     before 2025-06-18 has, with boolean property schemas as the objects they
-    mean."""
-    out: Wire = {k: schema[k] for k in ("type", "properties", "required") if k in schema}
+    mean, and the root ``$defs`` its ``$ref`` s point into."""
+    out: Wire = {k: schema[k] for k in ("type", "properties", "required", "$defs") if k in schema}
     properties = out.get("properties")
     if isinstance(properties, Mapping):
         out["properties"] = {

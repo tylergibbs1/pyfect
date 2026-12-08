@@ -38,6 +38,7 @@ from pyfect._core import Effect
 from pyfect._json_value import JsonValue
 from pyfect.context import Tag
 from pyfect.errors import TaggedError
+from pyfect.schema import transformation as Tr
 
 # --- JSON-RPC ---------------------------------------------------------------------------
 
@@ -451,7 +452,7 @@ type ToolErrorInfo = ToolErrorFailure | ToolErrorOther
 marks ``isError`` itself are not classified. Before 2025-11-25 invalid input is a JSON-RPC
 ``-32602`` error instead."""
 
-TOOL_ERROR_INFO: S.Codec[ToolErrorInfo, ToolErrorInfo] = S.Union(
+TOOL_ERROR_INFO: S.Codec[ToolErrorInfo, Mapping[str, object]] = S.Union(
     S.Struct(ToolErrorFailure), S.Struct(ToolErrorOther)
 )
 
@@ -1221,6 +1222,84 @@ class InputRequired:
         object.__setattr__(self, "request_state", request_state)
 
 
+class _RootsInputRequest(TypedDict):
+    method: Literal["roots/list"]
+    params: NotRequired[JsonObject]
+
+
+class _SamplingInputRequest(TypedDict):
+    method: Literal["sampling/createMessage"]
+    params: JsonObject
+
+
+class _ElicitationInputRequest(TypedDict):
+    method: Literal["elicitation/create"]
+    params: JsonObject
+
+
+MCP_INPUT_REQUEST: S.Codec[McpInputRequest, Any] = cast(
+    "Any",
+    S.Union(
+        S.Struct(_RootsInputRequest, params=JSON_OBJECT),
+        S.Struct(_SamplingInputRequest, params=JSON_OBJECT),
+        S.Struct(_ElicitationInputRequest, params=JSON_OBJECT),
+    ).annotate(identifier="McpInputRequest"),
+)
+"""An ``McpInputRequest``: its method, and its parameters as a JSON object (Effect's
+``McpSchema.McpInputRequest``). The server checks the parameters against the revision's
+own form when it sends them."""
+
+
+class _InputRequiredFields(TypedDict):
+    _tag: Literal["InputRequired"]
+    inputRequests: NotRequired[dict[str, McpInputRequest]]
+    requestState: NotRequired[str]
+
+
+def _has_input_or_state(fields: _InputRequiredFields) -> bool:
+    return "inputRequests" in fields or "requestState" in fields
+
+
+def _input_required_from(fields: _InputRequiredFields) -> InputRequired:
+    if "inputRequests" in fields:
+        return InputRequired(
+            input_requests=fields["inputRequests"], request_state=fields.get("requestState")
+        )
+    # The check lets no value without either through.
+    return InputRequired(request_state=cast("str", fields.get("requestState")))
+
+
+def _input_required_fields(value: InputRequired) -> _InputRequiredFields:
+    fields: _InputRequiredFields = {"_tag": "InputRequired"}
+    if value.input_requests is not None:
+        fields["inputRequests"] = dict(value.input_requests)
+    if value.request_state is not None:
+        fields["requestState"] = value.request_state
+    return fields
+
+
+INPUT_REQUIRED: S.Codec[InputRequired, Mapping[str, object]] = cast(
+    "Any",
+    S.Struct(_InputRequiredFields, inputRequests=S.Record(S.String, MCP_INPUT_REQUEST))
+    .check(
+        S.make_filter(
+            _has_input_or_state,
+            message="InputRequired requires at least one of inputRequests or requestState",
+        )
+    )
+    .pipe(
+        S.decode_to(
+            S.instance_of(InputRequired),
+            Tr.transform(decode=_input_required_from, encode=_input_required_fields),
+        )
+    ),
+)
+"""``InputRequired`` as a schema (Effect's ``McpSchema.InputRequired``), encoded as
+``{"_tag": "InputRequired", "inputRequests"?, "requestState"?}`` with at least one of the two:
+a toolkit tool that declares ``failure=INPUT_REQUIRED`` and fails with an ``InputRequired``
+asks the client for input, as an ``add_tool`` handler that returns one does."""
+
+
 # --- request services -------------------------------------------------------------------
 
 
@@ -1341,6 +1420,7 @@ __all__ = [
     "INITIALIZE",
     "INITIALIZE_PARAMS",
     "INITIALIZE_RESULT",
+    "INPUT_REQUIRED",
     "INTERNAL_ERROR_CODE",
     "INVALID_PARAMS_ERROR_CODE",
     "INVALID_REQUEST_ERROR_CODE",
@@ -1360,6 +1440,7 @@ __all__ = [
     "LIST_TOOLS",
     "LOGGING_LEVEL",
     "LOGGING_LEVELS",
+    "MCP_INPUT_REQUEST",
     "METHOD_NOT_FOUND_ERROR_CODE",
     "MISSING_REQUIRED_CLIENT_CAPABILITY_ERROR_CODE",
     "PARSE_ERROR_CODE",

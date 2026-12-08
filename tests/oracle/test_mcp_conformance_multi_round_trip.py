@@ -1,7 +1,7 @@
 """Ports of Effect's multi round-trip titles (McpConformance/MultiRoundTripTest.ts,
 for both modes as LayerHttpRequestScoped.test.ts runs it), the "Multi round-trip
 request capabilities" and the elicitation-extension title of v2026_07_28.test.ts and
-the two of
+the input titles of
 ProtocolAdapters.test.ts.
 
 Omitted: none.
@@ -15,13 +15,17 @@ from typing import Any
 import pytest
 
 import pyfect as fx
+from pyfect import schema as S
 from pyfect import testing
 from pyfect.ai import mcp_protocol as P
 from pyfect.ai import mcp_schema as MS
 from pyfect.ai import mcp_server as M
+from pyfect.ai import tool as T
+from pyfect.ai import toolkit as K
 from pyfect.ai._mcp.core import PromptEntry, ResourceEntry, ToolEntry
 from pyfect.context import Context
 
+from ._mcp import CLIENT_INFO
 from ._mcp_features import (
     APPROVAL_REQUEST,
     MRTR_INVALID_STATE_TOOL,
@@ -502,6 +506,79 @@ def test_should_expose_continuation_input_to_modern_resource_and_prompt_handlers
     assert json.loads(message["result"]["messages"][0]["content"]["text"]) == continuation
 
 
+class RootsUnavailable(S.TaggedError):
+    pass
+
+
+InputRequiredTool = T.make(
+    "input-required",
+    success=S.String,
+    failure=MS.INPUT_REQUIRED,
+    dependencies=[MS.McpRequestContext],
+)
+InputRequiredReturnTool = T.make(
+    "input-required-return",
+    success=S.String,
+    failure=S.Union(MS.INPUT_REQUIRED, RootsUnavailable),
+    failure_mode="return",
+    dependencies=[MS.McpRequestContext],
+)
+# Declares no failures, so a value shaped like InputRequired only encodes as an undeclared one.
+UndeclaredInputRequiredTool = T.make("undeclared-input-required", failure_mode="return")
+_INPUT_TOOLKIT = K.make(InputRequiredTool, InputRequiredReturnTool, UndeclaredInputRequiredTool)
+
+
+def _request_roots(_: object, __: object) -> fx.Effect[str, MS.InputRequired, Any]:
+    """Asks for the client's roots on the first call; done once the retry carries them."""
+
+    def answer(request: MS.RequestContext) -> fx.Effect[str, MS.InputRequired]:
+        if request.input_responses is None or "roots" not in request.input_responses:
+            return fx.fail(MS.InputRequired(input_requests={"roots": {"method": "roots/list"}}))
+        return fx.succeed("resumed")
+
+    return MS.McpRequestContext().flat_map(answer)
+
+
+def _undeclared(_: object, __: object) -> fx.Effect[None, Any]:
+    # An untyped handler can still fail with a value its tool does not declare.
+    return fx.fail(
+        {
+            "_tag": "InputRequired",
+            "type": "execution-denied",
+            "reason": "denied",
+            "requestState": "state",
+        }
+    )
+
+
+_INPUT_TOOLS = M.register_toolkit(_INPUT_TOOLKIT).pipe(
+    fx.provide(
+        _INPUT_TOOLKIT.to_layer(
+            InputRequiredTool.handler(_request_roots),
+            InputRequiredReturnTool.handler(_request_roots),
+            UndeclaredInputRequiredTool.handler(_undeclared),
+        )
+    )
+)
+
+
+def _modern_call(id: object, name: str, capabilities: Json, **params: Any) -> Json:
+    meta: Json = {
+        "io.modelcontextprotocol/protocolVersion": MODERN.protocol_version,
+        "io.modelcontextprotocol/clientInfo": CLIENT_INFO,
+        "io.modelcontextprotocol/clientCapabilities": capabilities,
+    }
+    return _call(id, name, _meta=meta, **params)
+
+
+def _modern_headers(name: str) -> dict[str, str]:
+    return {
+        "Mcp-Protocol-Version": MODERN.protocol_version,
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": name,
+    }
+
+
 @testing.effect
 def test_should_reject_client_input_when_the_selected_protocol_cannot_encode_it():
     """should reject client input when the selected protocol cannot encode it"""
@@ -513,12 +590,61 @@ def test_should_reject_client_input_when_the_selected_protocol_cannot_encode_it(
         lambda _: fx.succeed(outcome),
     )
     registration = M.McpServer().flat_map(lambda server: server.add_tool(entry))
-    harness = yield from http_harness(server_layer("Legacy", (legacy,), registration))
+    harness = yield from http_harness(
+        server_layer("Legacy", (legacy,), fx.all((registration, _INPUT_TOOLS)))
+    )
     headers = yield from initialize_session(harness, legacy)
-    response = yield from harness.post(_call(2, MRTR_TOOL), headers)
+    for id, name in enumerate((MRTR_TOOL, "input-required", "input-required-return"), 2):
+        response = yield from harness.post(_call(id, name), headers)
+        message = yield from read_message(response)
+        assert message["error"]["code"] == MS.INVALID_PARAMS_ERROR_CODE, name
+        assert "Client input is not supported" in message["error"]["message"], name
+
+
+@testing.effect
+def test_should_request_input_and_resume_when_a_toolkit_handler_fails_with_input_required():
+    """McpServer protocol adapters / should request input and resume when a toolkit handler fails with InputRequired"""  # noqa: E501
+    harness = yield from http_harness(server_layer("Toolkit", (MODERN,), _INPUT_TOOLS))
+    for name in ("input-required", "input-required-return"):
+        pending = yield from harness.post(
+            _modern_call(50, name, {"roots": {}}), _modern_headers(name)
+        )
+        result = (yield from read_message(pending))["result"]
+        assert result["resultType"] == "input_required", name
+        assert result["inputRequests"] == {"roots": {"method": "roots/list"}}, name
+
+        resumed = yield from harness.post(
+            _modern_call(50, name, {"roots": {}}, inputResponses={"roots": {"roots": []}}),
+            _modern_headers(name),
+        )
+        result = (yield from read_message(resumed))["result"]
+        assert result["resultType"] == "complete", name
+        # Effect 4.2 sends a string result as plain text; here 2026-07-28 still has its JSON
+        # (Effect #11179, for 0.8.0).
+        assert result["content"] == [{"type": "text", "text": '"resumed"'}], name
+
+
+@testing.effect
+def test_should_reject_a_toolkit_input_request_when_the_client_omits_its_capability():
+    """McpServer protocol adapters / should reject a toolkit input request when the client omits its capability"""  # noqa: E501
+    harness = yield from http_harness(server_layer("Toolkit", (MODERN,), _INPUT_TOOLS))
+    response = yield from harness.post(
+        _modern_call(51, "input-required", {}), _modern_headers("input-required")
+    )
+    assert response.status == 400
     message = yield from read_message(response)
-    assert message["error"]["code"] == MS.INVALID_PARAMS_ERROR_CODE
-    assert "Client input is not supported" in message["error"]["message"]
+    assert message["error"]["code"] == MS.MISSING_REQUIRED_CLIENT_CAPABILITY_ERROR_CODE
+
+
+@testing.effect
+def test_should_keep_an_undeclared_input_required_tagged_failure_as_an_error_result():
+    """McpServer protocol adapters / should keep an undeclared InputRequired-tagged failure as an error result"""  # noqa: E501
+    harness = yield from http_harness(server_layer("Toolkit", (MODERN,), _INPUT_TOOLS))
+    name = "undeclared-input-required"
+    response = yield from harness.post(_modern_call(52, name, {}), _modern_headers(name))
+    result = (yield from read_message(response))["result"]
+    assert result["resultType"] == "complete"
+    assert result["isError"] is True
 
 
 @pytest.mark.parametrize(

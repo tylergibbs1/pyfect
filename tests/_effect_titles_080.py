@@ -187,4 +187,12 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "orElse and orElseResult keep the primary error when the alternate is absent",
         ),
     },
+    # On 2026-07-28, McpTest's call_tool and get_prompt fail with an InputRequired instead of
+    # returning the input_required result, which widens their error type.
+    11561: {
+        "effect/test/ai/McpServer/McpTest.test.ts": (
+            "pauses and resumes a 2026-07-28 tool call that requires input",
+            "pauses and resumes a 2026-07-28 prompt that requires input",
+        ),
+    },
 }
