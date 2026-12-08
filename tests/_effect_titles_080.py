@@ -20,7 +20,15 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     #
     # OtlpTracer.layerFromConfig reads OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG: a deployment
     # that sets them for other SDKs starts dropping spans, and an unsupported value fails the layer.
+    #
+    # FileSystem.glob reads a string pattern as a PathFilter input (Effect-TS/effect@a366aea):
+    # a `..` segment, a UNC path or an escaped separator dies, absolute patterns, `exclude` and
+    # `dot` go away and the root is never a result. pyfect 0.7 keeps its string patterns, so
+    # those programs still run; PathFilter and pattern-list inputs follow Effect 4.2 already.
     10149: {
+        "effect/test/FileSystem.test-utils.ts": (
+            "glob dies on a UNC path, a .. segment or an escaped separator",
+        ),
         "effect/test/observability/OtlpTracer.test.ts": (
             "follows OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG",
             "fails on an unsupported OTEL_TRACES_SAMPLER or OTEL_TRACES_SAMPLER_ARG",

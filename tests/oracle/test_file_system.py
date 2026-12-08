@@ -36,7 +36,8 @@ from _fifo import open_fifo
 from _os_calls import OsCalls
 
 import pyfect as fx
-from pyfect import file_system, glob, stream, testing
+from pyfect import file_system, glob, ignore_file, stream, testing
+from pyfect import path_filter as pf
 from pyfect.file_system import (
     Create,
     DirectoryEntry,
@@ -48,6 +49,7 @@ from pyfect.file_system import (
     WatchBackend,
     WatchEvent,
 )
+from pyfect.path_filter import PathMatcher
 from pyfect.platform_error import (
     AlreadyExists,
     BadArgument,
@@ -55,6 +57,7 @@ from pyfect.platform_error import (
     NotFound,
     PlatformError,
 )
+from pyfect.result import Ok
 from pyfect.testing import Services
 
 fs_layer = testing.layer_fixture(file_system.layer)
@@ -924,6 +927,22 @@ def test_glob_honors_exclude_patterns(fs_layer: Services[FileSystem]):
 
 
 @testing.effect
+def test_glob_drops_paths_a_bang_pattern_excludes(fs_layer: Services[FileSystem]):
+    """glob drops paths a `!` pattern excludes"""
+    fs = yield from _fs()
+    root = yield from fs.make_temp_directory_scoped()
+    yield from fs.make_directory(f"{root}/src")
+    yield from fs.write_file_string(f"{root}/src/index.ts", "")
+    yield from fs.write_file_string(f"{root}/src/index.test.ts", "")
+    yield from fs.write_file_string(f"{root}/src/readme.md", "")
+
+    matches = yield from fs.glob(["**/*.ts", "!**/*.test.ts"], root=root)
+
+    assert len(matches) == 1
+    assert _posix(matches[0]).endswith("src/index.ts")
+
+
+@testing.effect
 def test_make_temp_directory_scoped_tolerates_an_already_removed_directory(
     fs_layer: Services[FileSystem],
 ):
@@ -1108,6 +1127,7 @@ def test_glob_follows_a_named_symlink_but_not_through_globstar(glob_layer: Servi
     root = yield from fs.make_temp_directory_scoped()
     yield from fs.make_directory(f"{root}/target")
     yield from fs.write_file_string(f"{root}/target/file.ts", "")
+    yield from fs.write_file_string(f"{root}/target/other.ts", "")
     yield from fs.symlink(f"{root}/target", f"{root}/link")
     # a link back to the root would loop if `**` followed it
     yield from fs.symlink(root, f"{root}/target/loop")
@@ -1116,8 +1136,339 @@ def test_glob_follows_a_named_symlink_but_not_through_globstar(glob_layer: Servi
         "target",
         "target/file.ts",
         "target/loop",
+        "target/other.ts",
     ]
-    assert (yield from fs.glob("link/*.ts", root=root)) == ["link/file.ts"]
+    assert (yield from fs.glob("link/*.ts", root=root)) == ["link/file.ts", "link/other.ts"]
+    # each rule follows the link only through its own explicit segments
+    assert (yield from fs.glob(["link/file.ts", "**/*.ts"], root=root)) == [
+        "link/file.ts",
+        "target/file.ts",
+        "target/other.ts",
+    ]
+    # the link itself is not a directory (Effect 4.2 for every input; a string pattern keeps
+    # pyfect 0.7's answer, which follows the link, until 0.8.0)
+    assert (yield from fs.glob(["link/"], root=root)) == []
+    assert (yield from fs.glob("link/", root=root)) == ["link"]
+    # a restriction can supply `link` as a probed name, but `**` still does not follow it
+    assert (yield from fs.glob(pf.restrict(["link/file.ts", "**/*.ts"], "link/*"), root=root)) == [
+        "link/file.ts"
+    ]
+
+
+def _filter(format: Literal["gitignore", "dockerignore"], source: str) -> pf.PathFilter:
+    if format == "gitignore":
+        return ignore_file.gitignore(source)
+    parsed = ignore_file.dockerignore(source)
+    assert isinstance(parsed, Ok)
+    return parsed.value
+
+
+class _FilterCase(NamedTuple):
+    pattern: str
+    expected: list[str]
+    exclude: tuple[str, ...] | None = None
+    dot: bool | None = None
+    filter: tuple[Literal["gitignore", "dockerignore"], str] | None = None
+
+
+_FILTER_CASES = [
+    *(_FilterCase(c.pattern, c.expected, c.exclude or None, c.dot or None) for c in _GLOB_CASES),
+    # the root is never a result; use `exists` to check it
+    _FilterCase(".", []),
+    # `filter` expectations: BuildKit's walk (tonistiigi/fsutil@ca65610) and
+    # `git check-ignore --no-index`
+    _FilterCase(
+        "**/*.ts",
+        ["a/x.ts", "b/y.ts", "node_modules/pkg/index.ts", "src/index.ts", "src/sub/deep.ts"],
+        dot=True,
+        filter=("dockerignore", "node_modules\n.hidden\n!node_modules/pkg/index.ts\n"),
+    ),
+    _FilterCase(
+        "**/*.ts",
+        [".hidden/secret.ts", "a/x.ts", "b/y.ts", "node_modules/pkg/index.ts", "src/index.ts"],
+        dot=True,
+        filter=("dockerignore", "node_modules\nsrc\n!**/index.ts\n"),
+    ),
+    _FilterCase(
+        "**/*.ts",
+        [".hidden/secret.ts", "a/x.ts", "b/y.ts", "node_modules/pkg/index.ts", "src/index.ts"],
+        dot=True,
+        filter=("dockerignore", "src\n!src/index.ts\nsrc\n"),
+    ),
+    _FilterCase(
+        "**/*.ts",
+        [".hidden/secret.ts", "a/x.ts", "b/y.ts", "src/index.ts", "src/sub/deep.ts"],
+        dot=True,
+        filter=("gitignore", "node_modules\n!node_modules/pkg/index.ts\n"),
+    ),
+    _FilterCase(
+        "**/*.ts",
+        ["b/y.ts", "src/index.ts", "src/sub/deep.ts"],
+        exclude=("node_modules",),
+        filter=("gitignore", "a\n!.hidden/secret.ts\n!node_modules/pkg/index.ts\n"),
+    ),
+    _FilterCase("*", [".env", "README.md", "src"], dot=True, filter=("gitignore", "/*/\n!/src/\n")),
+    # the later exclusion outranks the inclusion
+    _FilterCase(
+        "*",
+        ["README.md", "a", "b", "node_modules"],
+        exclude=("**/src/", "**/README.md/"),
+        filter=("gitignore", "!src\n"),
+    ),
+    # the exception is not a plain prefix of `node_modules/pkg`, so it must be read. fsutil
+    # strips both trailing globs here and drops the file.
+    _FilterCase(
+        "node_modules/**",
+        ["node_modules/pkg/index.ts"],
+        dot=True,
+        filter=("dockerignore", "node_modules\n!node_modules/*/**\n"),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "case",
+    _FILTER_CASES,
+    ids=[
+        f"glob {c.pattern} (exclude: {c.exclude}, dot: {c.dot}, filter: {c.filter})"
+        for c in _FILTER_CASES
+    ],
+)
+@testing.effect
+def test_glob_filter_pattern(glob_layer: Services[FileSystem], case: _FilterCase):
+    """glob $pattern (exclude: $exclude, dot: $dot, filter: $filter)
+
+    Effect passes a plain pattern string, which pyfect reads as 0.7's string pattern until
+    0.8.0; here it goes through ``path_filter.from_input``, as Effect's ``glob`` does."""
+    fs = yield from _fs()
+    root = yield from _glob_fixture()
+    # `exclude` patterns become `path_filter.exclude` rules after the parsed ones
+    parsed = _filter(*case.filter) if case.filter else None
+    excluded = pf.make(pf.exclude(pattern) for pattern in case.exclude) if case.exclude else None
+    combined = pf.concat(parsed, excluded) if parsed and excluded else parsed or excluded
+    selection = (
+        pf.from_input(case.pattern) if case.dot is None else pf.select(case.pattern, dot=case.dot)
+    )
+    input = pf.restrict(selection, combined) if combined else selection
+    assert (yield from fs.glob(input, root=root)) == case.expected
+
+
+@testing.effect
+def test_glob_applies_dot_per_rule_and_lists_every_path_for_an_empty_filter(
+    glob_layer: Services[FileSystem],
+):
+    """glob applies dot per rule and lists every path for an empty filter"""
+    fs = yield from _fs()
+    root = yield from _glob_fixture()
+    # rules match dot names unless told otherwise; strings do not
+    assert (yield from fs.glob(pf.select([pf.include("**/*.ts")]), root=root)) == [
+        ".hidden/secret.ts",
+        "a/x.ts",
+        "b/y.ts",
+        "node_modules/pkg/index.ts",
+        "src/index.ts",
+        "src/sub/deep.ts",
+    ]
+    assert (yield from fs.glob(pf.empty, root=root)) == [
+        ".env",
+        ".hidden",
+        ".hidden/secret.ts",
+        "README.md",
+        "a",
+        "a/x.ts",
+        "b",
+        "b/y.ts",
+        "node_modules",
+        "node_modules/pkg",
+        "node_modules/pkg/index.ts",
+        "src",
+        "src/index.ts",
+        "src/sub",
+        "src/sub/deep.js",
+        "src/sub/deep.ts",
+    ]
+
+
+@testing.effect
+def test_glob_restricts_a_selection_without_the_restriction_adding_paths(
+    glob_layer: Services[FileSystem],
+):
+    """glob restricts a selection without the restriction adding paths"""
+    fs = yield from _fs()
+    root = yield from _glob_fixture()
+    # the selection does not bypass the `node_modules` barrier
+    ignored = ignore_file.gitignore("node_modules\n")
+    assert (yield from fs.glob(pf.restrict("**/*.ts", ignored), root=root)) == [
+        "a/x.ts",
+        "b/y.ts",
+        "src/index.ts",
+        "src/sub/deep.ts",
+    ]
+    # a probed literal still has its ancestors evaluated
+    assert (yield from fs.glob(pf.restrict("src/*.ts", [pf.exclude("src")]), root=root)) == []
+
+
+@testing.effect
+def test_glob_converts_an_iterable_input_once_per_call(glob_layer: Services[FileSystem]):
+    """glob converts an iterable input once per call"""
+    fs = yield from _fs()
+    root = yield from _glob_fixture()
+
+    def patterns_once() -> Generator[str]:
+        yield "src/index.ts"
+
+    # running the effect again does not consume a one-shot iterable again
+    walk = fs.glob(patterns_once(), root=root)
+    assert (yield from walk) == ["src/index.ts"]
+    assert (yield from walk) == ["src/index.ts"]
+    # a later call sees a changed iterable
+    patterns = {"src/index.ts"}
+    assert (yield from fs.glob(patterns, root=root)) == ["src/index.ts"]
+    patterns.discard("src/index.ts")
+    patterns.add("a/x.ts")
+    assert (yield from fs.glob(patterns, root=root)) == ["a/x.ts"]
+
+
+@testing.effect
+def test_glob_returns_absolute_paths_for_an_absolute_pattern_whatever_the_root(
+    glob_layer: Services[FileSystem],
+):
+    """glob returns absolute paths for an absolute pattern, whatever the root"""
+    fs = yield from _fs()
+    root = _posix((yield from _glob_fixture()))
+    pattern = f"{glob.escape(root)}/src/**"
+    expected = [
+        f"{root}/src",
+        f"{root}/src/index.ts",
+        f"{root}/src/sub",
+        f"{root}/src/sub/deep.js",
+        f"{root}/src/sub/deep.ts",
+    ]
+    assert (yield from fs.glob(pattern)) == expected
+    assert (yield from fs.glob(pattern, root=f"{root}/a")) == expected
+    # the part after the literal prefix keeps its positive, relative meaning
+    yield from fs.make_directory(f"{root}/!src")
+    yield from fs.write_file_string(f"{root}/!src/wanted.ts", "")
+    assert (yield from fs.glob(f"{glob.escape(root)}/!src/*.ts")) == [f"{root}/!src/wanted.ts"]
+    # Windows cannot create a directory named `C:`
+    if sys.platform != "win32":
+        yield from fs.make_directory(f"{root}/C:")
+        yield from fs.write_file_string(f"{root}/C:/file.ts", "")
+        assert (yield from fs.glob(f"{glob.escape(root)}/C:/*")) == [f"{root}/C:/file.ts"]
+
+
+@testing.effect
+def test_glob_returns_paths_relative_to_an_absolute_root_without_the_root_itself(
+    glob_layer: Services[FileSystem],
+):
+    """glob returns paths relative to an absolute root, without the root itself"""
+    fs = yield from _fs()
+    root = _posix((yield from _glob_fixture()))
+    assert (yield from fs.glob("**/*.ts", root=f"{root}/src")) == ["index.ts", "sub/deep.ts"]
+    assert (yield from fs.glob("**", root=f"{root}/src")) == [
+        "index.ts",
+        "sub",
+        "sub/deep.js",
+        "sub/deep.ts",
+    ]
+    # and for a filter
+    assert (yield from fs.glob(pf.empty, root=f"{root}/src/sub")) == ["deep.js", "deep.ts"]
+
+
+@testing.effect
+def test_glob_resolves_dot_dot_segments_in_root(glob_layer: Services[FileSystem]):
+    """glob resolves .. segments in root"""
+    fs = yield from _fs()
+    root = yield from _glob_fixture()
+    assert (yield from fs.glob("*.ts", root=f"{root}/src/../a")) == ["x.ts"]
+    assert (yield from fs.glob(["*.ts"], root=f"{root}/src/../a")) == ["x.ts"]
+
+
+@testing.effect
+def test_glob_filter_evaluates_directory_rules_against_the_entrys_own_type(
+    glob_layer: Services[FileSystem],
+):
+    """glob filter evaluates directory rules against the entry's own type"""
+    fs = yield from _fs()
+    root = yield from fs.make_temp_directory_scoped()
+    yield from fs.make_directory(f"{root}/target")
+    yield from fs.write_file_string(f"{root}/target/file.ts", "")
+    yield from fs.symlink(f"{root}/target", f"{root}/link")
+    filter = ignore_file.gitignore("link/\ntarget/\n")
+    assert (yield from fs.glob(pf.restrict("**", filter), root=root)) == ["link"]
+    pattern = pf.make([pf.exclude("link/")])
+    assert (yield from fs.glob(pf.restrict("**", pattern), root=root)) == [
+        "link",
+        "target",
+        "target/file.ts",
+    ]
+    # literal segments are probed with `stat`, which follows the link
+    assert (yield from fs.glob(pf.restrict("link", filter), root=root)) == ["link"]
+    assert (yield from fs.glob(pf.restrict("link/file.ts", filter), root=root)) == ["link/file.ts"]
+
+
+@testing.effect
+def test_glob_filter_dies_on_a_unc_path_a_dot_dot_segment_or_an_escaped_separator(
+    glob_layer: Services[FileSystem],
+):
+    """A pattern list with a UNC path, a ``..`` segment or an escaped separator dies.
+    Effect 4.2 makes such a string pattern die too; a string keeps pyfect 0.7's meaning
+    until 0.8.0 (``tests/_effect_titles_080.py``)."""
+    fs = yield from _fs()
+    root = _posix((yield from _glob_fixture()))
+    for pattern in (
+        "//server/share",
+        "../a/*.ts",
+        "src/../a/*.ts",
+        "src\\/index.ts",
+        # an absolute pattern in a list, here with an escaped separator in its literal prefix
+        f"{glob.escape(root)}/a\\/b/file.ts",
+        # compiling discards a branch with `.` after `**`, which must not hide it
+        "{**/src\\/index.ts/.,README.md}",
+    ):
+        exit = yield from fs.glob([pattern], root=root).exit()
+        assert exit.has_dies, pattern
+    # a list item that is no pattern or rule dies too
+    exit = yield from fs.glob(cast("list[str]", [1]), root=root).exit()
+    assert exit.has_dies
+    with pytest.raises(TypeError, match="exclude and dot"):
+        fs.glob(pf.empty, exclude=("x",))  # pyright: ignore[reportArgumentType]
+
+
+@testing.effect
+def test_glob_filter_reaches_inclusions_below_inherited_exclusions(
+    glob_layer: Services[FileSystem],
+):
+    """glob filter reaches inclusions below inherited exclusions, with or without hints"""
+    fs = yield from _fs()
+    root = yield from _glob_fixture()
+    target = "node_modules/pkg/index.ts"
+    # every top-level entry is excluded; only node_modules can hold the inclusion
+    for hint in (False, True):
+        filter = pf.make(
+            [
+                pf.exclude(
+                    PathMatcher(
+                        lambda path, _directory: "/" not in path,
+                        (lambda directory: directory == "") if hint else None,
+                    ),
+                    subtree="inherit",
+                ),
+                pf.include(
+                    PathMatcher(
+                        lambda path, _directory: path == target,
+                        (lambda directory: directory == "" or target.startswith(f"{directory}/"))
+                        if hint
+                        else None,
+                    )
+                ),
+            ]
+        )
+        assert (yield from fs.glob(pf.restrict("**/*.ts", filter), root=root)) == [target]
+    scoped = pf.make(
+        [pf.exclude("*", subtree="inherit"), pf.include("index.ts", scope="node_modules/pkg")]
+    )
+    assert (yield from fs.glob(pf.restrict("**/*.ts", scoped), root=root)) == [target]
 
 
 # --- NodeFileSystem.test.ts -------------------------------------------------------------

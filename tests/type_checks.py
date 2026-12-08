@@ -49,6 +49,8 @@ from pyfect import (
     stream,
 )
 from pyfect import cause as pyfect_cause
+from pyfect import ignore_file as ignore_file_module
+from pyfect import path_filter as pf
 from pyfect import schema as S
 from pyfect import socket as socket_module
 from pyfect._json_value import JsonValue
@@ -5497,6 +5499,21 @@ def check_tx_pubsub(hub: fx.TxPubSub[int], ref: fx.TxSubscriptionRef[str]) -> No
     assert_type(ref.changes(), fx.Effect[fx.TxDequeue[str, Never], Never, fx.Scope])
     assert_type(ref.changes_stream(), fx.Stream[str, Never, Never])
     ref.set(1)  # pyright: ignore[reportArgumentType]
+
+
+def check_path_filter(fs: fx.file_system.FileSystemService) -> None:
+    assert_type(fs.glob(["**", "!x"]), fx.Effect[list[str], fx.PlatformError, Never])
+    assert_type(fs.glob(pf.empty, root="a"), fx.Effect[list[str], fx.PlatformError, Never])
+    # a filter is restricted, not given `exclude` or `dot`
+    fs.glob(pf.empty, dot=True)  # pyright: ignore[reportArgumentType]
+    assert_type(pf.match(pf.empty, "a"), pf.Rule | None)
+    assert_type(pf.empty.pipe(pf.restrict("!x")), pf.PathFilter)
+    assert_type(pf.excludes("a")(pf.empty), bool)
+    assert_type(
+        ignore_file_module.dockerignore(""),
+        fx.Result[pf.PathFilter, ignore_file_module.ParseError],
+    )
+    pf.include("a", subtree="barrier")  # pyright: ignore[reportArgumentType]
 
 
 def check_platform(

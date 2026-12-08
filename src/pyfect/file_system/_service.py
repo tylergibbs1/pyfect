@@ -6,9 +6,9 @@ from __future__ import annotations
 
 import codecs
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from datetime import datetime
-from typing import Any, Never, Protocol
+from typing import Any, Never, Protocol, overload
 
 from pyfect import stream as stream_
 from pyfect._core import Effect
@@ -17,6 +17,7 @@ from pyfect.context import Tag
 from pyfect.effect import fail, gen, succeed, suspend
 from pyfect.errors import Done
 from pyfect.file_system._glob import glob as glob_walk
+from pyfect.file_system._glob_filter import glob_filter
 from pyfect.file_system._model import (
     DirectoryEntry,
     FileInfo,
@@ -24,6 +25,7 @@ from pyfect.file_system._model import (
     SeekMode,
     WatchEvent,
 )
+from pyfect.path_filter import Input, PathFilter, Rule
 from pyfect.platform_error import NotFound, PlatformError, bad_argument
 from pyfect.scope import Scope
 from pyfect.sink import Sink, for_each
@@ -249,6 +251,7 @@ class FileSystemService(ABC):
 
     # --- derived -------------------------------------------------------------
 
+    @overload
     def glob(
         self,
         pattern: str,
@@ -256,24 +259,51 @@ class FileSystemService(ABC):
         root: str | None = None,
         exclude: tuple[str, ...] = (),
         dot: bool = False,
+    ) -> Effect[list[str], PlatformError]: ...
+    @overload
+    def glob(
+        self, pattern: PathFilter | Iterable[str | Rule], *, root: str | None = None
+    ) -> Effect[list[str], PlatformError]: ...
+    def glob(
+        self,
+        pattern: Input,
+        *,
+        root: str | None = None,
+        exclude: tuple[str, ...] = (),
+        dot: bool = False,
     ) -> Effect[list[str], PlatformError]:
-        """The paths below ``root`` (the working directory) matching the
-        ``pyfect.glob`` pattern and none of ``exclude``: ``/``-separated,
-        relative to ``root`` (absolute for an absolute pattern), depth
-        first with each directory's entries sorted by name. Wildcards skip
-        names that start with ``.`` unless the segment does or ``dot`` is
-        set, and ``dir/**`` includes ``dir``. ``**`` does not follow
-        symbolic links to directories; a link named by another segment is
-        followed. Excluded directories are not read; an entry whose type
-        cannot be told (a broken link) counts as a file.
+        """The paths below ``root`` (the working directory) that a pattern or a
+        ``PathFilter`` keeps, ``/``-separated and depth first with each directory's entries
+        sorted by name. Built from ``read_directory_entries``, ``stat`` and ``read_link``.
 
-        Failing to read the root or a leading literal directory fails;
-        missing paths give nothing, and unreadable directories reached
-        through wildcards are skipped. Wildcards are case-sensitive; leading
-        literal segments use ``stat``, so they follow the file system's case
-        rules and results keep the pattern's spelling. Built from
-        ``read_directory_entries``, ``stat`` and ``read_link``."""
-        return glob_walk(self, pattern, root=root, exclude=exclude, dot=dot)
+        A string is a ``pyfect.glob`` pattern; none of ``exclude`` may match a result.
+        Results are relative to ``root`` (absolute for an absolute pattern). Wildcards skip
+        names that start with ``.`` unless the segment does or ``dot`` is set, and
+        ``dir/**`` includes ``dir``. ``**`` does not follow symbolic links to directories;
+        a link named by another segment is followed. Excluded directories are not read; an
+        entry whose type cannot be told (a broken link) counts as a file.
+
+        A ``PathFilter``, or a list of patterns and rules (``path_filter.Input``: ``!``
+        strings exclude, one including string makes a selection), takes no ``exclude`` or
+        ``dot``: restrict the filter instead (``path_filter.restrict``). Its patterns are
+        relative to ``root``, which is never a result; a directory is read only where a
+        rule could keep something inside; a link to a directory is followed only by a rule
+        naming it through literal or wildcard segments, and rules see each entry's own type,
+        so ``link/`` never matches a link. An invalid pattern (absolute, with a ``..``
+        segment or an escaped ``/``) makes the effect die.
+
+        Failing to read the root or a looked-up literal directory fails; a missing root
+        gives nothing, and unreadable directories found by listing are skipped. Wildcards
+        are case-sensitive; looked-up literal names use ``stat``, so they follow the file
+        system's case rules and results keep the pattern's spelling."""
+        if isinstance(pattern, str):
+            return glob_walk(self, pattern, root=root, exclude=exclude, dot=dot)
+        if exclude or dot:
+            raise TypeError(
+                "glob takes exclude and dot only with a string pattern; restrict a PathFilter "
+                "instead (path_filter.restrict)"
+            )
+        return glob_filter(self, pattern, root)
 
     def exists(self, path: str) -> Effect[bool, PlatformError]:
         """Whether ``path`` exists; errors other than ``NotFound`` fail."""

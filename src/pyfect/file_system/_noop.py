@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
-from typing import Never
+from typing import Never, overload
 
 from pyfect import sink as sink_
 from pyfect import stream as stream_
@@ -21,6 +21,7 @@ from pyfect.file_system._service import (
 )
 from pyfect.layer import Layer
 from pyfect.layer import succeed as layer_succeed
+from pyfect.path_filter import Input, PathFilter, Rule
 from pyfect.platform_error import PlatformError
 from pyfect.scope import Scope
 from pyfect.sink import Sink
@@ -69,6 +70,7 @@ class NoopFileSystem(FileSystemService):
     def chown(self, path: str, uid: int, gid: int) -> Effect[None, PlatformError]:
         return _missing("chown", path)
 
+    @overload
     def glob(
         self,
         pattern: str,
@@ -76,8 +78,21 @@ class NoopFileSystem(FileSystemService):
         root: str | None = None,
         exclude: tuple[str, ...] = (),
         dot: bool = False,
+    ) -> Effect[list[str], PlatformError]: ...
+    @overload
+    def glob(
+        self, pattern: PathFilter | Iterable[str | Rule], *, root: str | None = None
+    ) -> Effect[list[str], PlatformError]: ...
+    def glob(
+        self,
+        pattern: Input,
+        *,
+        root: str | None = None,
+        exclude: tuple[str, ...] = (),
+        dot: bool = False,
     ) -> Effect[list[str], PlatformError]:
-        return _missing("glob", pattern)
+        # Effect 4.2 names the root for a filter, which has no one pattern to name
+        return _missing("glob", pattern if isinstance(pattern, str) else root or ".")
 
     def exists(self, path: str) -> Effect[bool, PlatformError]:
         return succeed(False)

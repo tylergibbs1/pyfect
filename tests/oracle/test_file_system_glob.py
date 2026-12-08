@@ -7,13 +7,14 @@ Errors name pyfect's methods (``read_directory`` where Effect says
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
 import pyfect as fx
 from pyfect import exit as exit_
-from pyfect import testing
+from pyfect import ignore_file, testing
+from pyfect import path_filter as pf
 from pyfect.byte_size import ByteSize
 from pyfect.file_system import (
     DirectoryEntry,
@@ -23,7 +24,9 @@ from pyfect.file_system import (
     NoopFileSystem,
 )
 from pyfect.latch import Latch
+from pyfect.path_filter import Input, PathFilter, PathMatcher
 from pyfect.platform_error import PlatformError, SystemErrorTag, system_error
+from pyfect.result import Ok
 
 type Fx[A] = fx.Effect[A, PlatformError]
 
@@ -271,3 +274,91 @@ def test_propagates_defects_from_read_link():
     """propagates defects from readLink"""
     fs = _Fake(read_link=lambda _: fx.die(RuntimeError("boom")))
     assert (yield from fs.glob("**").exit()).has_dies
+
+
+_INHERITED = ["d", "d/other", "d/other/x.ts", "d/sub", "d/sub/keep", "d/sub/x.ts", "d/x.ts"]
+
+
+def _docker(source: str) -> PathFilter:
+    parsed = ignore_file.dockerignore(source)
+    assert isinstance(parsed, Ok)
+    return parsed.value
+
+
+class _Reads(NamedTuple):
+    name: str
+    input: Callable[[], Input]
+    expected: list[str]
+    reads: list[str]
+
+
+_READS = [
+    _Reads(
+        "a gitignore restriction",
+        lambda: pf.restrict("**", ignore_file.gitignore("d\n!d/sub/keep\n")),
+        [],
+        ["."],
+    ),
+    _Reads(
+        "a dockerignore restriction",
+        lambda: pf.restrict("**", _docker("d\n!d/sub/keep\n")),
+        ["d/sub/keep"],
+        [".", "d", "d/sub"],
+    ),
+    _Reads(
+        "a dockerignore restriction with a repeated exclusion",
+        lambda: pf.restrict("**", _docker("d\n!d/sub/keep\nd\n")),
+        ["d/sub/keep"],
+        [".", "d", "d/sub"],
+    ),
+    # literal prefixes are probed, not listed
+    _Reads("a literal path", lambda: ["d/x.ts"], ["d/x.ts"], []),
+    _Reads("two literal paths", lambda: ["d/x.ts", "d/sub/x.ts"], ["d/sub/x.ts", "d/x.ts"], []),
+    _Reads("a literal directory", lambda: ["d"], ["d"], []),
+    _Reads(
+        "a custom matcher",
+        lambda: pf.select([pf.include(PathMatcher(lambda path, _directory: path == "d/x.ts"))]),
+        ["d/x.ts"],
+        [".", "d", "d/other", "d/sub"],
+    ),
+    # an inheriting inclusion selects everything below the directory
+    _Reads(
+        "an inheriting inclusion",
+        lambda: pf.select([pf.include("d", subtree="inherit")]),
+        _INHERITED,
+        ["d", "d/other", "d/sub"],
+    ),
+    _Reads(
+        "an inheriting inclusion after an exclusion",
+        lambda: pf.select([pf.exclude("d", subtree="self"), pf.include("d", subtree="inherit")]),
+        _INHERITED,
+        ["d", "d/other", "d/sub"],
+    ),
+]
+
+
+@pytest.mark.parametrize("case", _READS, ids=[case.name for case in _READS])
+@testing.effect
+def test_reads_only_directories_a_filter_could_include_from(case: _Reads):
+    """reads only directories $name could include from
+
+    Effect passes the literal rows as a string, which pyfect reads as 0.7's string pattern
+    until 0.8.0; a one-pattern list is the same filter."""
+    read: list[str] = []
+
+    def record(path: str) -> Fx[list[str]] | None:
+        read.append(path)
+        return None
+
+    fs = _Fake(
+        directories={
+            ".": ["d"],
+            "d": ["other", "sub", "x.ts"],
+            "d/other": ["x.ts"],
+            "d/sub": ["keep", "x.ts"],
+        },
+        read_directory=record,
+        stat=lambda path: fx.succeed(_info("File")) if path == "d/sub/keep" else None,
+    )
+    assert (yield from fs.glob(case.input())) == case.expected
+    assert sorted(read) == case.reads

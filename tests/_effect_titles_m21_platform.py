@@ -7,17 +7,4 @@ Only this area's packages edit this file: each deletes the titles it ports.
 
 from __future__ import annotations
 
-TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/FileSystem.test-utils.ts": (
-        "glob drops paths a `!` pattern excludes",
-        "glob applies dot per rule and lists every path for an empty filter",
-        "glob restricts a selection without the restriction adding paths",
-        "glob converts an iterable input once per call",
-        "glob returns absolute paths for an absolute pattern, whatever the root",
-        "glob returns paths relative to an absolute root, without the root itself",
-        "glob resolves .. segments in root",
-        "glob filter evaluates directory rules against the entry's own type",
-        "glob dies on a UNC path, a .. segment or an escaped separator",
-        "glob filter reaches inclusions below inherited exclusions, with or without hints",
-    ),
-}
+TITLES: dict[str, tuple[str, ...]] = {}

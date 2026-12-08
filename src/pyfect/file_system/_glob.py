@@ -11,18 +11,25 @@ nothing. Up to 16 directories are read at once across the walk."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Generator, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from pyfect import exit as exit_
 from pyfect._concurrency import for_each
 from pyfect._core import Effect
 from pyfect._js import js_sort_key
-from pyfect.cause import Cause
-from pyfect.deferred import Deferred
-from pyfect.effect import gen, succeed, suspend, sync
+from pyfect.effect import gen, succeed, suspend
 from pyfect.file_system._model import DirectoryEntry, FileInfo, FileType
+from pyfect.file_system._walk import (
+    Forks,
+    identity,
+    is_ignorable,
+    is_missing,
+    is_not_found,
+    is_not_link,
+    join,
+    store,
+)
 from pyfect.glob._compile import (
     Compiled,
     End,
@@ -41,41 +48,10 @@ from pyfect.glob._match import (
     step,
     union,
 )
-from pyfect.platform_error import (
-    BadResource,
-    NotFound,
-    PermissionDenied,
-    PlatformError,
-    Unknown,
-)
+from pyfect.platform_error import PlatformError
 
 if TYPE_CHECKING:
     from pyfect.file_system._service import FileSystemService
-
-_CONCURRENCY = 16
-
-
-def _join(parent: str, name: str) -> str:
-    if parent == "":
-        return "/" if name == "" else name
-    return parent + name if parent.endswith("/") else f"{parent}/{name}"
-
-
-def _is_missing(error: PlatformError) -> bool:
-    return isinstance(error.reason, (NotFound, BadResource))
-
-
-def _is_ignorable(error: PlatformError) -> bool:
-    return _is_missing(error) or isinstance(error.reason, PermissionDenied)
-
-
-def _is_not_link(error: PlatformError) -> bool:
-    # Node reports `readlink` of a path that is no link (EINVAL) as "Unknown"
-    return _is_ignorable(error) or isinstance(error.reason, Unknown)
-
-
-def _is_not_found(error: PlatformError) -> bool:
-    return isinstance(error.reason, NotFound)
 
 
 def _type_of(info: FileInfo) -> FileType | None:
@@ -135,39 +111,34 @@ class _Walk:
         self.exclude_needs_directory = any(
             isinstance(node, End) and node.directory_only for node in self.excludes.nodes
         )
-        self.slots = _CONCURRENCY
-        self.finishing = False
-        self.failed = Deferred[Any, PlatformError]()
+        self.forks = Forks()
 
     def run(self) -> Effect[list[str], PlatformError]:
         if not self.compiled.initial:
             return succeed([])
-        walk = self.directory("", self.compiled.initial, self.excludes.initial, True)
-        # The losing walk is interrupted along with every fiber it forked
-        return walk.ensuring(sync(self._finish)).race_first(self.failed.wait())
-
-    def _finish(self) -> None:
-        self.finishing = True
+        return self.forks.run(
+            self.directory("", self.compiled.initial, self.excludes.initial, True)
+        )
 
     def fs_path(self, relative: str) -> str:
         if is_absolute(relative):
             return relative
         if relative == "":
             return "." if self.root == "" else self.root
-        return _join(self.root, relative)
+        return join(self.root, relative)
 
     def probe(
         self, parent: str, name: str, named: bool
     ) -> Effect[DirectoryEntry | None, PlatformError]:
         """Keeps broken links, so literal probes agree with listings."""
-        path = self.fs_path(_join(parent, name))
+        path = self.fs_path(join(parent, name))
         fs = self.fs
 
         def read_link(_: PlatformError) -> Effect[FileType | None, PlatformError]:
-            return fs.read_link(path).map(_symbolic_link).catch_if(_is_not_link, _no_type)
+            return fs.read_link(path).map(_symbolic_link).catch_if(is_not_link, _no_type)
 
-        found = fs.stat(path).map(_type_of).catch_if(_is_not_found, read_link)
-        return found.catch_if(_is_missing if named else _is_ignorable, lambda _: succeed(None)).map(
+        found = fs.stat(path).map(_type_of).catch_if(is_not_found, read_link)
+        return found.catch_if(is_missing if named else is_ignorable, lambda _: succeed(None)).map(
             lambda type: None if type is None else DirectoryEntry(name, type)
         )
 
@@ -188,7 +159,7 @@ class _Walk:
         listing: Effect[list[DirectoryEntry], PlatformError] = (
             self.fs.read_directory_entries(self.fs_path(relative))
             .map(list)
-            .catch_if(_is_missing if named else _is_ignorable, lambda _: succeed(empty))
+            .catch_if(is_missing if named else is_ignorable, lambda _: succeed(empty))
             if listed
             else succeed(empty)
         )
@@ -213,7 +184,7 @@ class _Walk:
         following = union(result)
         if not following:
             return None
-        relative = _join(parent, entry.name)
+        relative = join(parent, entry.name)
         next_excluded = union(step(self.excludes, excluded, entry.name))
         descend = can_descend(compiled, following)
 
@@ -253,33 +224,15 @@ class _Walk:
             return (
                 self.fs.read_link(path)
                 .map(lambda _: child(is_directory, True))
-                .catch_if(_is_not_link, lambda _: succeed(resolved))
+                .catch_if(is_not_link, lambda _: succeed(resolved))
             )
 
         is_dir: Effect[bool, PlatformError] = (
             self.fs.stat(path)
             .map(lambda info: info.type == "Directory")
-            .catch_if(_is_ignorable, lambda _: succeed(False))
+            .catch_if(is_ignorable, lambda _: succeed(False))
         )
         return is_dir.flat_map(resolve)
-
-    def fork(self, walk: Effect[list[str], PlatformError]) -> Effect[Any]:
-        """Walk a subdirectory in a child fiber; its failure ends the whole
-        walk through ``failed``, even while its parent walks another
-        subdirectory inline. Once the root walk is finishing, forked walks
-        only exit because it interrupts them."""
-
-        def report(cause: Cause[PlatformError]) -> Effect[None]:
-            def done() -> None:
-                if not self.finishing:
-                    self.failed.done_unsafe(exit_.fail_cause(cause))
-
-            return sync(done)
-
-        def free() -> None:
-            self.slots += 1
-
-        return walk.on_error(report).ensuring(sync(free)).fork()
 
     def directory(
         self, relative: str, states: States, excluded: States, named: bool
@@ -292,18 +245,18 @@ class _Walk:
                 visited = self.visit(entry, relative, states, excluded)
                 if isinstance(visited, Effect):
                     children.append(None)
-                    pending.append(visited.map(_store(children, len(children) - 1)))
+                    pending.append(visited.map(store(children, len(children) - 1)))
                 else:
                     children.append(visited)
             if pending:
-                yield from for_each(pending, _identity, concurrency=16)
+                yield from for_each(pending, identity, concurrency=16)
             subtrees: list[Effect[list[str], PlatformError]] = []
             for child in children:
                 if child is not None and child.next is not None:
                     walk = self.directory(child.relative, child.next, child.excluded, listing.named)
-                    if self.slots > 0:
-                        self.slots -= 1
-                        fiber = yield from self.fork(walk)
+                    if self.forks.slots > 0:
+                        self.forks.slots -= 1
+                        fiber = yield from self.forks.fork(walk)
                         subtrees.append(fiber.join())
                     else:
                         subtrees.append(succeed((yield from walk)))
@@ -321,14 +274,3 @@ class _Walk:
             return out
 
         return gen(body)
-
-
-def _identity[A](effect: A) -> A:
-    return effect
-
-
-def _store(children: list[_Child | None], index: int) -> Callable[[_Child | None], None]:
-    def store(child: _Child | None) -> None:
-        children[index] = child
-
-    return store
