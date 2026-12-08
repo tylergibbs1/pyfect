@@ -246,12 +246,26 @@ def _changed_vars(
 _UNSET = object()
 
 
+def _left_by_catch_warnings() -> None:
+    with warnings.catch_warnings():
+        pass
+
+
+@functools.cache
+def _process_wide_warnings(var: contextvars.ContextVar[Any]) -> object:
+    """What a ``catch_warnings`` exit sets the warnings module's variable to when it was unset
+    (its C implementation keeps that object to itself)."""
+    context = contextvars.Context()
+    context.run(_left_by_catch_warnings)
+    return context.get(var, _UNSET)
+
+
 def _unset_value(var: contextvars.ContextVar[Any]) -> object:
     """What ``var`` reads in a context that never set it: its default, and for the warnings
     module's variable (set on a free-threaded build by every ``catch_warnings`` exit, to the
     process-wide filters it read when unset) those filters."""
     if var is getattr(warnings, "_warnings_context", None):
-        return getattr(warnings, "_global_context", _UNSET)
+        return _process_wide_warnings(var)
     try:
         return contextvars.Context().run(var.get)
     except LookupError:
