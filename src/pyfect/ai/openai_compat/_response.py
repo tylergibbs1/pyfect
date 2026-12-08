@@ -67,17 +67,41 @@ def _finish_metadata(tier: str | None, refusal: str | None) -> dict[str, Any]:
     return {"metadata": {KEY: metadata}} if metadata else {}
 
 
+def _detail_number(details: object, key: str) -> int | float | None:
+    """A number under ``key`` of a usage details object (Effect's ``getUsageDetailNumber``);
+    a bool is not one, though Python's ``bool`` is an ``int``."""
+    value = P.obj(details).get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _cache_write(details: object) -> int | float | None:
+    for key in ("cache_write_tokens", "cache_creation_tokens", "cached_creation_tokens"):
+        value = _detail_number(details, key)
+        if value is not None:
+            return value
+    return None
+
+
 def usage(raw: W.Usage | None) -> dict[str, Any]:
     if raw is None:
         return {"inputTokens": {}, "outputTokens": {}}
     details: dict[str, Any] = {**raw}
-    cached = P.obj(details.get("prompt_tokens_details")).get("cached_tokens")
-    reasoning = P.obj(details.get("completion_tokens_details")).get("reasoning_tokens")
-    cached = cached if isinstance(cached, (int, float)) else 0
-    reasoning = reasoning if isinstance(reasoning, (int, float)) else 0
+    prompt_details = details.get("prompt_tokens_details")
+    cached = _detail_number(prompt_details, "cached_tokens") or 0
+    cache_write = _cache_write(prompt_details)
+    reasoning = _detail_number(details.get("completion_tokens_details"), "reasoning_tokens") or 0
     prompt, completion = raw["prompt_tokens"], raw["completion_tokens"]
+    input_tokens: dict[str, Any] = {
+        "uncached": prompt - cached - (cache_write or 0),
+        "total": prompt,
+        "cacheRead": cached,
+    }
+    if cache_write is not None:
+        input_tokens["cacheWrite"] = cache_write
     return {
-        "inputTokens": {"uncached": prompt - cached, "total": prompt, "cacheRead": cached},
+        "inputTokens": input_tokens,
         "outputTokens": {
             "total": completion,
             "text": completion - reasoning,

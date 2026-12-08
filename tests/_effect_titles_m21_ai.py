@@ -8,10 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "ai/openai-compat/test/OpenAiLanguageModel.test.ts": (
-        "maps cache-write token usage",
-        "keeps streamed text and service tier when a chunk has null service_tier",
-    ),
     "ai/openai/test/OpenAiTranscriptionModel.test.ts": (
         "posts $mediaType as multipart form data and maps the response",
         "fails for a recording given as a URL",

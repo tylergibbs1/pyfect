@@ -11,7 +11,7 @@ from __future__ import annotations
 # pyright: reportUnknownMemberType=false, reportUnknownLambdaType=false
 import json
 from collections.abc import Sequence
-from typing import Any, Literal, NotRequired, TypedDict, TypeIs
+from typing import Any, Literal, NotRequired, TypedDict, TypeIs, cast
 
 import pytest
 
@@ -372,6 +372,47 @@ def test_rejects_pdf_urls(data: Url | str):
     ).flip()
     assert isinstance(error, E.AiError)
     assert isinstance(error.reason, E.InvalidUserInputError)
+
+
+@pytest.mark.parametrize(
+    "field", ["cache_write_tokens", "cache_creation_tokens", "cached_creation_tokens"]
+)
+@testing.effect
+def test_cache_write_usage(field: str):
+    """generateText / maps cache-write token usage"""
+    body = completion(
+        usage={
+            "prompt_tokens": 100,
+            "completion_tokens": 10,
+            "total_tokens": 110,
+            "prompt_tokens_details": {"cached_tokens": 20, field: 30},
+        }
+    )
+    result = yield from _provided(lm.generate_text("hello"), mock_json(body))
+    finish = _first(result.content, R.FinishPart)
+    assert finish.usage.input_tokens == R.InputTokens(
+        uncached=50, total=100, cache_read=20, cache_write=30
+    )
+
+
+@pytest.mark.parametrize("details", [{"cached_tokens": 20}, {"cached_tokens": True}])
+@testing.effect
+def test_usage_without_cache_writes(details: dict[str, object]):
+    """Not an Effect title: without cache writes, usage is unchanged and a bool is no count."""
+    body = completion(
+        usage={
+            "prompt_tokens": 100,
+            "completion_tokens": 10,
+            "total_tokens": 110,
+            "prompt_tokens_details": {**details, "cache_write_tokens": False},
+        }
+    )
+    result = yield from _provided(lm.generate_text("hello"), mock_json(body))
+    finish = _first(result.content, R.FinishPart)
+    cached = 20 if details["cached_tokens"] == 20 else 0
+    assert finish.usage.input_tokens == R.InputTokens(
+        uncached=100 - cached, total=100, cache_read=cached
+    )
 
 
 @testing.effect
@@ -916,6 +957,23 @@ def _stream_tool(
         None,
         *layers,
     )
+
+
+@testing.effect
+def test_stream_null_service_tier():
+    """streamText / keeps streamed text and service tier when a chunk has null service_tier"""
+    id = "chatcmpl_nullable_service_tier"
+    events = [
+        chunk(id, {"content": "Hel", "role": "assistant"}, service_tier="default"),
+        chunk(id, {"content": "lo"}, "stop", service_tier=None),
+        "[DONE]",
+    ]
+    parts = yield from _provided(lm.stream_text("test").run_collect(), mock_sse(events))
+    finish = _first(parts, R.FinishPart)
+    assert _text(parts) == "Hello"
+    assert finish.reason == "stop"
+    metadata = cast("dict[str, Any]", finish.metadata["openai-compat"])
+    assert metadata["serviceTier"] == "default"
 
 
 @testing.effect
