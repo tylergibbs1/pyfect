@@ -30,13 +30,15 @@ from pyfect.scope import CloseableScope, Scope
 
 
 class _Entry[A, E]:
-    __slots__ = ("awaiters", "deferred", "fiber", "scope")
+    __slots__ = ("awaiters", "deferred", "fiber", "resolved", "scope")
 
     def __init__(self) -> None:
         self.scope = CloseableScope()
         self.deferred: Deferred[A, E] = Deferred()
         self.fiber: Fiber[Any, Any] | None = None
         self.awaiters = 0
+        # The lookup's success, set in the same step the deferred completes.
+        self.resolved: Success[A] | None = None
 
 
 class ResourceMap[K: Hashable = Unsubscripted, A = Unsubscripted, E = Unsubscripted]:
@@ -98,6 +100,16 @@ class ResourceMap[K: Hashable = Unsubscripted, A = Unsubscripted, E = Unsubscrip
 
         return _Suspend(body)
 
+    def get_unsafe(self, key: K) -> A | None:
+        """The resolved value under ``key``, while its entry is attached and
+        the map is open; ``None`` otherwise."""
+        if self._closed:
+            return None
+        entry = self._entries.get(key)
+        if entry is None or entry.resolved is None:
+            return None
+        return entry.resolved.value
+
     def has_unsafe(self, key: K) -> bool:
         return key in self._entries
 
@@ -120,7 +132,11 @@ class ResourceMap[K: Hashable = Unsubscripted, A = Unsubscripted, E = Unsubscrip
 
             def on_exit(ex: Exit[A, E]) -> Effect[object]:
                 if isinstance(ex, Success):
-                    return entry.deferred.done(ex)
+                    # Complete in this step, so a waiter abandoning the entry never
+                    # detaches a value ``get_unsafe`` already returned.
+                    entry.resolved = ex
+                    entry.deferred.done_unsafe(ex)
+                    return _Succeed(None)
                 self._delete_entry(key, entry)
                 return entry.deferred.done(ex).and_then(entry.scope.close(ex))
 
@@ -155,18 +171,23 @@ class ResourceMap[K: Hashable = Unsubscripted, A = Unsubscripted, E = Unsubscrip
         if self._entries.get(key) is entry:
             del self._entries[key]
 
-    def remove(self, key: K) -> Effect[None]:
-        """Drop the entry under ``key`` and close its scope."""
+    def remove(self, key: K, when: Callable[[A], bool] | None = None) -> Effect[None]:
+        """Drop the entry under ``key`` and close its scope; with ``when``,
+        only if the entry has resolved to a value ``when`` accepts. The close
+        is not interrupted."""
 
         def body() -> Effect[None]:
-            entry = self._entries.pop(key, None)
+            entry = self._entries.get(key)
             if entry is None:
                 return _Succeed(None)
+            if when is not None and (entry.resolved is None or not when(entry.resolved.value)):
+                return _Succeed(None)
+            del self._entries[key]
             return entry.scope.close(Success(None))
 
-        return _Suspend(body)
+        return _Suspend(body).uninterruptible()
 
-    def remove_ignore(self, key: K) -> Effect[None]:
+    def remove_ignore(self, key: K, when: Callable[[A], bool] | None = None) -> Effect[None]:
         """``remove``, logging a failed close at debug level."""
 
         def logged(cause: Any) -> Effect[None]:
@@ -176,4 +197,4 @@ class ResourceMap[K: Hashable = Unsubscripted, A = Unsubscripted, E = Unsubscrip
                 {"module": "ResourceMap", "method": "removeIgnore", "key": key}
             )
 
-        return self.remove(key).catch_cause(logged)
+        return self.remove(key, when).catch_cause(logged)

@@ -268,3 +268,58 @@ def test_resource_map_close_interrupts_pending_lookup():
     assert finalized == 1
     ex = yield from getter.await_exit()
     assert isinstance(ex, Failure) and ex.cause.has_interrupts
+
+
+@testing.effect
+def test_a_value_visible_to_get_unsafe_survives_its_only_get_being_interrupted():
+    """a value visible to getUnsafe survives its only get being interrupted"""
+    orphaned: list[int] = []
+    # Each budget shifts where the lookup fiber yields after resolving.
+    for budget in range(1, 16):
+        finalized: list[None] = []
+
+        def count(_: object, finalized: list[None] = finalized) -> fx.Effect[None]:
+            return fx.sync(lambda: finalized.append(None))
+
+        def lookup(_key: str) -> fx.Effect[int, Never, fx.Scope]:
+            return fx.add_finalizer(count).as_(1)
+
+        map_scope = fx.CloseableScope()
+        resource_map = yield from ResourceMap.make(lookup).pipe(
+            fx.provide_service(fx.Scope, map_scope)
+        )
+
+        @fx.gen
+        def race(
+            resource_map: ResourceMap[str, int, Never] = resource_map,
+            scope: fx.CloseableScope = map_scope,
+        ):
+            getter = yield from resource_map.get("key").fork(start_immediately=True)
+            while resource_map.get_unsafe("key") is None:
+                yield from fx.yield_now()
+            yield from getter.interrupt()
+            yield from scope.close(Success(None))
+
+        yield from race.pipe(fx.provide_service(fx.MaxOpsBeforeYield, budget))
+        if len(finalized) != 1:
+            orphaned.append(budget)
+    assert orphaned == []
+
+
+@testing.effect
+def test_resource_map_remove_when_drops_only_a_resolved_value_it_accepts():
+    """ResourceMap.remove(key, when): drops the entry only if its resolved value passes ``when``"""
+    lookups = 0
+
+    def lookup(_key: str) -> fx.Effect[int, Never, fx.Scope]:
+        nonlocal lookups
+        lookups += 1
+        return fx.succeed(lookups)
+
+    resource_map = yield from ResourceMap.make(lookup)
+    assert (yield from resource_map.get("key")) == 1
+    yield from resource_map.remove("key", lambda value: value == 2)
+    assert resource_map.get_unsafe("key") == 1
+    yield from resource_map.remove_ignore("key", lambda value: value == 1)
+    assert resource_map.get_unsafe("key") is None
+    assert not resource_map.has_unsafe("key")

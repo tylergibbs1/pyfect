@@ -22,9 +22,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "runs mailbox work under the request server span via replier.withParentSpan",
         "leaves the effect unchanged when request tracing is disabled",
     ),
-    "effect/test/cluster/ResourceMap.test.ts": (
-        "a value visible to getUnsafe survives its only get being interrupted",
-    ),
     "effect/test/cluster/Sharding.test.ts": (
         "qualifies client and server RPC spans with the entity type",
         "completes a request sent as the idle reaper wakes at every interleaving",
