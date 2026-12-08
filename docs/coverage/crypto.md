@@ -16,7 +16,7 @@ Coverage counts ported, renamed and §4 exports.
 | Mac | 12 | 12 | 0 | 0 | 0 | 100% |
 | Password | 4 | 4 | 0 | 0 | 0 | 100% |
 | SecureRandom | 7 | 7 | 0 | 0 | 0 | 100% |
-| Signature | 25 | 22 | 0 | 0 | 3 | 88% |
+| Signature | 25 | 25 | 0 | 0 | 0 | 100% |
 | WebCrypto | 2 | 2 | 0 | 0 | 0 | 100% |
 | JoseError | 14 | 13 | 0 | 0 | 1 | 92% |
 | Jwe | 3 | 3 | 0 | 0 | 0 | 100% |
@@ -25,7 +25,7 @@ Coverage counts ported, renamed and §4 exports.
 | Jws | 5 | 5 | 0 | 0 | 0 | 100% |
 | Jwt | 7 | 7 | 0 | 0 | 0 | 100% |
 | NodeCrypto | 10 | 10 | 0 | 0 | 0 | 100% |
-| **All** | 201 | | | | 4 | 98% |
+| **All** | 201 | | | | 1 | 99% |
 
 ## Aead
 
@@ -201,9 +201,9 @@ Coverage counts ported, renamed and §4 exports.
 | `ecdsaP256` | ported | `pyfect.crypto.signature.ecdsa_p256` |
 | `ecdsaP384` | ported | `pyfect.crypto.signature.ecdsa_p384` |
 | `ecdsaP521` | ported | `pyfect.crypto.signature.ecdsa_p521` |
-| `mlDsa44` | missing |  |
-| `mlDsa65` | missing |  |
-| `mlDsa87` | missing |  |
+| `mlDsa44` | ported | `pyfect.crypto.signature.ml_dsa44` |
+| `mlDsa65` | ported | `pyfect.crypto.signature.ml_dsa65` |
+| `mlDsa87` | ported | `pyfect.crypto.signature.ml_dsa87` |
 | `rsaPss` | ported | `pyfect.crypto.signature.rsa_pss` |
 | `rsaPkcs1v15` | ported | `pyfect.crypto.signature.rsa_pkcs1v15` |
 | `rsaPssSha256` | ported | `pyfect.crypto.signature.rsa_pss_sha256` |
