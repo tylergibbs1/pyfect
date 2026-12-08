@@ -437,6 +437,7 @@ class _Response:
                     "contextManagement": message.get("context_management"),
                     "usage": usage,
                     "stopSequence": message["stop_sequence"],
+                    "stopDetails": message.get("stop_details"),
                 }
             },
         }

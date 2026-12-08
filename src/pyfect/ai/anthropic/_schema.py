@@ -34,6 +34,7 @@ class Message(TypedDict):
     stop_reason: str | None
     stop_sequence: str | None
     usage: Usage
+    stop_details: NotRequired[dict[str, Any] | None]
     container: NotRequired[dict[str, Any] | None]
     context_management: NotRequired[dict[str, Any] | None]
 
@@ -92,6 +93,7 @@ class MessageDeltaUsage(TypedDict):
 class MessageDelta(TypedDict):
     stop_reason: str | None
     stop_sequence: str | None
+    stop_details: NotRequired[dict[str, Any] | None]
     container: NotRequired[dict[str, Any] | None]
 
 

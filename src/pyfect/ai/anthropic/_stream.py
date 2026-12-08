@@ -63,6 +63,7 @@ class _State:
     context_management: Any = None
     finish_reason: FinishReason = "unknown"
     stop_sequence: str | None = None
+    stop_details: dict[str, Any] | None = None
     raw_usage: dict[str, Any] | None = None
     usage: _Usage = field(default_factory=_Usage)
     blocks: dict[int, str | _ToolBlock] = field(default_factory=dict[int, "str | _ToolBlock"])
@@ -85,6 +86,8 @@ class _State:
             self.container = message.get("container")
         if message["stop_sequence"] is not None:
             self.stop_sequence = message["stop_sequence"]
+        if message.get("stop_details") is not None:
+            self.stop_details = message.get("stop_details")
         if message["stop_reason"] is not None:
             self.finish_reason = resolve_finish_reason(message["stop_reason"])
         timestamp = yield from now_iso()
@@ -138,6 +141,8 @@ class _State:
             self.finish_reason = resolve_finish_reason(delta["stop_reason"])
         if delta["stop_sequence"] is not None:
             self.stop_sequence = delta["stop_sequence"]
+        if delta.get("stop_details") is not None:
+            self.stop_details = delta.get("stop_details")
         return []
 
     def message_stop(self) -> list[Part]:
@@ -155,6 +160,7 @@ class _State:
                         "container": self.container,
                         "contextManagement": self.context_management,
                         "stopSequence": self.stop_sequence,
+                        "stopDetails": self.stop_details,
                         "usage": self.raw_usage,
                     }
                 },

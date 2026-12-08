@@ -499,7 +499,7 @@ _FALLBACK = {
     "type": "fallback",
     "from": {"model": "claude-opus-5-5"},
     "to": {"model": "claude-opus-4-8"},
-    "trigger": {"type": "refusal", "category": "cyber"},
+    "trigger": {"type": "refusal", "category": "some_new_category"},
 }
 
 
@@ -529,6 +529,42 @@ def test_stream_fallback_block():
     assert meta(metadata.metadata, "anthropic", "fallback") == _FALLBACK
 
 
+@testing.effect
+def test_stream_refusal_stop_details():
+    """streamText / exposes refusal stop details on the finish part"""
+    stop_details = {"type": "refusal", "category": "some_new_category", "explanation": "Declined."}
+    mock = mock_sse(
+        [
+            _start(),
+            {
+                "type": "message_delta",
+                "delta": {
+                    "stop_reason": "refusal",
+                    "stop_sequence": None,
+                    "stop_details": stop_details,
+                },
+                "usage": {"output_tokens": 1},
+            },
+            _STOP,
+        ]
+    )
+    parts = yield from _provided(lm.stream_text("Hello").run_collect(), mock)
+    finish = _first(parts, R.FinishPart)
+    assert finish.reason == "content-filter"
+    assert meta(finish.metadata, "anthropic", "stopDetails") == stop_details
+
+
+@testing.effect
+def test_stream_without_stop_details():
+    """Not an Effect title: a stream without stop details reports None (Effect's null)."""
+    mock = mock_sse([_start(), _delta(), _STOP])
+    parts = yield from _provided(lm.stream_text("Hello").run_collect(), mock)
+    finish = _first(parts, R.FinishPart)
+    anthropic = meta(finish.metadata, "anthropic")
+    assert "stopDetails" in anthropic
+    assert anthropic["stopDetails"] is None
+
+
 # generateText --------------------------------------------------------------------------
 
 
@@ -551,6 +587,31 @@ def test_generate_minimal_usage():
     assert response.usage.input_tokens == R.InputTokens(
         uncached=3, total=3, cache_read=0, cache_write=0
     )
+
+
+@testing.effect
+def test_generate_refusal_stop_details():
+    """generateText / exposes refusal stop details on the finish part"""
+    stop_details = {"type": "refusal", "category": "cyber", "explanation": "Declined."}
+    body = _message(
+        [],
+        stop_reason="refusal",
+        stop_details=stop_details,
+        usage={"input_tokens": 3, "output_tokens": 1},
+    )
+    response = yield from _provided(lm.generate_text("Hello"), mock_json(body))
+    finish = _first(response.content, R.FinishPart)
+    assert meta(finish.metadata, "anthropic", "stopDetails") == stop_details
+
+
+@testing.effect
+def test_generate_without_stop_details():
+    """Not an Effect title: a response without ``stop_details`` reports None, as Effect's null."""
+    response = yield from _provided(lm.generate_text("Hello"), mock_json(_done()))
+    finish = _first(response.content, R.FinishPart)
+    anthropic = meta(finish.metadata, "anthropic")
+    assert "stopDetails" in anthropic
+    assert anthropic["stopDetails"] is None
 
 
 @testing.effect
