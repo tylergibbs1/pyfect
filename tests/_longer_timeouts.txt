@@ -132,6 +132,7 @@ oracle/test_mysql_interrupt_on_server.py::test_taking_part_of_a_slow_stream_ends
 oracle/test_node_datagram_socket.py::live 10 seconds  # real UDP sockets on localhost with 2 s receive timeouts and 10 ms polls; datagrams arrive through the kernel on real time
 oracle/test_node_http_client.py::test_bom_json 10 seconds  # httpx request on its own asyncio loop thread to a stdlib HTTP server thread on localhost; that socket I/O runs on real time, not the TestClock
 oracle/test_node_http_client.py::test_close_early 10 seconds  # a localhost server thread sends a 10 MiB body to httpx's loop thread; that socket I/O runs on real time, not the TestClock
+oracle/test_node_http_client.py::test_converts_response_headers_once 10 seconds  # httpx request on its own asyncio loop thread to a stdlib HTTP server thread on localhost; that socket I/O runs on real time, not the TestClock
 oracle/test_node_http_client.py::test_follow_redirects 10 seconds  # httpx request on its own asyncio loop thread to a stdlib HTTP server thread on localhost; that socket I/O runs on real time, not the TestClock
 oracle/test_node_http_client.py::test_follow_redirects_releases_bodies 10 seconds  # 2 s timeout on redirects over one httpx connection to a localhost server thread; the pooled socket's I/O runs on real time
 oracle/test_node_http_client.py::test_follow_redirects_releases_scoped_bodies 10 seconds  # 2 s timeout on redirects over one httpx connection to a localhost server thread; the pooled socket's I/O runs on real time

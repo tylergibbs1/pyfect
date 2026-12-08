@@ -101,6 +101,13 @@ def test_text(http: Services[HttpClient]):
 
 
 @testing.live(timeout="10 seconds")
+def test_converts_response_headers_once(http: Services[HttpClient]):
+    """converts response headers once"""
+    response = yield from c.get("/text")
+    assert response.headers is response.headers
+
+
+@testing.live(timeout="10 seconds")
 def test_text_preserves_bytes(http: Services[HttpClient]):
     """accessing text preserves response bytes"""
     response = yield from c.get("/bytes")

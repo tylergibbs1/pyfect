@@ -65,5 +65,4 @@ TITLES: dict[str, tuple[str, ...]] = {
     "platform/node/test/HttpApi.test.ts": (
         "layerClientSecurity sends credentials where the scheme declares them",
     ),
-    "platform/node/test/NodeHttpClient.test.ts": ("converts response headers once",),
 }
