@@ -20,12 +20,13 @@ from collections.abc import Callable, Generator
 from typing import Any
 
 import pytest
+from _db_names import fresh_name
 
 pytest.importorskip("psycopg")
 
 import pyfect as fx
+from pyfect import redacted, testing
 from pyfect import schema as S
-from pyfect import testing
 from pyfect.latch import Latch
 from pyfect.persistence import persisted_queue as pq
 from pyfect.persistence.persisted_queue._sql_migrations import migrations
@@ -141,6 +142,51 @@ def test_refreshes_locks_for_acquired_elements(pg_server: PgServer) -> None:
         assert received.element == element
 
     _run(pg_server, body, "effect_queue_lock_refresh")
+
+
+def test_starts_from_a_table_migrated_by_an_owner_connection(pg_server: PgServer) -> None:
+    """PersistedQueue SQL with a DML-only role / starts from a table migrated by an owner
+    connection
+
+    Adapted: the table and the role are named for the test (the server is
+    shared) and the role is dropped after it."""
+    table = fresh_name("effect_queue_dml")
+    role = fresh_name("queue_app")
+
+    def body():
+        yield from pq.layer_migrations_sql(table_name=table).build()
+        sql = yield from SqlClient()
+        # no access to the migration history table
+        yield from sql.unsafe(f"CREATE ROLE {role} LOGIN PASSWORD '{role}'")
+        yield from sql.unsafe(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {role}")
+        yield from sql.unsafe(f"GRANT USAGE ON SEQUENCE {table}_sequence_seq TO {role}")
+
+        def as_app():
+            factory = yield from pq.PersistedQueueFactory()
+            queue = yield from factory.make(name="jobs", schema=S.String)
+            yield from queue.offer("job")
+            return (yield from queue.take(lambda value, _: fx.succeed(value)))
+
+        app_client = pg.layer(
+            pg.PgPoolConfig(
+                host=pg_server.host,
+                port=pg_server.port,
+                database="postgres",
+                username=role,
+                password=redacted.make(role),
+            )
+        )
+        store = pq.layer_storage_sql(table_name=table, poll_interval="10 millis")
+        value = yield from fx.gen(as_app).pipe(
+            fx.provide(pq.layer.pipe(fx.provide(store)).pipe(fx.provide(app_client)))
+        )
+        assert value == "job"
+
+    try:
+        _run(pg_server, body, table)
+    finally:
+        query_now(f"DROP TABLE IF EXISTS {table}, {table}_migrations")
+        query_now(f"DROP ROLE IF EXISTS {role}")
 
 
 def test_dead_letters_malformed_json_and_continues(pg_server: PgServer) -> None:

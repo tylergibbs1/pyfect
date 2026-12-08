@@ -485,6 +485,13 @@ def _queue_store_use() -> fx.Effect[Any, Any, Any]:
     return fx.gen(_offer_take).pipe(fx.provide(pq.layer))
 
 
+def _queue_table_exists():
+    """The migrated queue table is there (and empty)."""
+    sql = yield from SqlClient()
+    rows = yield from sql("SELECT count(*) AS n FROM effect_queue")
+    assert rows == [{"n": 0}]
+
+
 def _consume(*, fresh: bool) -> Callable[[], fx.Effect[Any, Any, Any]]:
     """One token of a bucket; a ``fresh`` store has the whole bucket."""
 
@@ -638,6 +645,16 @@ _PERSISTENCE: dict[str, Case] = {
     "pyfect.persistence.persisted_queue.layer_store_sql": Case(
         layer=lambda: pq.layer_store_sql(poll_interval="50 millis"),
         needs=_sqlite,
+        use=_queue_store_use,
+    ),
+    "pyfect.persistence.persisted_queue.layer_migrations_sql": Case(
+        layer=pq.layer_migrations_sql,
+        needs=_sqlite,
+        use=_gen(_queue_table_exists),
+    ),
+    "pyfect.persistence.persisted_queue.layer_storage_sql": Case(
+        layer=lambda: pq.layer_storage_sql(poll_interval="50 millis"),
+        needs=lambda: pq.layer_migrations_sql().pipe(fx.layer.provide_merge(_sqlite())),
         use=_queue_store_use,
     ),
     "pyfect.persistence.rate_limiter.layer": Case(

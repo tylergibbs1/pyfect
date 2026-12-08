@@ -16,7 +16,7 @@ from pyfect.duration import Duration, millis
 from pyfect.duration import Input as DurationInput
 from pyfect.effect import fail, gen, succeed, suspend, sync
 from pyfect.exit import Exit, Success
-from pyfect.layer import Layer
+from pyfect.layer import Layer, effect_discard
 from pyfect.layer import effect as layer_effect
 from pyfect.logger import log_warning
 from pyfect.persistence._columns import column_int, column_text
@@ -286,6 +286,32 @@ def _take_parsed(
     )
 
 
+def migrations_sql(*, table_name: str = "effect_queue") -> migrator.Loader[SqlClient]:
+    """The migrations of the queue table ``table_name``, picked by the
+    ``SqlClient``'s dialect. Run them with ``migrator.make`` and the history
+    table ``<table_name>_migrations`` to share history with
+    ``layer_migrations_sql`` and ``make_store_sql``."""
+    return SqlClient().flat_map(lambda sql: migrations(table_name, sql.without_transforms()))
+
+
+def _run_migrations(table_name: str) -> Effect[None, Never, SqlClient]:
+    return (
+        migrator.make()(
+            loader=migrations_sql(table_name=table_name), table=f"{table_name}_migrations"
+        )
+        .as_void()
+        .or_die()
+    )
+
+
+def layer_migrations_sql(*, table_name: str = "effect_queue") -> Layer[Never, Never, SqlClient]:
+    """Runs the queue table's migrations without providing a store, for a
+    schema owner's connection at deployment; workers then use
+    ``layer_storage_sql``. History is in ``<table_name>_migrations``;
+    a failed migration is a defect."""
+    return effect_discard(_run_migrations(table_name))
+
+
 def make_store_sql(
     *,
     table_name: str = "effect_queue",
@@ -293,24 +319,43 @@ def make_store_sql(
     lock_refresh_interval: DurationInput = _DEFAULT_LOCK_REFRESH_INTERVAL,
     lock_expiration: DurationInput = _DEFAULT_LOCK_EXPIRATION,
 ) -> Effect[PersistedQueueStoreService, SqlError, SqlClient | Scope]:
-    """A store in the table ``table_name`` (made and migrated if needed) of
-    the ``SqlClient``. Each poll claims rows under a lock of its own,
-    renewed every ``lock_refresh_interval`` while they are processed; a row
-    whose lock is older than ``lock_expiration`` (its worker died) is
-    claimed again, or marked failed if that was its last attempt. A
-    settlement or renewal only applies to the claim a handler received, so
-    a handler whose lock lapsed still settles its row until another poll
-    claims it. Delays use the database's clock, rounded up to whole
-    seconds."""
+    """A store in the table ``table_name`` of the ``SqlClient``, made and
+    migrated first if needed (the connection needs the privileges to apply
+    them). Each poll claims rows under a lock of its own, renewed every
+    ``lock_refresh_interval`` while they are processed; a row whose lock is
+    older than ``lock_expiration`` (its worker died) is claimed again, or
+    marked failed if that was its last attempt. A settlement or renewal
+    only applies to the claim a handler received, so a handler whose lock
+    lapsed still settles its row until another poll claims it. Delays use
+    the database's clock, rounded up to whole seconds."""
+    return _run_migrations(table_name).and_then(
+        make_storage_sql(
+            table_name=table_name,
+            poll_interval=poll_interval,
+            lock_refresh_interval=lock_refresh_interval,
+            lock_expiration=lock_expiration,
+        )
+    )
+
+
+def make_storage_sql(
+    *,
+    table_name: str = "effect_queue",
+    poll_interval: DurationInput = _DEFAULT_POLL_INTERVAL,
+    lock_refresh_interval: DurationInput = _DEFAULT_LOCK_REFRESH_INTERVAL,
+    lock_expiration: DurationInput = _DEFAULT_LOCK_EXPIRATION,
+) -> Effect[PersistedQueueStoreService, Never, SqlClient | Scope]:
+    """``make_store_sql`` without running migrations or checking the
+    schema: apply them first (``layer_migrations_sql`` or
+    ``migrations_sql``). The connection needs ``SELECT``, ``INSERT``,
+    ``UPDATE`` and ``DELETE`` on the table, and ``USAGE`` on its sequence
+    on PostgreSQL."""
     poll_every = store_interval(poll_interval, _DEFAULT_POLL_INTERVAL)
     lock_refresh = store_interval(lock_refresh_interval, _DEFAULT_LOCK_REFRESH_INTERVAL)
     lock_expiration_seconds = store_interval(lock_expiration, _DEFAULT_LOCK_EXPIRATION)
 
     def build() -> Generator[Any, Any, PersistedQueueStoreService]:
         sql = (yield from SqlClient()).without_transforms()
-        yield from migrator.make()(
-            loader=migrations(table_name, sql), table=f"{table_name}_migrations"
-        ).or_die()
         dialect = Dialect(sql)
         expires_at = dialect.seconds_ago(lock_expiration_seconds)
         settlements = Settlements(dialect, table_name, ack_retry_schedule(lock_expiration_seconds))
@@ -358,6 +403,26 @@ def layer_store_sql(
     return layer_effect(
         PersistedQueueStore,
         make_store_sql(
+            table_name=table_name,
+            poll_interval=poll_interval,
+            lock_refresh_interval=lock_refresh_interval,
+            lock_expiration=lock_expiration,
+        ),
+    )
+
+
+def layer_storage_sql(
+    *,
+    table_name: str = "effect_queue",
+    poll_interval: DurationInput = _DEFAULT_POLL_INTERVAL,
+    lock_refresh_interval: DurationInput = _DEFAULT_LOCK_REFRESH_INTERVAL,
+    lock_expiration: DurationInput = _DEFAULT_LOCK_EXPIRATION,
+) -> Layer[PersistedQueueStore, Never, SqlClient]:
+    """The store of ``make_storage_sql``: no migrations, so apply them with
+    ``layer_migrations_sql`` first."""
+    return layer_effect(
+        PersistedQueueStore,
+        make_storage_sql(
             table_name=table_name,
             poll_interval=poll_interval,
             lock_refresh_interval=lock_refresh_interval,

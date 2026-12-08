@@ -8,9 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "sql/pg/test/Persistence.integration.test.ts": (
-        "starts from a table migrated by an owner connection",
-    ),
     "sql/sqlite-node/test/PersistedQueue.test.ts": (
         "does not schedule periodic sleeps while idle and resumes lease refreshes when work arrives",  # noqa: E501
     ),

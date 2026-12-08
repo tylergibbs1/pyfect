@@ -14,7 +14,8 @@ acknowledgement delivers the value again, so handlers must be idempotent.
 
 Queues come from ``PersistedQueueFactory`` (``layer``) over a
 ``PersistedQueueStore``: ``layer_store_memory``, ``layer_store_sql`` (any
-``SqlClient``) or ``layer_store_redis``. ``layer_cleanup`` removes old
+``SqlClient``; ``layer_migrations_sql`` and ``layer_storage_sql`` split
+its migrations from a worker's store) or ``layer_store_redis``. ``layer_cleanup`` removes old
 completed (and, optionally, failed) elements.
 """
 
@@ -35,7 +36,14 @@ from pyfect.persistence.persisted_queue._queue import (
     make_factory,
 )
 from pyfect.persistence.persisted_queue._redis import layer_store_redis, make_store_redis
-from pyfect.persistence.persisted_queue._sql import layer_store_sql, make_store_sql
+from pyfect.persistence.persisted_queue._sql import (
+    layer_migrations_sql,
+    layer_storage_sql,
+    layer_store_sql,
+    make_storage_sql,
+    make_store_sql,
+    migrations_sql,
+)
 from pyfect.persistence.persisted_queue._store import (
     Cleanup,
     Deduplicate,
@@ -67,14 +75,18 @@ __all__ = [
     "is_dead_letter_cause",
     "layer",
     "layer_cleanup",
+    "layer_migrations_sql",
+    "layer_storage_sql",
     "layer_store_memory",
     "layer_store_redis",
     "layer_store_sql",
     "make",
     "make_factory",
+    "make_storage_sql",
     "make_store_memory",
     "make_store_redis",
     "make_store_sql",
+    "migrations_sql",
 ]
 
 publish(globals())
