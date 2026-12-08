@@ -119,6 +119,33 @@ def test_min_continues_after_a_schedule_completes():
     assert (yield from run_delays(s, nones(3))) == secs([1, 5, 5])
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+@testing.effect
+def test_min_keeps_a_completed_child_inactive_for_the_current_run(side: str):
+    """min - keeps a completed %s child inactive for the current run"""
+    fast_delay = millis(10)
+    slow_delay = millis(100)
+    fast_ids: Schedule[int, str] = schedule.spaced(fast_delay)
+    fast = fast_ids.while_(lambda m: m.input != "stop fast")
+    slow = schedule.spaced(slow_delay).up_to(times=3)
+    s = schedule.min(fast, slow) if side == "left" else schedule.min(slow, fast)
+    step = yield from schedule.to_step(s)
+
+    assert [
+        (yield from decided(step(0, "run"))),
+        (yield from decided(step(10, "stop fast"))),
+        (yield from decided(step(110, "run"))),
+    ] == [
+        Continue(fast_delay, fast_delay),
+        Continue(slow_delay, slow_delay),
+        Continue(slow_delay, slow_delay),
+    ]
+    assert (yield from decided(step(210, "run"))) == Stop(zero)
+
+    fresh_step = yield from schedule.to_step(s)
+    assert (yield from decided(fresh_step(0, "run"))) == Continue(fast_delay, fast_delay)
+
+
 # --- sequencing -----------------------------------------------------------------------
 
 

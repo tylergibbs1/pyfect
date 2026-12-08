@@ -173,16 +173,27 @@ def during(duration: DurationInput) -> Schedule[Duration]:
 def _combine[I, E, R](
     schedules: tuple[Schedule[object, I, E, R], ...],
     pick: Callable[[list[Duration | None]], Duration | None],
+    *,
+    retire: bool = False,
 ) -> Schedule[Duration, I, E, R]:
     # Effect's ``max`` / ``min``: every step's delay (``None`` once it is
-    # done), then the picked one, or ``Done(zero)`` when there is none.
+    # done), then the picked one, or ``Done(zero)`` when there is none. With
+    # ``retire`` (``min``), a step that is done stays done for this run.
     def make(steps: list[StepFn[object, I, E, R]]) -> StepFn[Duration, I, E, R]:
+        active: list[StepFn[object, I, E, R] | None] = list(steps)
+
         def step(now: float, input: I) -> Pull[tuple[Duration, Duration], E, Duration, R]:
-            def delay_of(s: StepFn[object, I, E, R]) -> Effect[Duration | None, E, R]:
+            def delay_of(index: int) -> Effect[Duration | None, E, R]:
+                s = active[index]
+                if s is None:
+                    return _Succeed(None)
+
                 def delay(result: tuple[object, Duration]) -> Effect[Duration | None]:
                     return _Succeed(result[1])
 
                 def ended(_: object) -> Effect[Duration | None]:
+                    if retire:
+                        active[index] = None
                     return _Succeed(None)
 
                 def failed(cause: Cause[Any]) -> Effect[Duration | None, Any]:
@@ -195,7 +206,7 @@ def _combine[I, E, R](
                 picked = pick(delays)
                 return done(zero) if picked is None else _Succeed((picked, picked))
 
-            return for_each(steps, delay_of).flat_map(chosen)
+            return for_each(range(len(active)), delay_of).flat_map(chosen)
 
         return step
 
@@ -218,10 +229,11 @@ def min[I, E, R](
     first: Schedule[object, I, E, R], *rest: Schedule[object, I, E, R]
 ) -> Schedule[Duration, I, E, R]:
     """Recur while any schedule recurs, waiting the shortest delay of those
-    that recur. Outputs the delay."""
+    that recur. A schedule that is done stays done for the run, so it cannot
+    shorten a later delay. Outputs the delay."""
 
     def shortest(delays: list[Duration | None]) -> Duration | None:
         live = [d for d in delays if d is not None]
         return builtins.min(live) if live else None
 
-    return _combine((first, *rest), shortest)
+    return _combine((first, *rest), shortest, retire=True)
