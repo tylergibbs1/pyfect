@@ -1,6 +1,7 @@
 """Ports of Effect's multi round-trip titles (McpConformance/MultiRoundTripTest.ts,
 for both modes as LayerHttpRequestScoped.test.ts runs it), the "Multi round-trip
-request capabilities" of v2026_07_28.test.ts and the two of
+request capabilities" and the elicitation-extension title of v2026_07_28.test.ts and
+the two of
 ProtocolAdapters.test.ts.
 
 Omitted: none.
@@ -335,6 +336,86 @@ def test_should_reject_input_requests_when_the_client_omits_their_required_capab
     assert error["error"]["data"] == {
         "requiredCapabilities": {"elicitation": {"form": {}}, "sampling": {}, "roots": {}}
     }
+
+
+_VALID_REQUESTED_SCHEMA: Json = {
+    "type": "object",
+    "x-form-ext": True,
+    "properties": {
+        "single": {
+            "type": "string",
+            "format": "uuid",
+            "x-ui": "cards",
+            "oneOf": [
+                {
+                    "const": "a",
+                    "title": "A",
+                    "description": "Option A",
+                    "x-openai-thumbnail": "https://example.com/a.png",
+                }
+            ],
+        },
+        "multi": {
+            "type": "array",
+            "items": {
+                "x-items": True,
+                "anyOf": [
+                    {
+                        "const": "b",
+                        "title": "B",
+                        "description": "Option B",
+                        "x-openai-thumbnail": "https://example.com/b.png",
+                    }
+                ],
+            },
+        },
+    },
+}
+_MALFORMED_REQUESTED_SCHEMAS: list[Json] = [
+    {"type": "object", "properties": {"bad": {"type": "string", "oneOf": [{"const": "a"}]}}},
+    {"type": "object", "properties": {"bad": {"type": "string", "enum": [123]}}},
+]
+
+
+@testing.effect
+def test_should_preserve_elicitation_schema_extensions_and_reject_malformed_enum_fields():
+    """should preserve elicitation schema extensions and reject malformed enum fields"""
+    requested: list[Json] = [_VALID_REQUESTED_SCHEMA]
+
+    def handle(_: object) -> fx.Effect[Any]:
+        request: Any = {
+            "method": "elicitation/create",
+            "params": {"message": "Pick one", "requestedSchema": requested[0]},
+        }
+        return fx.succeed(MS.InputRequired(input_requests={"choice": request}))
+
+    entry = ToolEntry(
+        {"name": "ElicitTool", "inputSchema": {"type": "object"}}, Context.empty(), handle
+    )
+    registration = M.McpServer().flat_map(lambda server: server.add_tool(entry))
+    harness = yield from http_harness(
+        server_layer("ElicitExtensionServer", (MODERN,), registration)
+    )
+    test = Conformance(MODERN, harness)
+    session = yield from test.initialize()
+    form: Json = {"elicitation": {"form": {}}}
+
+    valid = yield from test.send(session, _call("valid", "ElicitTool"), client_capabilities=form)
+    assert valid.status == 200
+    message = yield from test.decode_result(valid)
+    assert message["result"]["resultType"] == "input_required"
+    assert message["result"]["inputRequests"]["choice"] == {
+        "method": "elicitation/create",
+        "params": {"message": "Pick one", "requestedSchema": _VALID_REQUESTED_SCHEMA},
+    }
+
+    for index, malformed in enumerate(_MALFORMED_REQUESTED_SCHEMAS):
+        requested[0] = malformed
+        response = yield from test.send(
+            session, _call(f"malformed-{index}", "ElicitTool"), client_capabilities=form
+        )
+        error = yield from test.decode_error(response)
+        assert error["error"]["code"] == MS.INTERNAL_ERROR_CODE, malformed
 
 
 # --- ProtocolAdapters.test.ts ----------------------------------------------------------------

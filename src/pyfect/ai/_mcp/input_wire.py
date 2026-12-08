@@ -5,7 +5,7 @@ this revision does not carry, such as a URL elicitation's ``elicitationId``."""
 
 from __future__ import annotations
 
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Any, Literal, Never, NotRequired, TypedDict
 
 from pyfect import schema as S
 from pyfect._json_value import JsonValue
@@ -14,11 +14,9 @@ from pyfect.ai.mcp_schema import (
     CONTENT_BLOCK,
     IMAGE_CONTENT,
     JSON_OBJECT,
-    PRIMITIVE_SCHEMA_DEFINITION,
     TEXT_CONTENT,
     TOOL,
     JsonObject,
-    PrimitiveSchemaDefinition,
     Role,
 )
 
@@ -112,13 +110,118 @@ _CREATE_MESSAGE = S.Struct(
 )
 
 # --- elicitation ------------------------------------------------------------------------
+# Effect 4.2's ``mcpSchema/v2025_11_25`` form schemas: every object is open, so extension
+# keys (``x-...``, an option's ``description``) reach the client, and a plain string field
+# forbids ``enum`` and ``oneOf``, so a malformed enum fails instead of decoding as one.
+
+_REST = S.Record(S.String, S.Json)
+
+
+def _open(schema: S.StructSchema[Any, Any, Any]) -> S.Codec[Any, Any]:
+    return S.StructWithRest(schema, _REST)
+
+
+class _EnumOption(TypedDict):
+    const: str
+    title: str
+
+
+_ENUM_OPTION = _open(S.Struct(_EnumOption))
+_ENUM_OPTIONS = S.List(_ENUM_OPTION)
+
+
+class _StringField(TypedDict):
+    type: Literal["string"]
+    title: NotRequired[str]
+    description: NotRequired[str]
+    minLength: NotRequired[int]
+    maxLength: NotRequired[int]
+    format: NotRequired[Literal["email", "uri", "date", "date-time"]]
+    default: NotRequired[str]
+    enum: NotRequired[Never]
+    oneOf: NotRequired[Never]
+
+
+class _UntitledSingleSelect(TypedDict):
+    type: Literal["string"]
+    title: NotRequired[str]
+    description: NotRequired[str]
+    enumNames: NotRequired[list[str]]
+    default: NotRequired[str]
+    enum: list[str]
+    oneOf: NotRequired[list[_EnumOption]]
+
+
+class _TitledSingleSelect(TypedDict):
+    type: Literal["string"]
+    title: NotRequired[str]
+    description: NotRequired[str]
+    enumNames: NotRequired[list[str]]
+    default: NotRequired[str]
+    enum: NotRequired[list[str]]
+    oneOf: list[_EnumOption]
+
+
+class _NumberField(TypedDict):
+    type: Literal["number", "integer"]
+    title: NotRequired[str]
+    description: NotRequired[str]
+    minimum: NotRequired[float]
+    maximum: NotRequired[float]
+    default: NotRequired[float]
+
+
+class _BooleanField(TypedDict):
+    type: Literal["boolean"]
+    title: NotRequired[str]
+    description: NotRequired[str]
+    default: NotRequired[bool]
+
+
+class _UntitledItems(TypedDict):
+    type: Literal["string"]
+    enum: list[str]
+    anyOf: NotRequired[list[_EnumOption]]
+
+
+class _TitledItems(TypedDict):
+    enum: NotRequired[list[str]]
+    anyOf: list[_EnumOption]
+
+
+class _MultiSelect(TypedDict):
+    type: Literal["array"]
+    title: NotRequired[str]
+    description: NotRequired[str]
+    minItems: NotRequired[int]
+    maxItems: NotRequired[int]
+    items: Any
+    default: NotRequired[list[str]]
+
+
+_FIELD = S.Union(
+    _open(S.Struct(_StringField, enum=S.Never, oneOf=S.Never)),
+    _open(S.Struct(_UntitledSingleSelect, oneOf=_ENUM_OPTIONS)),
+    _open(S.Struct(_TitledSingleSelect, oneOf=_ENUM_OPTIONS)),
+    _open(S.Struct(_NumberField, minimum=S.Finite, maximum=S.Finite, default=S.Finite)),
+    _open(S.Struct(_BooleanField)),
+    _open(
+        S.Struct(
+            _MultiSelect,
+            items=S.Union(
+                _open(S.Struct(_UntitledItems, anyOf=_ENUM_OPTIONS)),
+                _open(S.Struct(_TitledItems, anyOf=_ENUM_OPTIONS)),
+            ),
+        )
+    ),
+)
 
 _RequestedSchema = TypedDict(
     "_RequestedSchema",
     {
         "$schema": NotRequired[str],
         "type": Literal["object"],
-        "properties": dict[str, PrimitiveSchemaDefinition],
+        "properties": dict[str, Any],
         "required": NotRequired[list[str]],
     },
 )
@@ -139,9 +242,7 @@ class _ElicitUrl(TypedDict):
 _ELICIT_PARAMS = S.Union(
     S.Struct(
         _ElicitForm,
-        requestedSchema=S.Struct(
-            _RequestedSchema, properties=S.Record(S.String, PRIMITIVE_SCHEMA_DEFINITION)
-        ),
+        requestedSchema=_open(S.Struct(_RequestedSchema, properties=S.Record(S.String, _FIELD))),
     ),
     S.Struct(_ElicitUrl),
 )

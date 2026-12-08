@@ -76,20 +76,43 @@ def test_create_message_metadata_must_be_an_object():
 
 
 def test_preserves_every_elicitation_enum_form():
-    """should preserve every November elicitation enum form when decoding a form request"""
-    properties = {
-        "untitled": {"type": "string", "enum": ["one", "two"]},
-        "titled": {"type": "string", "oneOf": [{"const": "one", "title": "One"}]},
-        "legacy": {"type": "string", "enum": ["one"], "enumNames": ["One"]},
+    """should preserve November elicitation enum forms and option metadata"""
+    request = {
+        "mode": "form",
+        "message": "Choose values",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {
+                "untitled": {"type": "string", "enum": ["one", "two"]},
+                "titled": {
+                    "type": "string",
+                    "oneOf": [
+                        {
+                            "const": "one",
+                            "title": "One",
+                            "description": "Option one",
+                            "x-openai-thumbnail": "https://example.com/one.png",
+                        }
+                    ],
+                },
+                "multi": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {
+                                "const": "two",
+                                "title": "Two",
+                                "description": "Option two",
+                                "x-openai-thumbnail": "https://example.com/two.png",
+                            }
+                        ]
+                    },
+                },
+                "legacy": {"type": "string", "enum": ["one"], "enumNames": ["One"]},
+            },
+        },
     }
-    decoded: Any = S.decode_unknown_sync(M.ELICIT_REQUEST_FORM_PARAMS)(
-        {
-            "mode": "form",
-            "message": "Choose values",
-            "requestedSchema": {"type": "object", "properties": properties},
-        }
-    )
-    assert decoded["requestedSchema"]["properties"] == properties
+    assert _round_trip(M.ELICIT_REQUEST_FORM_PARAMS, request) == request
 
 
 def test_preserves_enum_properties_in_elicitation_schemas():

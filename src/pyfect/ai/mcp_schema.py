@@ -716,10 +716,14 @@ class UntitledSingleSelectEnum(TypedDict):
 
 
 class EnumOption(TypedDict):
-    """One option of a titled MCP elicitation enum: its value and title."""
+    """One option of a titled MCP elicitation enum: its value and title, and any
+    other key (a ``description``, an extension such as ``x-openai-thumbnail``)."""
 
     const: str
     title: str
+
+
+_ENUM_OPTION = S.StructWithRest(S.Struct(EnumOption), S.Record(S.String, S.Json))
 
 
 class TitledSingleSelectEnum(TypedDict):
@@ -790,9 +794,9 @@ type PrimitiveSchemaDefinition = (
 PRIMITIVE_SCHEMA_DEFINITION = S.Union(
     S.Struct(LegacyTitledEnum),
     S.Struct(UntitledSingleSelectEnum),
-    S.Struct(TitledSingleSelectEnum),
+    S.Struct(TitledSingleSelectEnum, oneOf=S.List(_ENUM_OPTION)),
     S.Struct(UntitledMultiSelectEnum),
-    S.Struct(TitledMultiSelectEnum),
+    S.Struct(TitledMultiSelectEnum, items=S.Struct(_TitledItems, anyOf=S.List(_ENUM_OPTION))),
     S.Struct(ElicitationString),
     S.Struct(ElicitationNumber),
     S.Struct(ElicitationBoolean),

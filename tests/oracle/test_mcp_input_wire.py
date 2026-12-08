@@ -138,11 +138,11 @@ CARRIED = [
                 "requestedSchema": {
                     "$schema": "s",
                     "type": "object",
-                    "properties": {"a": {"type": "string"}},
+                    "properties": {"a": {"type": "string", "extra": 1}},
                 },
             },
         },
-        id="a requested schema keeps $schema, a property drops other keys",
+        id="a requested schema keeps $schema and a property's other keys (Effect 4.2)",
     ),
     pytest.param(
         {"method": ROOTS, "params": {"_meta": {"a": 1}, "x": 1}},

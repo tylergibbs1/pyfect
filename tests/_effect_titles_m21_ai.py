@@ -32,9 +32,6 @@ TITLES: dict[str, tuple[str, ...]] = {
     "chat/slack/test/normalize.test.ts": (
         "a bot_message's author is its bot_id, or the bot user when bot_id is its own",
     ),
-    "effect/test/ai/McpSchema.test.ts": (
-        "should preserve November elicitation enum forms and option metadata",
-    ),
     "effect/test/ai/McpServer/LayerHttpRequestScoped.test.ts": (
         "lists and calls caller-specific tools from a tool source across overlapping requests",
     ),
@@ -67,9 +64,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "should reject a toolkit input request when the client omits its capability",
         "should keep an undeclared InputRequired-tagged failure as an error result",
         "should project old tool input schemas",
-    ),
-    "effect/test/ai/McpServer/v2026_07_28.test.ts": (
-        "should preserve elicitation schema extensions and reject malformed enum fields",
     ),
     "effect/test/ai/TranscriptionModel.test.ts": (
         "transcribe defaults usage and metadata",
