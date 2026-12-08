@@ -113,10 +113,8 @@ def test_omits_fast_decode_operations_from_diagnostic_only_dependencies():
 def test_uses_registry_fallbacks_for_operations_that_were_not_requested(tmp_path: Path):
     """uses registry fallbacks for operations that were not requested"""
     schema = struct(value=S.String)
-    generated = _load(
-        tmp_path / "decode.py", aot_compiler.compile([Target(schema.ast, ["decode"])])
-    )
-    generated.install([schema.ast])
+    install = _installer(tmp_path, Target(schema.ast, ["decode"]))
+    install()
 
     entry = _registry.resolve(schema.ast)
     assert callable(entry.compiled)
@@ -133,10 +131,8 @@ def test_honors_enumerable_excess_checking_directly_in_generated_operations(tmp_
         struct(fixed=Opt(S.String)),
         S.Record(S.TemplateLiteral("field-", S.Number), S.Number),
     )
-    generated = _load(
-        tmp_path / "decode.py", aot_compiler.compile([Target(schema.ast, ["decode", "is"])])
-    )
-    generated.install([schema.ast])
+    install = _installer(tmp_path, Target(schema.ast, ["decode", "is"]))
+    install()
     entry = _registry.resolve(schema.ast)
     decode, is_ = entry.decode, entry.is_
     assert decode is not None, "Expected a compiled decoder"
