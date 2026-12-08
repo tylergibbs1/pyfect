@@ -16,7 +16,7 @@ import asyncio
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Any, Never, Protocol, cast
+from typing import Any, Never, Protocol, cast, final
 
 from pyfect import _background as background
 from pyfect._core import Effect, _WithFiber
@@ -251,12 +251,31 @@ def _to_web(
     match wire.body:
         case None | bytes():
             body = wire.body
-        case _ if isinstance(raw, AsyncIterable):
-            # A raw body is sent as it is (Effect's ``toWeb``); its reader owns closing it.
-            body = cast("AsyncIterable[bytes]", raw)
+        case _ if isinstance(raw, _WebBody):
+            # ``response_from_web(raw=True)``: the Web body is sent as it is (Effect's
+            # ``toWeb``), and its reader owns closing it. Other raw bodies stay under the signal.
+            body = raw.body
         case stream:
             body = _StreamBody(stream, context or Context.empty(), abandon, signal)
     return WebResponse(body, status=wire.status, status_text=wire.status_text, headers=wire.headers)
+
+
+@final
+class _WebBody:
+    """The body of a Web response ``response_from_web(raw=True)`` keeps as it is: an async
+    iterable over it, so hosts read it like any raw body, which ``response_to_web`` unwraps
+    instead of putting under the abort signal."""
+
+    __slots__ = ("body",)
+
+    def __init__(self, body: AsyncIterable[bytes]) -> None:
+        self.body = body
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return aiter(self.body)
+
+    async def aclose(self) -> None:
+        await _aclose(cast("AsyncIterator[bytes]", self.body))
 
 
 def response_from_web(response: WebResponse, *, raw: bool = False) -> HttpServerResponse:
@@ -274,7 +293,7 @@ def response_from_web(response: WebResponse, *, raw: bool = False) -> HttpServer
             WireResponse(response.status, response.status_text, response.header_lines, None)
         ).set_body(
             _body.raw(
-                body,
+                _WebBody(body),
                 content_type=response.get("content-type"),
                 content_length=parse_content_length(response.get("content-length")),
             )
