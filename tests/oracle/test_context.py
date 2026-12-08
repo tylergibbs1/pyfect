@@ -21,6 +21,9 @@ add has no use for, so ``Context(mapping)`` takes no such option and the tests
 check the values across the same additions, rebases, merges and picks.
 """
 
+import gc
+import weakref
+
 import pytest
 
 import pyfect as fx
@@ -263,6 +266,29 @@ def test_merges_a_small_context_without_copying_the_left_hand_map():
     merged = left.merge(fx.Context.make(B, 2))
     assert _entries(merged) == [(A.key, 1), (B.key, 2)]
     assert _entries(left) == [(A.key, 1)]
+
+
+class _Service:
+    __slots__ = ("__weakref__",)
+
+
+class Replaced(fx.Tag[_Service], key="ContextTest/Replaced"): ...
+
+
+def test_merge_does_not_retain_a_replaced_service():
+    """merge does not retain a replaced service"""
+    following = _Service()
+
+    def merge() -> tuple[weakref.ref[_Service], fx.Context[Replaced]]:
+        old = _Service()
+        return weakref.ref(old), fx.Context.make(Replaced, old).merge(
+            fx.Context.make(Replaced, following)
+        )
+
+    ref, merged = merge()
+    gc.collect()
+    assert ref() is None
+    assert merged.get(Replaced) is following
 
 
 def test_reuses_the_overlay_slot_when_an_overlaid_key_is_added_again():

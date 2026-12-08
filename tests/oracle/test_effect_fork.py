@@ -8,7 +8,10 @@ in pyfect where Effect runs the resumed fiber at once, so "does not await
 preexisting children in the same fiber" yields once more before polling.
 """
 
-from typing import Any, Literal, Never
+import gc
+import weakref
+from collections.abc import Callable
+from typing import Any, Literal, Never, cast
 
 import pytest
 
@@ -171,6 +174,37 @@ def test_does_not_await_preexisting_children_in_the_same_fiber():
     yield from fx.yield_now()
     yield from fx.yield_now()
     assert fiber.poll_unsafe() == fx.Success(1)
+
+
+@testing.effect
+def test_a_finished_fiber_releases_its_continuations_however_it_ends():
+    """a finished fiber releases its continuations, however it ends"""
+    invalid: fx.Effect[Never] = fx.void.flat_map(lambda _: cast("fx.Effect[Never]", 42))
+    references: list[weakref.ref[Callable[[Any], Any]]] = []
+    fibers: list[fx.Fiber[Any, Any]] = []
+
+    def nested(body: fx.Effect[Any, Any]) -> fx.Effect[int, Any]:
+        def continuation(a: Any) -> Any:
+            return a
+
+        references.append(weakref.ref(continuation))
+        return body.map(continuation).on_exit(lambda _: fx.void).ensuring(fx.yield_now()).as_(1)
+
+    bodies: list[fx.Effect[Any, Any]] = [
+        fx.succeed(0),
+        fx.fail("boom"),
+        fx.die("defect"),
+        fx.never,
+        invalid,
+    ]
+    for body in bodies:
+        fiber = yield from nested(body).fork(start_immediately=True)
+        yield from fiber.interrupt()
+        fibers.append(fiber)
+    gc.collect()
+    assert all(fiber.poll_unsafe() is not None for fiber in fibers)
+    for reference in references:
+        assert reference() is None
 
 
 # --- fork / forkDaemon ----------------------------------------------------------------------

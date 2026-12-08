@@ -34,7 +34,7 @@ from enum import Enum
 from typing import Never, cast
 
 from pyfect._binary_codecs import EncodingError
-from pyfect._js import LINE_END, SPACE, js_number, trim, trim_end, trim_start
+from pyfect._js import js_number
 from pyfect._nesting import parse_nested
 from pyfect._stack import with_fresh_stack
 from pyfect.encoding import _yaml_print
@@ -46,10 +46,14 @@ MAX_INTEGER_DIGITS = 1000
 """The most significant digits of an integer ``parse`` reads (decimal, hexadecimal or
 octal); a longer one raises ``ValueError``, as converting it costs superlinear time."""
 
-_IS_SPACE = re.compile(f"[{SPACE}]")
-_ANCHOR_NAME_END = re.compile(f"[{SPACE},\\[\\]{{}}]")
-_ALIAS_END = re.compile(f"[,\\]}}{SPACE}]")
 _BLANKS = " \t"
+"""YAML's white space (YAML 1.2.2 §5.5): NBSP, U+2028 and the rest of JavaScript's and
+Python's white space are content."""
+_SEPARATION = " \t\n"
+"""White space and the line breaks that also separate tokens in a flow collection."""
+_IS_SPACE = re.compile("[ \t\n]")
+_ANCHOR_NAME_END = re.compile(r"[ \t\n,\[\]{}]")
+_ALIAS_END = re.compile(r"[,\]} \t\n]")
 _FLOW_SCALAR_END = re.compile(r"[,\]}]")
 _KEY_WITHOUT_VALUE = re.compile(r"[\[\]{}:]")
 """What a plain flow key without a value cannot hold: a flow indicator, or the ``:`` of a
@@ -67,10 +71,10 @@ _INT = re.compile(r"[+-]?(?:0|[1-9][0-9]*)")
 _FLOAT = re.compile(
     r"[+-]?(?:(?:0|[1-9][0-9]*)?\.[0-9]+|(?:[0-9]+|(?:0|[1-9][0-9]*)\.[0-9]*)[eE][+-]?[0-9]+)"
 )
-_NODE_ANCHOR = re.compile(f"&([^{SPACE},\\[\\]{{}}]+)(?:[{SPACE}]+([^{LINE_END}]*))?")
+_NODE_ANCHOR = re.compile(r"&([^ \t\n,\[\]{}]+)(?:[ \t]+(.*))?", re.DOTALL)
 _BLOCK_INDICATOR = re.compile(r"[|>](?:[1-9]?[+-]?|[+-]?[1-9]?)")
-_COLON_SPACE = re.compile(f":(?:[{SPACE}]|\\Z)")
-_DOCUMENT_MARKER = re.compile(f"(?:---|\\.\\.\\.)(?:[{SPACE}]|\\Z)")
+_COLON_SPACE = re.compile(r":(?:[ \t]|\Z)")
+_DOCUMENT_MARKER = re.compile(r"(?:---|\.\.\.)(?:[ \t]|\Z)")
 _CONTINUATION_COMMENT = re.compile(r"(?:^|[ \t])#")
 _COMMENT_AFTER_QUOTE = re.compile(r"[ \t]+#")
 _NOT_SPACE = re.compile("[^ ]")
@@ -105,6 +109,18 @@ class _Line:
     indent: int
     number: int
     tab_indent: bool
+
+
+def trim(text: str) -> str:
+    return text.strip(_SEPARATION)
+
+
+def trim_start(text: str) -> str:
+    return text.lstrip(_BLANKS)
+
+
+def trim_end(text: str) -> str:
+    return text.rstrip(_BLANKS)
 
 
 def _is_space(character: str) -> bool:
@@ -530,7 +546,8 @@ class _FlowParser:
         if not quoted and key == "<<":
             mapping.merge(value, self._fail)
         else:
-            mapping.set(key, value, self._fail)
+            # A plain key converts as a block key does (``0x10`` is ``"16"``).
+            mapping.set(key if quoted else _parse_key(key), value, self._fail)
 
     def _key(self) -> tuple[str, bool]:
         """A mapping key and whether it was quoted."""

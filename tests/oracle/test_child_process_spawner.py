@@ -29,7 +29,7 @@ import sys
 import uuid
 from collections.abc import Callable
 from pathlib import Path as FsPath
-from typing import Any, Never
+from typing import Any, Never, cast
 
 import pytest
 from _subprocess import SUBPROCESS_TIMEOUT
@@ -565,6 +565,22 @@ def test_should_kill_with_specific_signal(node_services: Services[Platform]):
     handle = yield from make("sleep", ["10"])
     yield from handle.kill(kill_signal=signal.SIGKILL)
     assert isinstance((yield from handle.exit_code.exit()), fx.Failure)
+
+
+@testing.effect
+def test_kill_fails_with_a_typed_platform_error_for_an_unsupported_signal(
+    node_services: Services[Platform],
+):
+    """kill fails with a typed PlatformError for an unsupported signal
+
+    ``kill_signal`` is a ``signal.Signals``, which names only the signals this
+    platform has, so Effect's ``SIGEMT`` (absent on Linux) is a number no
+    platform has."""
+    handle = yield from make("sleep", ["10"], detached=False)
+    unsupported = cast("signal.Signals", 999)
+    error = yield from handle.kill(kill_signal=unsupported).flip()
+    assert isinstance(error, PlatformError)
+    assert error.reason.method == "kill"
 
 
 def _wait_for_file(file: str) -> fx.Effect[None, Any, FileSystem]:

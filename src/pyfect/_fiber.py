@@ -789,16 +789,18 @@ class Fiber(Generic[A_co, E_co]):
                     ops += 1
                     if ops >= self._ops_budget and self._pause_due(cur, ops):
                         return
-                frame = stack.pop()
+                # The popped frame is never bound to a local: ending the fiber
+                # can resume a waiter nested in this call, which must not keep
+                # the last continuation alive while it runs on.
                 if kind is not Failure and self._tracer_hook is None:
                     # ``_continue``'s common case, inlined: this runs for
                     # every frame a success reaches.
                     try:
-                        cur = frame._on_success(cur.value, self)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+                        cur = stack.pop()._on_success(cur.value, self)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
                     except BaseException as exc:
                         cur = self._raised(exc)
                 else:
-                    cur = self._continue(frame, cur)
+                    cur = self._continue(stack.pop(), cur)
             elif cur is SUSPEND:
                 return  # a resume callback will call _run again
             else:  # untyped user code handed back something that is not an effect

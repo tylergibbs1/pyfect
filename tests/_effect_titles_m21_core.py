@@ -8,8 +8,6 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/Context.test.ts": ("merge does not retain a replaced service",),
-    "effect/test/Effect.test.ts": ("a finished fiber releases its continuations, however it ends",),
     "effect/test/cluster/ClusterWorkflowEngine.test.ts": (
         "wakes a polling parent only after a discarded child's result is saved",
     ),

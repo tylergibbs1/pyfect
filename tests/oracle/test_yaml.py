@@ -992,6 +992,15 @@ def test_reads_quoted_keys_that_start_with_a_property_indicator_as_text():
 
 
 @pytest.mark.parametrize(
+    ("name", "source", "expected"),
+    [("hex", "{0x10: 1}\n", {"16": 1}), ("null", "{null: 1}\n", {"": 1})],
+)
+def test_converts_flow_keys_like_block_keys(name: str, source: str, expected: object):
+    """converts %s flow keys like block keys"""
+    assert yaml.parse(source) == expected, name
+
+
+@pytest.mark.parametrize(
     ("source", "expected"),
     [
         ("?: 1\n", {"?": 1}),
@@ -1037,3 +1046,27 @@ def test_keeps_pyfect_0_7_flow_continuations_and_dashes(source: str):
     """(pyfect) until 0.8.0 a plain flow scalar may continue after a comment and start with
     ``- ``, which Effect 4.2 refuses"""
     yaml.parse(source)
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "expected"),
+    [
+        ("trailing a plain value", "a: x \xa0 \n", {"a": "x \xa0"}),
+        ("leading a plain value", "a: \xa0x\n", {"a": "\xa0x"}),
+        ("before a hash", "a: x\xa0#y\n", {"a": "x\xa0#y"}),
+        ("in a block key", "x\xa0: 1\n", {"x\xa0": 1}),
+        ("on a plain continuation line", "a: x\n  \xa0\n  y\n", {"a": "x \xa0 y"}),
+        ("at a quoted continuation", 'a: "x\n  \xa0y"\n', {"a": "x \xa0y"}),
+        ("in flow keys and values", "{a\xa0: [\xa0b, c\xa0]}\n", {"a\xa0": ["\xa0b", "c\xa0"]}),
+        ("as a line separator", "a: x\u2028\n", {"a": "x\u2028"}),
+        ("on a document start line", "--- \xa0a\n", "\xa0a"),
+        (
+            "in anchored values",
+            'a: &k \u2028x\nb: *k\nc: &q "\u2029y"\nd: *q\n',
+            {"a": "\u2028x", "b": "\u2028x", "c": "\u2029y", "d": "\u2029y"},
+        ),
+    ],
+)
+def test_keeps_nbsp_and_u_2028(name: str, source: str, expected: object):
+    """keeps NBSP and U+2028 %s"""
+    assert yaml.parse(source) == expected, name
