@@ -125,14 +125,50 @@ type Event = (
 
 
 @dataclass(frozen=True, slots=True)
+class Namespaces:
+    """The namespace bindings in scope at a collected element. ``declarations``
+    maps prefixes to namespace URIs, ``""`` being the default namespace (an empty
+    URI clears it); ``parent`` holds the bindings around them, including those of
+    ancestors outside the collected tree. The nearest declaration wins. The
+    ``xml`` prefix is always bound and is not listed."""
+
+    declarations: Mapping[str, str]
+    parent: Namespaces | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class QName:
+    """A name ``resolve_qname`` resolved; ``namespace`` is ``""`` for none."""
+
+    namespace: str
+    local_name: str
+
+
+@dataclass(frozen=True, slots=True)
 class Element:
     """An element ``elements`` collected. Children are elements and strings of
     character data in document order: adjacent text is one string, and comments
-    and processing instructions are dropped."""
+    and processing instructions are dropped.
+
+    From events decoded with ``namespaces="strict"``, ``namespaces`` holds the
+    bindings in scope at the element, for ``attribute`` and ``resolve_qname``;
+    otherwise it is ``None``. It is left out of equality and ``repr``."""
 
     name: str
     attributes: Mapping[str, str] = field(default_factory=dict[str, str], hash=False)
     children: tuple[Element | str, ...] = ()
+    namespaces: Namespaces | None = field(default=None, compare=False, repr=False)
+
+    def __getstate__(self) -> tuple[object, ...]:
+        return (self.name, self.attributes, self.children, self.namespaces)
+
+    def __setstate__(self, state: tuple[object, ...]) -> None:
+        # A pickle from before 0.7.9 has no ``namespaces``.
+        name, attributes, children, *rest = state
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "attributes", attributes)
+        object.__setattr__(self, "children", children)
+        object.__setattr__(self, "namespaces", rest[0] if rest else None)
 
 
 def invalid_event(message: str) -> XmlError:

@@ -31,8 +31,9 @@ class Resolved:
     undo: int
 
 
-def _qname_colon(kind: str, name: str) -> int:
-    """The index of the colon in a qualified name, or -1 when it has none."""
+def qname_colon(name: str) -> int | None:
+    """The index of the colon in a qualified name, -1 when it has none, or
+    ``None`` when ``name`` is not a qualified name."""
     colon = name.find(":")
     if colon != -1 and (
         colon == 0
@@ -40,6 +41,13 @@ def _qname_colon(kind: str, name: str) -> int:
         or name.find(":", colon + 1) != -1
         or not is_name_start(name[colon + 1])
     ):
+        return None
+    return colon
+
+
+def _qname_colon(kind: str, name: str) -> int:
+    colon = qname_colon(name)
+    if colon is None:
         raise NamespaceError("Syntax", f"{kind} name {name} is not a qualified name")
     return colon
 

@@ -13,7 +13,6 @@ TITLES: dict[str, tuple[str, ...]] = {
         "decodes and encodes ML-DSA, reducing a PKCS#8 key holding the expanded key to its seed",
     ),
     "effect/test/crypto/Signature.test.ts": ("signs ML-DSA with keys from a SecureRandom seed",),
-    "effect/test/encoding/Xml.test.ts": ("resolves names against the namespaces in scope",),
     "effect/test/encoding/Yaml.test.ts": (
         "rejects block keys with content after their closing quote",
         "keeps a quoted hash and continues a plain scalar after a document start marker",

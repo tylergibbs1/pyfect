@@ -9,20 +9,25 @@ from pyfect.encoding.xml._model import (
     Element,
     EndElement,
     Event,
+    Namespaces,
     StartElement,
     Text,
     XmlError,
     invalid_event,
 )
 from pyfect.encoding.xml._path import ClarkName, Segment
+from pyfect.encoding.xml._qnames import NO_NAMESPACES, declare
 
 
 class _Open:
-    __slots__ = ("_text", "attributes", "children", "name")
+    __slots__ = ("_text", "attributes", "children", "name", "namespaces")
 
-    def __init__(self, name: str, attributes: Mapping[str, str]) -> None:
+    def __init__(
+        self, name: str, attributes: Mapping[str, str], namespaces: Namespaces | None
+    ) -> None:
         self.name = name
         self.attributes = attributes
+        self.namespaces = namespaces
         self.children: list[Element | str] = []
         # The pieces of the text after the last child element, joined once: ``+=`` on a
         # list item copies the whole text for each piece
@@ -37,7 +42,7 @@ class _Open:
 
     def element(self) -> Element:
         self._end_text()
-        return Element(self.name, self.attributes, tuple(self.children))
+        return Element(self.name, self.attributes, tuple(self.children), self.namespaces)
 
     def _end_text(self) -> None:
         if self._text:
@@ -51,7 +56,8 @@ class Collector:
         self._path = path
         self._clark = any(isinstance(segment, ClarkName) for segment in path)
         self._max_element_size = max_element_size
-        self._depth = 0
+        # The bindings in scope at each open element, from the root; also the depth
+        self._scopes: list[Namespaces | None] = []
         # Number of open elements, from the root, that match the path
         self._matched = 0
         # The element being collected and its open descendants
@@ -72,23 +78,30 @@ class Collector:
                 f"start tag <{event.name}> without local_name for a path in Clark notation: "
                 'decode with namespaces="strict"'
             )
-        depth = self._depth
-        self._depth += 1
-        if not self._stack:
-            if self._matched != depth or not self._path[depth].matches(event):
-                return
+        depth = len(self._scopes)
+        parent = self._scopes[-1] if self._scopes else None
+        collecting = bool(self._stack)
+        if not collecting and (self._matched != depth or not self._path[depth].matches(event)):
+            # Declarations outside the path's ancestors never reach a collected element
+            self._scopes.append(parent)
+            return
+        strict = event.local_name is not None
+        scope = declare(parent, event.attributes) if strict else parent
+        self._scopes.append(scope)
+        if not collecting:
             self._matched += 1
             if self._matched < len(self._path):
                 return
             self._size = 0
-        self._stack.append(_Open(event.name, event.attributes))
+        namespaces = (scope or NO_NAMESPACES) if strict else None
+        self._stack.append(_Open(event.name, event.attributes, namespaces))
         size = js_length(event.name)
         for key, value in event.attributes.items():
             size += js_length(key) + js_length(value)
         self._grow(size)
 
     def _end(self, event: EndElement) -> None:
-        if self._depth == 0:
+        if not self._scopes:
             raise invalid_event(f"end tag </{event.name}> without a start tag")
         if self._stack:
             element = self._stack.pop().element()
@@ -96,9 +109,9 @@ class Collector:
                 self._stack[-1].add_element(element)
             else:
                 self.out.append(element)
-        if self._matched == self._depth:
+        if self._matched == len(self._scopes):
             self._matched -= 1
-        self._depth -= 1
+        self._scopes.pop()
 
     def _text(self, event: Text) -> None:
         if not self._stack or not event.text:
@@ -107,7 +120,7 @@ class Collector:
         self._stack[-1].add_text(event.text)
 
     def end(self) -> None:
-        if self._depth > 0:
+        if self._scopes:
             raise invalid_event("events ended inside an element")
 
     def _grow(self, size: int) -> None:

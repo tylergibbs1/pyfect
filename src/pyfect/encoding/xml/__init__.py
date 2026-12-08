@@ -34,7 +34,9 @@ from pyfect.encoding.xml._model import (
     Element,
     EndElement,
     Event,
+    Namespaces,
     ProcessingInstruction,
+    QName,
     StartElement,
     Text,
     XmlError,
@@ -42,6 +44,7 @@ from pyfect.encoding.xml._model import (
 )
 from pyfect.encoding.xml._parser import Parser
 from pyfect.encoding.xml._path import parse_segment
+from pyfect.encoding.xml._qnames import attribute, resolve_qname
 from pyfect.encoding.xml._writer import Writer
 from pyfect.exit import Success
 from pyfect.exit import fail as fail_exit
@@ -55,17 +58,21 @@ __all__ = [
     "Element",
     "EndElement",
     "Event",
+    "Namespaces",
     "ProcessingInstruction",
+    "QName",
     "StartElement",
     "Text",
     "XmlError",
     "XmlErrorKind",
+    "attribute",
     "decode",
     "decode_string",
     "elements",
     "encode",
     "encode_string",
     "is_xml_error",
+    "resolve_qname",
     "to_events",
 ]
 
@@ -221,7 +228,9 @@ def elements[IE = Never, D = None](
     and can't be ``*``. Other names match as written, including prefixes. A path with
     a name in Clark notation needs events decoded with ``namespaces="strict"``: any
     start tag without a ``local_name`` fails with ``"InvalidEvent"``, even outside a
-    match. The collected ``Element`` has names as written, without namespaces.
+    match. The collected ``Element`` has names as written. From events decoded with
+    ``namespaces="strict"``, each element's ``namespaces`` holds the bindings in scope
+    at it, including those inherited from ancestors outside the collected tree.
 
     A collected element over ``max_element_size`` (UTF-16 code units of its names,
     attributes and text; 16 MiB by default, ``math.inf`` disables it) fails with
@@ -270,7 +279,8 @@ def to_events(element: Element) -> tuple[Event, *tuple[Event, ...]]:
     Names and characters are not checked; the encoders check them.
 
     A collected subtree does not carry the ``xmlns`` declarations it inherited,
-    so supply the same bindings on it, or around it, when writing it elsewhere::
+    so supply the same bindings on it, or around it, when writing it elsewhere
+    (with ``namespaces="strict"``, they are in its ``namespaces``)::
 
         note = Element("note", {"id": "1"}, ("Hi ", Element("b", {}, ("there",))))
         stream.from_iterable(to_events(note)).pipe_through_channel(encode_string())

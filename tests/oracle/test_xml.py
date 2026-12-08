@@ -17,6 +17,7 @@ Adapted, with the reason:
 from __future__ import annotations
 
 import math
+import pickle
 from collections.abc import Iterator
 from typing import Any, cast
 
@@ -37,6 +38,7 @@ from pyfect.encoding.xml import (
     Text,
     XmlError,
 )
+from pyfect.option import Some
 from pyfect.result import Err, Ok
 
 BOM = "﻿"
@@ -647,6 +649,58 @@ def test_collects_the_elements_at_a_path() -> Any:
     ]
     found = yield from elements(document, ["a", "*", "item"])
     assert [element.attributes for element in found] == [{"id": "2"}, {}]
+
+
+@testing.effect
+def test_resolves_names_against_the_namespaces_in_scope() -> Any:
+    """resolves names against the namespaces in scope"""
+    xsi = "http://www.w3.org/2001/XMLSchema-instance"
+    document = (
+        f'<r xmlns:i="{xsi}" xmlns:t="urn:t">'
+        '<a xmlns="urn:d" i:type="t:Order" xml:lang="en" n="1">'
+        '<c xmlns="" xmlns:t="urn:u"/><b/></a></r>'
+    )
+    [a] = yield from (
+        stream.make(document)
+        .pipe_through_channel(xml.decode_string(namespaces="strict"))
+        .pipe_through_channel(xml.elements(["r", "a"]))
+        .run_collect()
+    )
+    c, b = cast("tuple[Element, Element]", a.children)
+    # Inherit bindings from outside the collected tree
+    assert xml.resolve_qname(b, " t:Item\n") == Some(xml.QName("urn:t", "Item"))
+    assert xml.resolve_qname(b, "Item") == Some(xml.QName("urn:d", "Item"))
+    assert xml.resolve_qname(c, "t:Item") == Some(xml.QName("urn:u", "Item"))
+    assert xml.resolve_qname(c, "Item") == Some(xml.QName("", "Item"))
+    assert xml.resolve_qname(b, "p:Item") is None
+    # Match attributes by namespace URI
+    assert xml.attribute(a, xsi, "type") == Some("t:Order")
+    assert xml.attribute(a, "http://www.w3.org/XML/1998/namespace", "lang") == Some("en")
+    assert xml.attribute(a, "", "n") == Some("1")
+    assert xml.attribute(a, "urn:d", "n") is None
+    # Read only element-local declarations in the xmlns namespace
+    xmlns = "http://www.w3.org/2000/xmlns/"
+    assert xml.attribute(a, xmlns, "xmlns") == Some("urn:d")
+    assert xml.attribute(c, xmlns, "t") == Some("urn:u")
+    assert xml.attribute(a, xmlns, "t") is None
+    plain = Element("a", {"n": "1"}, ())
+    with pytest.raises(ValueError, match="no namespaces"):
+        xml.attribute(plain, "", "n")
+    with pytest.raises(ValueError, match="no namespaces"):
+        xml.resolve_qname(plain, "a")
+
+
+def test_namespaces_stay_out_of_equality_and_survive_pickling() -> None:
+    """(pyfect) ``namespaces`` is not compared, so 0.7.x equality holds, and an
+    ``Element`` pickled without it still loads."""
+    scope = xml.Namespaces({"t": "urn:t"})
+    element = Element("a", {}, (), scope)
+    assert element == Element("a", {}, ())
+    assert pickle.loads(pickle.dumps(element)).namespaces == scope
+    old = Element.__new__(Element)
+    old.__setstate__(("a", {}, ()))
+    assert old == element
+    assert old.namespaces is None
 
 
 @testing.effect
