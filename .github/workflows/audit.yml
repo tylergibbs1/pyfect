@@ -59,7 +59,4 @@ jobs:
 
       - name: Audit website/bun.lock
         working-directory: website
-        # GHSA-fc5q-39xc-vjpf (picomatch ReDoS, no fixed release yet): picomatch is build-time
-        # only, through fumadocs-mdx and fumadocs-core > tinyglobby > fdir; its globs come only from
-        # the repo's config, and nothing in the deployed runtime uses it. until 2026-12-08
-        run: bun audit --ignore=GHSA-fc5q-39xc-vjpf
+        run: bun audit
