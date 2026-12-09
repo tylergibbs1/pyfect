@@ -31,4 +31,13 @@ async function buildIndex(page: Page) {
 
 // Built once at build time and served as a static file (see components/command-menu.tsx).
 export const revalidate = false;
-export const { staticGET: GET } = createFromSource(source, { buildIndex });
+const search = createFromSource(source, { buildIndex });
+
+// Next fails a static route that takes over 60 seconds: the build log shows the margin.
+export async function GET(): Promise<Response> {
+  const start = performance.now();
+  const response = await search.staticGET();
+  const seconds = (performance.now() - start) / 1000;
+  console.log(`Built the search index of ${source.getPages().length} pages in ${seconds.toFixed(1)} s.`);
+  return response;
+}
