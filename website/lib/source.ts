@@ -27,8 +27,12 @@ const docs = defineDocs({
 });
 
 // Written by `bun run generate:api` (scripts/generate_api.py) from the Python sources.
+export const referenceFile = './.generated/pyfect.json';
+/** The API reference's directory in the source: its pages' paths start with it. */
+export const referenceDir = 'reference';
+
 const python = createPython({
-  file: './.generated/pyfect.json',
+  file: referenceFile,
   groupBy: 'none',
   remarkPlugins: [remarkReferenceHeadings],
   rehypePlugins: [rehypeTableColumns],
@@ -39,7 +43,7 @@ const python = createPython({
 export const source = loader(
   {
     docs: docs.toFumadocsSource(),
-    reference: await python.staticSource({ baseDir: 'reference' }),
+    reference: await python.staticSource({ baseDir: referenceDir }),
   },
   {
     baseUrl: docsRoute,

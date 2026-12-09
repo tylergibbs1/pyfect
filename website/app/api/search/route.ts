@@ -1,31 +1,38 @@
-import { source } from '@/lib/source';
+import { referenceDir, referenceFile, source } from '@/lib/source';
+import { referenceSearchData } from '@/lib/reference-search';
 import { createFromSource } from 'fumadocs-core/search/server';
 import type { StructuredData } from 'fumadocs-core/mdx-plugins';
 
 type Page = ReturnType<typeof source.getPages>[number];
 
+// The API reference is thousands of pages: each is indexed by its name and summary line, read
+// from the generated JSON. Compiling every reference page here to read its records took this
+// one route over Next's 60-second limit on CI, and their full text made the static index too
+// large to serve (scripts/check-search-size.mjs).
+const reference = referenceSearchData(referenceFile);
+
 async function structuredData(page: Page): Promise<StructuredData> {
+  if (page.path.startsWith(`${referenceDir}/`)) {
+    const records = reference.get(page.path.slice(referenceDir.length + 1));
+    if (!records) throw new Error(`No search records for the reference page ${page.path}`);
+    return records;
+  }
   const data = page.data as {
-    structuredData?: StructuredData | (() => Promise<StructuredData>);
+    structuredData?: StructuredData;
     load?: () => Promise<{ structuredData: StructuredData }>;
   };
-  if (typeof data.structuredData === 'function') return data.structuredData();
   if (data.structuredData) return data.structuredData;
   if (data.load) return (await data.load()).structuredData;
   throw new Error(`No structured data to index for ${page.url}`);
 }
 
-// The API reference is thousands of pages: index each by its name, description and summary
-// line. Its full text made the static index too large to serve (scripts/check-search-size.mjs).
 async function buildIndex(page: Page) {
-  const data = await structuredData(page);
-  const reference = page.url.startsWith('/docs/reference');
   return {
     id: page.url,
     url: page.url,
     title: page.data.title ?? page.url,
     description: page.data.description,
-    structuredData: reference ? { headings: [], contents: data.contents.slice(0, 1) } : data,
+    structuredData: await structuredData(page),
   };
 }
 
