@@ -161,12 +161,15 @@ jobs:
         working-directory: website
         # Next retries a page that takes over a minute (up to three attempts, not configurable):
         # a retried page is a slow page, so it fails the build here. The adapter gives the build
-        # the file layout Vercel's adapter gives it (scripts/build-adapter.cjs).
+        # the file layout Vercel's adapter gives it (scripts/build-adapter.cjs). The search index
+        # is the slowest page by far: it fails here past 20 seconds, a third of Next's limit.
         env:
           NEXT_ADAPTER_PATH: ${{ github.workspace }}/website/scripts/build-adapter.cjs
         run: |
           bun run build 2>&1 | tee "$RUNNER_TEMP/build.log"
           ! grep -F "Retrying again shortly" "$RUNNER_TEMP/build.log"
+          seconds=$(sed -nE 's/^Built the search index of [0-9]+ pages in ([0-9.]+) s\.$/\1/p' "$RUNNER_TEMP/build.log")
+          awk -v s="$seconds" 'BEGIN { if (s == "" || s > 20) { print "The search index took " (s == "" ? "an unknown time" : s " s") ", over its 20 s budget (app/api/search/route.ts)."; exit 1 } }'
 
       - name: Check that every page uses the same frame and nothing shifts
         working-directory: website
