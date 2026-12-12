@@ -12,11 +12,6 @@ from _guards import guards
 import pyfect as fx
 from pyfect import schema as S
 
-_SCHEMAS = [
-    S.TemplateLiteral(S.String, "-", S.Number),
-    S.TemplateLiteral(S.String, "-", S.BigInt),
-    S.TemplateLiteral(S.String, "-", S.Union(S.Number, S.Literal("y"))),
-]
 _COPIES = guards("b05d8f13", "template-literal-copies-each-split")
 
 
@@ -46,8 +41,26 @@ def test_a_string_of_many_split_points_fails_in_near_linear_time(
     assert_near_linear(sized, 10_000, 8 * 10_000)
 
 
-@_COPIES
-@pytest.mark.parametrize("schema", _SCHEMAS, ids=["number", "bigint", "union"])
+@pytest.mark.parametrize(
+    "schema",
+    [
+        # Plain parts: the backtracking runs out of attempts and the linear scan
+        # (``_flat_template``) splits it, so this one guards no copy in ``_match_span``.
+        pytest.param(S.TemplateLiteral(S.String, "-", S.Number), id="number"),
+        # A check keeps the backtracking going, through ``_match_span`` at every split.
+        pytest.param(
+            S.TemplateLiteral(S.String, "-", S.Number.check(S.is_greater_than(0))),
+            id="checked-number",
+            marks=_COPIES,
+        ),
+        pytest.param(S.TemplateLiteral(S.String, "-", S.BigInt), id="bigint", marks=_COPIES),
+        pytest.param(
+            S.TemplateLiteral(S.String, "-", S.Union(S.Number, S.Literal("y"))),
+            id="union",
+            marks=_COPIES,
+        ),
+    ],
+)
 def test_a_string_of_many_split_points_is_not_copied_at_each(
     schema: S.TemplateLiteralSchema,
 ) -> None:
