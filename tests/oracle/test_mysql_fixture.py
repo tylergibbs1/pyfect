@@ -3,6 +3,7 @@ removes the containers a crashed run left."""
 
 import shutil
 import subprocess
+from uuid import uuid4
 
 import pytest
 
@@ -26,18 +27,21 @@ def _dead_pid() -> int:
     return probe.pid
 
 
-def test_reaps_containers_of_processes_that_are_gone():
+def test_reaps_containers_of_processes_that_are_gone(monkeypatch: pytest.MonkeyPatch):
     try:
         _docker.require_docker()
     except RuntimeError as error:
         pytest.skip(f"no Docker: {error}")
     _docker.pull(_docker.PLACEHOLDER_IMAGE)
+    # A concurrent fixture reap can return while another Docker removal is still in progress.
+    label = f"pyfect.test=mysql-reap-{uuid4().hex}"
+    monkeypatch.setattr(_mysql, "LABEL", label)
     created = subprocess.run(
         [
             "docker",
             "create",
             "--label",
-            _mysql.LABEL,
+            label,
             "--label",
             f"{_docker.OWNER}={_dead_pid()}",
             _docker.PLACEHOLDER_IMAGE,
@@ -48,8 +52,6 @@ def test_reaps_containers_of_processes_that_are_gone():
     )
     container = created.stdout.strip()
     try:
-        # Any process starting a server reaps it too (another xdist worker, another run), so
-        # the test checks that it is gone, not which call removed it.
         _mysql.reap_stale()
         left = subprocess.run(
             ["docker", "ps", "-a", "-q", "--no-trunc", "--filter", f"id={container}"],
