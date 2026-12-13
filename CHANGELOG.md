@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.7.10 (2026-12-13)
+
+### Added
+
+- `workflow.activity.retry(schedule=..., name=...)` retries on a durable schedule: it waits with
+  `durable_clock.sleep`, so a long wait suspends the workflow, and a replay steps the schedule at
+  the recorded attempt times with seeded randomness (the same draws as Effect). `name` defaults
+  to the activity's name, so only an activity may go without one; a failure holding a defect is
+  not retried, as in `Effect.retry`
+  ([Effect-TS/effect#11265](https://github.com/Effect-TS/effect/pull/11265)).
+- `eventlog.event_log`: `EventLogService.replay(groups=...)` runs the registered handlers over
+  the journal, or only over the events of `groups`, to rebuild a projection without writing
+  anything: entries are compacted, applied in id order with no conflicts, under the journal
+  lock and in one `HandlerTransaction`, skipping compactors that cover events outside `groups`.
+  `layer(schema, handlers, replay=True)` replays before the layer is ready, for projections
+  that start empty (Effect 4.2's `EventLog.replay`). `EventJournalService.external_changes`
+  lets a journal whose storage other processes share announce the entries they commit: the
+  log invalidates their reactivity keys once without running their handlers, and does not
+  invalidate them again when a remote echoes them (Effect's `EventJournal.externalChanges`).
+
+### Deprecated
+
+- `eventlog.event_log.EventLogService`: building it without `replay=` is deprecated and warns
+  (pyright reports the call through a deprecated overload); `replay` becomes required in 0.8.0.
+  Until then such a service's `replay()` dies with `NotImplementedError`.
+
+### Fixed
+
+- `cluster`: a request sent to an entity just as the idle reaper wakes is delivered, no longer
+  interrupted by the reaper stopping the entity it was admitted to. A message is admitted in
+  the same step that finds the running entity, the reaper checks again that an entity is idle
+  as it removes it, and a closing entity no longer drops its successor's place in
+  `active_entity_count` or in shard interruption
+  ([Effect-TS/effect#11074](https://github.com/Effect-TS/effect/pull/11074)).
+- `ClusterWorkflowEngine`: a parent woken by a child it started with `discard=True` resumes
+  only once the child's result is saved, so a parent that polls the child sees its result.
+  While the result is not saved yet, the wake is retried later (from 200 milliseconds,
+  growing 1.5 times per try to at most a minute) without holding the parent's mailbox. Wakes
+  saved by earlier releases resume at once, as before
+  ([Effect-TS/effect#10991](https://github.com/Effect-TS/effect/pull/10991)).
+- Match Effect 4.2.1's step-budget behavior for forks, generator returns, waiting on groups of fibers, sequential traversal, queue waits, and semaphore permits.
+- A fiber that ends no longer holds its last continuation while ending resumes a waiting fiber
+  in the same call, so a closure the fiber ran (and what it captured) is freed while the waiter
+  runs on, as in Effect 4.2.1.
+- MySQL now reports driver error 2061 during login as a connection error. The MySQL guide explains how to configure TLS or a trusted server key for full authentication with asyncmy 0.3.
+- `encoding.yaml.parse` and `parse_all` read only spaces and tabs as white space (YAML 1.2.2
+  §5.5): NBSP, U+2028, U+2029 and the other characters JavaScript's `trim` strips are content,
+  where they were trimmed from values, keys and continuation lines. Plain flow keys convert as
+  block keys do (`{0x10: 1}` is `{"16": 1}`, `{null: 1}` is `{"": 1}`), as in Effect 4.2.1.
+
+### Performance
+
+- `cluster`: the idle-entity reaper schedules no timer while no entity is active, and starts
+  checking again when one activates
+  ([Effect-TS/effect#11552](https://github.com/Effect-TS/effect/pull/11552)).
+
 ## 0.7.9 (2026-12-08)
 
 ### Added

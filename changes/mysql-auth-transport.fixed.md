@@ -1,1 +1,0 @@
-- MySQL now reports driver error 2061 during login as a connection error. The MySQL guide explains how to configure TLS or a trusted server key for full authentication with asyncmy 0.3.
