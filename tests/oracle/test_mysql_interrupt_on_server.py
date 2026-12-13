@@ -14,7 +14,7 @@ from _timing import PAST_ANY_TEST
 pytest.importorskip("asyncmy")
 
 import pyfect as fx
-from pyfect import redacted, testing
+from pyfect import testing
 from pyfect.sql import mysql
 
 from ._interrupt_on_server import GONE_WITHIN, gone_soon, until_running
@@ -171,7 +171,7 @@ def test_a_kill_that_cannot_be_sent_is_reported(
         yield from fx.blocking(lambda: query_now(f"DROP USER '{user}'@'%'", root=True))
         yield from fiber.interrupt()
 
-    url = redacted.make(f"mysql://{user}:gone@{mysql_server.host}:{mysql_server.port}")
+    url = mysql_server.tls_url(user, "gone")
     with caplog.at_level(logging.WARNING, logger="pyfect.sql.mysql"):
         yield from fx.scoped(fx.gen(body)).pipe(
             fx.provide(mysql.layer(mysql.MysqlClientConfig(url=url)))

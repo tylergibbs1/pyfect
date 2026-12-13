@@ -17,10 +17,13 @@ The database ``test`` is empty at start; ``root`` (password ``root``) and
 from __future__ import annotations
 
 import atexit
+import json
 import os
+import ssl
 import subprocess
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import _container_images
 import pytest
@@ -52,6 +55,24 @@ class MysqlServer:
     @property
     def root_url(self) -> redacted.Redacted[str]:
         return redacted.make(self.uri(root=True))
+
+    def tls_url(self, user: str, password: str) -> redacted.Redacted[str]:
+        options = quote(json.dumps({"ca": self.tls_ca()}))
+        return redacted.make(
+            f"mysql://{quote(user)}:{quote(password)}@{self.host}:{self.port}?ssl={options}"
+        )
+
+    def tls_context(self) -> ssl.SSLContext:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cadata=self.tls_ca())
+        # The image's generated certificate does not name the host's loopback address.
+        context.check_hostname = False
+        return context
+
+    def tls_ca(self) -> str:
+        result = _docker("exec", self.container, "cat", "/var/lib/mysql/ca.pem")
+        result.check_returncode()
+        return result.stdout
 
 
 def _docker(*args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:

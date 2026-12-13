@@ -11,6 +11,7 @@ which protocol each statement takes.
 """
 
 import json
+import uuid
 from collections.abc import Callable, Generator
 from typing import Any, cast
 from urllib.parse import quote
@@ -33,7 +34,7 @@ from pyfect.sql.statement import CurrentTransformer, Statement
 
 from ._docker import docker
 from ._interrupt_on_server import GONE_WITHIN
-from ._mysql import MysqlServer
+from ._mysql import MysqlServer, query_now
 
 type Body = Callable[[], Generator[Any, Any, Any]]
 
@@ -502,13 +503,38 @@ def test_connects_with_separate_fields(mysql_server: MysqlServer):
 def test_wrong_password_is_an_authentication_error(mysql_server: MysqlServer):
     """(pyfect) the connection check reports a rejected login as an
     AuthenticationError (errno 1045)"""
-    config = mysql.MysqlClientConfig(
-        url=redacted.make(f"mysql://test:wrong@{mysql_server.host}:{mysql_server.port}/test")
-    )
+    config = mysql.MysqlClientConfig(url=mysql_server.tls_url("test", "wrong"))
     failed = fx.scoped(mysql.make(config)).flip().or_die()
     error = fx.run_blocking(failed.pipe(fx.provide(reactivity_layer)))
     assert isinstance(error.reason, AuthenticationError)
     assert error.reason.operation == "connect"
+
+
+@pytest.mark.parametrize("by_url", [True, False], ids=["url", "fields"])
+def test_a_first_login_over_tls_connects(mysql_server: MysqlServer, by_url: bool):
+    """A fresh user completes caching_sha2_password authentication over TLS."""
+    user = f"u{uuid.uuid4().hex[:12]}"
+    query_now(f"CREATE USER '{user}'@'%' IDENTIFIED WITH caching_sha2_password BY 'pw'", root=True)
+    config = (
+        mysql.MysqlClientConfig(url=mysql_server.tls_url(user, "pw"))
+        if by_url
+        else mysql.MysqlClientConfig(
+            host=mysql_server.host,
+            port=mysql_server.port,
+            username=user,
+            password=redacted.make("pw"),
+            connect_options={"ssl": mysql_server.tls_context()},
+        )
+    )
+
+    def body():
+        sql = yield from mysql.MysqlClient()
+        assert (yield from sql("SELECT 1 AS ok")) == [{"ok": 1}]
+
+    try:
+        fx.run_blocking(fx.scoped(fx.gen(body)).pipe(fx.provide(mysql.layer(config))).or_die())
+    finally:
+        query_now(f"DROP USER '{user}'@'%'", root=True)
 
 
 @pytest.mark.parametrize(

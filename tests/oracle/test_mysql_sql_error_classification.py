@@ -53,6 +53,7 @@ def test_maps_representative_errno_codes_to_reasons(monkeypatch: pytest.MonkeyPa
     cases = [
         (1040, "ConnectionError"),
         (1045, "AuthenticationError"),
+        (2061, "ConnectionError"),
         (1142, "AuthorizationError"),
         (1064, "SqlSyntaxError"),
         (1062, "UniqueViolation"),
