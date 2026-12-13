@@ -7,11 +7,12 @@ import threading
 from collections import deque
 from collections.abc import Callable, Generator, Iterable
 from functools import partial
-from typing import Any, Literal, Never, overload
+from typing import TYPE_CHECKING, Any, Literal, Never, overload
 
 from pyfect._core import (
     WOKEN,
     Effect,
+    Step,
     _Callback,
     _FailCause,
     _FromExit,
@@ -40,6 +41,9 @@ from pyfect.queue._views import Dequeue, Enqueue
 from pyfect.result import Ok
 from pyfect.scheduler import Scheduler, SyncOnlyScheduler
 
+if TYPE_CHECKING:
+    from pyfect._fiber import Fiber
+
 type Strategy = Literal["suspend", "dropping", "sliding"]
 
 _TRUE: Effect[bool] = _FromExit(Success(True))
@@ -48,6 +52,41 @@ _FALSE: Effect[bool] = _FromExit(Success(False))
 # the one that added the item, made once, as this is the hot path.
 _ADDED: Exit[bool, Never] = Decided(True)
 _REFUSED: Exit[bool, Never] = Decided(False)
+
+
+class _Offer[A](Effect[bool, Never, Never]):
+    """Add the item or register a full queue's waiter in this step."""
+
+    __slots__ = ("item", "queue")
+
+    def __init__(self, queue: Queue[A, Any], item: A) -> None:
+        self.queue = queue
+        self.item = item
+
+    def _step(self, fiber: Fiber[Any, Any]) -> Step:
+        queue = self.queue
+        lock = queue._lock
+        lock.acquire()
+        try:
+            if queue._offer(self.item):
+                return _ADDED
+            if queue._strategy != "suspend" or not isinstance(queue._state, st.Open):
+                return _REFUSED
+        finally:
+            lock.release()
+        return fiber._suspend(self._register, queue)
+
+    def _register(self, resume: Callable[[Effect[bool]], None]) -> Effect[None] | None:
+        queue = self.queue
+        with queue._lock:
+            # A take can free a slot between the first attempt and registration.
+            if queue._offer(self.item):
+                resume(_TRUE)
+            elif isinstance(queue._state, st.Open):
+                return queue._park(queue._state.offers, st.OfferOne(self.item, resume))
+            else:
+                resume(_FALSE)
+            return None
 
 
 def _non_empty_taken[A](items: list[A]) -> tuple[A, *tuple[A, ...]]:
@@ -138,29 +177,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
         """Add an item. ``False`` if the queue is finished, or if it is full
         and drops new items."""
 
-        def register(resume: Callable[[Effect[bool]], None]) -> Effect[None] | None:
-            with self._lock:
-                if self._offer(item):
-                    resume(_TRUE)
-                elif isinstance(self._state, st.Open):
-                    return self._park(self._state.offers, st.OfferOne(item, resume))
-                else:
-                    resume(_FALSE)
-                return None
-
-        if self._strategy == "suspend":
-            return _Callback(register, self)
-
-        def attempt() -> Exit[bool, Never]:
-            # ``acquire`` rather than ``with``: this is the hot path.
-            lock = self._lock
-            lock.acquire()
-            try:
-                return _ADDED if self._offer(item) else _REFUSED
-            finally:
-                lock.release()
-
-        return _SuspendTake(attempt)
+        return _Offer(self, item)
 
     def flush(self) -> Effect[None]:
         """Wake the takers that can go on now, not in a scheduled task."""
