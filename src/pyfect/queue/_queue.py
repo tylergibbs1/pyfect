@@ -10,6 +10,7 @@ from functools import partial
 from typing import Any, Literal, Never, overload
 
 from pyfect._core import (
+    WOKEN,
     Effect,
     _Callback,
     _FailCause,
@@ -147,18 +148,15 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
                     resume(_FALSE)
                 return None
 
-        def attempt() -> Effect[bool] | Exit[bool, Never]:
-            # As Effect's ``offer``: an item that fits is added in this step,
-            # and only a full suspending queue parks the offer. ``acquire``
-            # rather than ``with``: this is the hot path, and it is cheaper.
+        if self._strategy == "suspend":
+            return _Callback(register, self)
+
+        def attempt() -> Exit[bool, Never]:
+            # ``acquire`` rather than ``with``: this is the hot path.
             lock = self._lock
             lock.acquire()
             try:
-                if self._offer(item):
-                    return _ADDED
-                if isinstance(self._state, st.Open) and self._strategy == "suspend":
-                    return _Callback(register, self)
-                return _REFUSED
+                return _ADDED if self._offer(item) else _REFUSED
             finally:
                 lock.release()
 
@@ -685,7 +683,13 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
                 return _FailCause(cause)
             case st.Open(takers=takers) | st.Closing(takers=takers):
                 ready = self._finished_or(lambda: self._can_take(minimum))
-                return takers.wait(ready, self).and_then(retry)
+                return takers.wait(ready, self, on_ready=self._take_ready).and_then(retry)
+
+    def _take_ready(self) -> Effect[None, E]:
+        # Effect's awaitTake returns the terminal exit if the queue ended
+        # before the fiber could park. A ready queue with items still retries.
+        state = self._state
+        return _FailCause(state.cause) if isinstance(state, st.Done) else WOKEN
 
     def _finished_or(self, ready: Callable[[], bool]) -> Callable[[], bool]:
         return lambda: isinstance(self._state, st.Done) or ready()

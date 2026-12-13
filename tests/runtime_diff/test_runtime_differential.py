@@ -105,8 +105,9 @@ def _answer(
 _DECIDED_DEFECT = (
     '{"op": "Seq", "id": 1, "items": [{"op": "Exited", "id": 2, "body": {"op": "Fork", "id": 3, '
     '"child": {"op": "Log", "id": 4}, "body": {"op": "Seq", "id": 5, "items": [{"op": "Seq", '
-    '"id": 6, "items": [{"op": "Exited", "id": 7, "body": {"op": "RaceAll", "id": 8, "items": '
-    '[{"op": "Die", "id": 10}]}}, {"op": "Succeed", "id": 11, "value": 0}]}, {"op": "Log", '
+    '"id": 6, "items": [{"op": "Exited", "id": 7, "body": {"op": "Seq", "id": 9, "items": '
+    '[{"op": "RaceAll", "id": 8, "items": '
+    '[{"op": "Die", "id": 10}]}]}}, {"op": "Succeed", "id": 11, "value": 0}]}, {"op": "Log", '
     '"id": 16}]}, "end": "join", "start_immediately": false, "daemon": false, '
     '"uninterruptible": false}}]}'
 )
@@ -123,17 +124,21 @@ def test_parity_149_accepts_a_defect_pyfect_keeps_beside_effects_interrupt():
     assert {json.dumps(oracle.case_json(case))} == oracle.PARITY_149
 
 
+# The interruptible region puts the budget pause just after the race decides on
+# Effect 4.2.1. The earlier cases without this step still run in the corpus.
+def _decided(decided: str) -> oracle.Case:
+    race: program.Json = {"op": "RaceAll", "id": 1, "items": [{"op": decided, "id": 2}]}
+    return oracle.case_from_json(
+        {"program": {"op": "Interruptible", "id": 3, "body": race}, "budget": 6}
+    )
+
+
 @pytest.mark.parametrize("decided", ["Interrupt", "Fail", "Die"])
 def test_parity_149_accepts_any_failure_a_race_decided(decided: str):
     """The race's racer fails as it starts, so the race is decided in the step that pauses.
     Effect drops whichever failure it holds there (the pinned Effect answers one interrupt
     for all three); fuzz run 45118083238 found the interrupt."""
-    case = oracle.case_from_json(
-        {
-            "program": {"op": "RaceAll", "id": 1, "items": [{"op": decided, "id": 2}]},
-            "budget": 6,
-        }
-    )
+    case = _decided(decided)
     oracle.PARITY_149.clear()
     assert oracle.difference(case, _answer("interrupt")) is None
     assert {json.dumps(oracle.case_json(case))} == oracle.PARITY_149
@@ -153,14 +158,9 @@ def test_parity_149_accepts_nothing_else():
     assert not accepted(_answer("die:d1", "interrupt", log=log), _answer("interrupt"))
 
 
-# The smallest case: the racer interrupts itself as it starts, deciding the race, and the
+# The racer interrupts itself as it starts, deciding the race, and the
 # harness interrupts the starved program in the pause that follows.
-_DECIDED_INTERRUPT = oracle.case_from_json(
-    {
-        "program": {"op": "RaceAll", "id": 1, "items": [{"op": "Interrupt", "id": 2}]},
-        "budget": 6,
-    }
-)
+_DECIDED_INTERRUPT = _decided("Interrupt")
 
 
 def test_a_decided_interrupt_and_the_one_in_the_pause_are_two_fibers():
@@ -260,7 +260,7 @@ def _logged(decided: str) -> oracle.Case:
                 "op": "AcquireUseRelease",
                 "id": 1,
                 "acquire": {"op": "Log", "id": 2},
-                "use": race,
+                "use": {"op": "Interruptible", "id": 6, "body": race},
                 "release": {"op": "Log", "id": 5},
             },
             "budget": 9,

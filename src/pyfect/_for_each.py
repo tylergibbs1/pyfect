@@ -41,7 +41,7 @@ def for_each_into[T, B, X, E, R](
 
     def start() -> Effect[Any, E, R]:
         if limit == 1:
-            return _Suspend(lambda: _sequential(items, f, collect))
+            return _sequential(items, f, collect)
         todo = list(items)
         if not todo:
             return _VOID if collect is None else _Succeed(collect([]))
@@ -73,6 +73,8 @@ def _sequential[T, B, X, E, R](
     out: list[B] = []
     it = iter(items)
     current: list[Any] = [next(it, _END)]
+    if current[0] is _END:
+        return _VOID if collect is None else _Succeed(collect([]))
 
     def more() -> bool:
         return current[0] is not _END
@@ -87,7 +89,7 @@ def _sequential[T, B, X, E, R](
 
     loop = _While(more, body, step)
     if collect is None:
-        return _FlatMap(loop, _to_void)
+        return loop
     return _FlatMap(loop, lambda _: _Succeed(collect(out)))
 
 

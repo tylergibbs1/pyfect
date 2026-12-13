@@ -417,9 +417,9 @@ class _Fork[A, E, R](Effect[Any, Never, R]):
             start_immediately=self.start_immediately,
             uninterruptible=self.start_uninterruptible,
         )
-        # Effect's ``fork*`` is ``withFiber`` continuing with
-        # ``succeed(fiber)``, an op of its own.
-        return fiber._after_started(_Succeed(child))
+        # Effect 4.2's ``withFiberSucceed`` hands the child to its continuation
+        # in the fork step.
+        return fiber._after_started(Success(child))
 
 
 @final
@@ -473,8 +473,9 @@ class _GenFrame(Effect[Any, Any, Any]):
     """One running generator (Effect's ``fromIteratorUnsafe``), resumed with
     each yielded effect's value. Yielded successes that are nothing but
     their value go straight back in, in the same op, as in Effect; the
-    generator's return value and a yielded failure go back through the
-    loop, an op each. On failure it is closed, so ``finally`` and ``with``
+    generator's return value is handed on with ``succeed_with`` as in
+    Effect 4.2. A yielded failure goes back through the loop. On failure
+    the generator is closed, so ``finally`` and ``with``
     blocks run. (They cannot yield effects; use ``ensuring`` for effectful
     cleanup.)
     """
@@ -493,7 +494,7 @@ class _GenFrame(Effect[Any, Any, Any]):
             try:
                 nxt = send(value)
             except StopIteration as stop:
-                return _Succeed(stop.value)
+                return succeed_with(stop.value)
             kind = type(nxt)
             if kind is _Succeed:
                 value = cast("_Succeed[Any]", nxt).value

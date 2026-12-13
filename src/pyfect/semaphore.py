@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 _VOID: Effect[None] = _Succeed(None)
 _ACQUIRED: Exit[None, Never] = Success(None)
+_CLAIM = _Succeed(object())
 
 
 class _Waiter:
@@ -65,7 +66,7 @@ class _Turn(Frame):
         semaphore: Semaphore,
         waiter: _Waiter,
         restore: Restore,
-        then: Callable[[], Effect[Any, Any, Any]],
+        then: Callable[[Fiber[Any, Any]], Effect[Any, Any, Any]],
         end_span: Callable[[Exit[Any, Any]], None] | None,
     ) -> None:
         self.semaphore = semaphore
@@ -75,6 +76,11 @@ class _Turn(Frame):
         self.end_span = end_span
 
     def _on_success(self, value: Any, fiber: Fiber[Any, Any]) -> Step:
+        # Effect 4.2 puts the retry in its own step. Keep the cleanup frame
+        # until that step runs in case the fiber is interrupted at the yield.
+        if value is not _CLAIM.value:
+            fiber._push(self)
+            return _CLAIM
         semaphore = self.semaphore
         with semaphore._lock:
             if semaphore._first_available() is not self.waiter:
@@ -85,7 +91,7 @@ class _Turn(Frame):
         _resume_all(woken)
         # As Effect: claim, guard the permits (``then``), then end the span,
         # in one step, so no yield lengthens the span.
-        acquired = self.then()
+        acquired = self.then(fiber)
         if self.end_span is not None:
             self.end_span(_ACQUIRED)
         return run_known(acquired)
@@ -101,7 +107,7 @@ class _Turn(Frame):
 
 
 class _Take(Effect[Any, Any, Any]):
-    """Take ``n`` permits and continue with ``then()`` in the same step, or
+    """Take ``n`` permits and continue with ``then(fiber)`` in the same step, or
     queue a request, install its ``_Turn`` and park, also in one step, so no
     interrupt can leave a request queued with nobody waiting on it.
     ``restore`` makes only the park interruptible. With ``trace``, a queued
@@ -115,7 +121,7 @@ class _Take(Effect[Any, Any, Any]):
         semaphore: Semaphore,
         n: int,
         restore: Restore,
-        then: Callable[[], Effect[Any, Any, Any]],
+        then: Callable[[Fiber[Any, Any]], Effect[Any, Any, Any]],
         trace: tuple[str, SpanOptions] | None = None,
     ) -> None:
         self.semaphore = semaphore
@@ -134,7 +140,7 @@ class _Take(Effect[Any, Any, Any]):
             else:
                 waiter = semaphore._queue(n)
         if waiter is None:
-            return run_known(self.then())
+            return run_known(self.then(fiber))
         turn = _Turn(semaphore, waiter, self.restore, self.then, None)
         fiber._push(turn)
         if self.trace is not None:
@@ -203,7 +209,7 @@ class Semaphore:
         ``with_permits``, which also gives them back."""
 
         # Interruptible throughout, as Effect's ``take``.
-        return self._take_then(n, _as_is, lambda: _Succeed(n))
+        return self._take_then(n, _as_is, lambda _: _Succeed(n))
 
     def take_scoped(self, n: int = 1) -> Effect[None, Never, Scope]:
         """Wait for ``n`` permits and hold them until the current scope
@@ -214,7 +220,7 @@ class Semaphore:
         def body(restore: Restore) -> Effect[None, Never, Scope]:
             def with_scope(scope: CloseableScope) -> Effect[None]:
                 return self._take_then(
-                    n, restore, lambda: scope.add_finalizer(lambda _exit: self.release(n))
+                    n, restore, lambda _: scope.add_finalizer(lambda _exit: self.release(n))
                 )
 
             return Scope().flat_map(with_scope)
@@ -270,7 +276,13 @@ class Semaphore:
                 self._release(n)
                 return _FromExit(ex)
 
-            return _Take(self, n, restore, lambda: _OnExit(restore(eff), released), trace)
+            def acquired(fiber: Fiber[Any, Any]) -> Effect[A, E, R]:
+                # Effect 4.2 pushes the finalizer in the acquisition step.
+                restored = restore(eff)
+                fiber._push(_OnExit(restored, released))
+                return restored
+
+            return _Take(self, n, restore, acquired, trace)
 
         return uninterruptible_mask(body)
 
@@ -315,9 +327,9 @@ class Semaphore:
     # --- waiting ---------------------------------------------------------------
 
     def _take_then[A, E, R](
-        self, n: int, restore: Restore, then: Callable[[], Effect[A, E, R]]
+        self, n: int, restore: Restore, then: Callable[[Fiber[Any, Any]], Effect[A, E, R]]
     ) -> Effect[A, E, R]:
-        """Take ``n`` permits, then continue with ``then()`` in the same
+        """Take ``n`` permits, then continue with ``then(fiber)`` in the same
         step; only the wait is wrapped in ``restore``."""
 
         return _Take(self, n, restore, then)

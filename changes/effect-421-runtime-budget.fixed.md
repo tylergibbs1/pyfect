@@ -1,0 +1,1 @@
+- Match Effect 4.2.1's step-budget behavior for forks, generator returns, waiting on groups of fibers, sequential traversal, queue waits, and semaphore permits.

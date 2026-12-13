@@ -37,7 +37,7 @@ import contextlib
 import threading
 from collections import deque
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Never
 
 from pyfect._core import WOKEN, Effect, _Callback, _Sync
 from pyfect._fiber import _thread, current_run_scheduler
@@ -119,16 +119,23 @@ class WaitList:
         # has no waiter of another run to wake now, and skips looking for one.
         self._run: object = _MIXED
 
-    def wait(self, ready: Callable[[], bool], blocked_on: object) -> Effect[None]:
-        """Park until notified, or not at all if ``ready()`` already holds. A
-        supervisor is told the fiber blocks on ``blocked_on``, the primitive."""
+    def wait[E = Never](
+        self,
+        ready: Callable[[], bool],
+        blocked_on: object,
+        *,
+        on_ready: Callable[[], Effect[None, E]] | None = None,
+    ) -> Effect[None, E]:
+        """Park until notified, or retry if ``ready()`` already holds.
+        ``on_ready`` can return an already terminal outcome during registration.
+        A supervisor is told the fiber blocks on ``blocked_on``."""
 
-        def register(resume: Callable[[Effect[None]], None]) -> Effect[None] | None:
+        def register(resume: Callable[[Effect[None, E]], None]) -> Effect[None] | None:
             from pyfect._fiber import current_fiber
 
             with self._lock:
                 if ready():
-                    resume(WOKEN)
+                    resume(WOKEN if on_ready is None else on_ready())
                     return None
                 fiber = current_fiber()
                 waiter = _Waiter(ready, lambda: resume(WOKEN), fiber)

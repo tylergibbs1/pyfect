@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Never
 
-from pyfect._core import Effect, _Callback, _FromExit, _Succeed, _Sync, _WithFiber
+from pyfect._core import Effect, _Callback, _FromExit, _Succeed, _Suspend, _Sync, _WithFiber
 from pyfect._fiber import Fiber
 from pyfect.exit import Exit, Failure
 
@@ -26,7 +26,8 @@ def await_all[A, E](fibers: Iterable[Fiber[A, E]]) -> Effect[list[Exit[A, E]]]:
         state.loop()
         return _Sync(state.cancel)
 
-    return _Callback(register)
+    # Effect 4.2 prepares the wait in a separate step before registering.
+    return _Suspend(lambda: _Callback(register))
 
 
 class _AwaitAll[A, E]:
@@ -107,7 +108,8 @@ def join_all[A, E](fibers: Iterable[Fiber[A, E]]) -> Effect[list[A], E]:
             removers.append(fiber.add_observer_unsafe(observer_for(index)))
         return _Sync(stop)
 
-    return _Callback(register)
+    # As with await_all, there is a step before observer registration.
+    return _Suspend(lambda: _Callback(register))
 
 
 def interrupt_all_as(fibers: Iterable[Fiber[Any, Any]], by: int | None) -> Effect[None]:
