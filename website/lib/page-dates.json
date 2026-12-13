@@ -152,8 +152,8 @@
     "sha256": "46129f2003743f9fc4208beaf3f0b81b46a61cd2809435a2cdd437e869645c31"
   },
   "mysql": {
-    "date": "2026-12-01",
-    "sha256": "6e774db7a47b539fb43e896e9c7183c73d7424c1419e598a00ab30120588c312"
+    "date": "2026-12-13",
+    "sha256": "2f58b439313512d14feedea7cfb71d34ff7914b65e2b7af43dc3d98645af974d"
   },
   "observability": {
     "date": "2026-12-08",
