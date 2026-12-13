@@ -265,13 +265,16 @@ def test_a_grown_prompt_digests_only_its_new_messages_and_hashes_as_one_built_af
 
 
 def _small_sweep(
-    layer: fx.Layer[Any, Any, Any], check: Callable[[fx.Exit[str, Any], Calls], str | None]
+    layer: fx.Layer[Any, Any, Any],
+    check: Callable[[fx.Exit[str, Any], Calls], str | None],
+    *,
+    at: list[int] | None = None,
 ) -> fx.Effect[explore.CrashReport, Any, Any]:
     def checked(ex: fx.Exit[str, Any]) -> fx.Effect[str | None, Any, CallsService]:
         return CallsService().map(lambda calls: check(ex, calls))
 
     return explore.activity_crashes(
-        Agent, AgentPayload(turns=5, prompt="go"), layer=layer, check=checked
+        Agent, AgentPayload(turns=5, prompt="go"), layer=layer, check=checked, at=at
     )
 
 
@@ -317,7 +320,10 @@ def test_a_budget_one_request_short_stops_every_crashed_run_at_the_same_request(
 
 
 @testing.effect
-def test_with_the_tool_ledger_no_tool_runs_twice_even_cut_off_before_its_result_was_stored():
+@pytest.mark.parametrize("step", range(1, 12))
+def test_with_the_tool_ledger_no_tool_runs_twice_even_cut_off_before_its_result_was_stored(
+    step: int,
+):
     """The ledger runs inside the tool's activity: a call whose activity ran but was not
     stored is answered from the ledger when it runs again, so its handler does not."""
     guarded = tool_ledger.guard(KIT, on_unknown="tell_model")
@@ -330,15 +336,16 @@ def test_with_the_tool_ledger_no_tool_runs_twice_even_cut_off_before_its_result_
             return f"tool runs {dict(calls.tool)}"
         return None
 
-    report = yield from _small_sweep(layer, check)
-    assert len(report.points) == 22
+    report = yield from _small_sweep(layer, check, at=[step])
+    assert len(report.points) == 2
 
 
 # Streaming -------------------------------------------------------------------------------
 
 
 @testing.effect
-def test_a_streamed_run_killed_at_every_step_repeats_nothing():
+@pytest.mark.parametrize("step", range(1, 12))
+def test_a_streamed_run_killed_at_every_step_repeats_nothing(step: int):
     """A streamed request is one activity: its parts are stored once the provider's
     stream ends, and a replay gives them back without calling the model."""
     layer = agent_layer(memory_engine(), run=agent(streamed=True))
@@ -348,8 +355,9 @@ def test_a_streamed_run_killed_at_every_step_repeats_nothing():
         seen.append(Seen(ex, dict(calls.model), dict(calls.tool)))
         return None if ex == Success("done") else f"ended with {ex}"
 
-    report = yield from _small_sweep(layer, check)
-    for point, run in zip(report.points, seen[1:], strict=True):
+    report = yield from _small_sweep(layer, check, at=[step])
+    assert len(report.points) == 2
+    for point, run in zip(report.points, seen, strict=True):
         assert run.repeated() == ([] if point.stored else [step_of(point.activity)]), point
 
 
