@@ -36,7 +36,6 @@ if TYPE_CHECKING:
 
 _VOID: Effect[None] = _Succeed(None)
 _ACQUIRED: Exit[None, Never] = Success(None)
-_CLAIM = _Succeed(object())
 
 
 class _Waiter:
@@ -53,13 +52,12 @@ class _Waiter:
 
 
 class _Turn(Frame):
-    """Below a parked request. When resumed, the request takes its permits
-    if it is now the first queued request that fits, in this same step
-    (handed on with ``run_known``), else it parks again; however the wait ends otherwise
-    (an interrupt), the request leaves the queue. ``end_span`` ends the
-    wait's span (``with_permits_traced``) in the step the wait ends."""
+    """Keep a queued request on the stack until its claim step. That step
+    takes the permits if the request is first among those that fit, or parks
+    again. An interruption removes the request. For a traced wait, end the
+    span in the same step that claims the permits or removes the request."""
 
-    __slots__ = ("end_span", "restore", "semaphore", "then", "waiter")
+    __slots__ = ("end_span", "loop", "semaphore", "then", "waiter")
 
     def __init__(
         self,
@@ -71,21 +69,20 @@ class _Turn(Frame):
     ) -> None:
         self.semaphore = semaphore
         self.waiter = waiter
-        self.restore = restore
+        # Effect's flatMap(wait, () => claim) puts the wait under restore,
+        # then runs the claim in its own step with this cleanup frame still on
+        # the stack. A wake that loses its turn repeats the same wait.
+        wait = restore(_Callback(semaphore._park(waiter), semaphore))
+        self.loop = wait.and_then(_VOID)
         self.then = then
         self.end_span = end_span
 
     def _on_success(self, value: Any, fiber: Fiber[Any, Any]) -> Step:
-        # Effect 4.2 puts the retry in its own step. Keep the cleanup frame
-        # until that step runs in case the fiber is interrupted at the yield.
-        if value is not _CLAIM.value:
-            fiber._push(self)
-            return _CLAIM
         semaphore = self.semaphore
         with semaphore._lock:
             if semaphore._first_available() is not self.waiter:
                 fiber._push(self)
-                return self.restore(_Callback(semaphore._park(self.waiter), semaphore))
+                return self.loop
             semaphore._taken += self.waiter.n
             woken = semaphore._leave(self.waiter)
         _resume_all(woken)
@@ -146,7 +143,7 @@ class _Take(Effect[Any, Any, Any]):
         if self.trace is not None:
             # With the turn on the stack: a tracer that raises takes the request out.
             turn.end_span = _wait_span(fiber, *self.trace)
-        return self.restore(_Callback(semaphore._park(waiter), semaphore))
+        return turn.loop
 
 
 def _wait_span(
