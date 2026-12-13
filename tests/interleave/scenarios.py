@@ -20,7 +20,7 @@ import pyfect as fx
 from pyfect import layer, scope
 from pyfect.exit import Exit, Success
 from pyfect.exit import void as exit_void
-from pyfect.testing import TestClock, adjust
+from pyfect.testing import TestClock, adjust, test_clock
 
 from . import scenarios_fibers, scenarios_resources, scenarios_streams, scenarios_sync
 from ._harness import Problems, Scenario, ThreadBody, World
@@ -417,6 +417,16 @@ def _test_clock(w: World) -> None:
         first = yield from sleeper("1s", "1 second").fork()
         second = yield from sleeper("2s", "2 seconds").fork()
         third.set((yield from sleeper("1s again", "1 second").fork()))
+        # A sleep publishes its deadline before waiting on the latch. At
+        # tiny budgets even a FIFO scheduler can open a latch before its
+        # sleeper parks. Only work started by the wake is tracked by adjust.
+        clock = yield from test_clock()
+        while True:
+            sleeps = clock.state_unsafe().sleeps
+            expected = 3 if third.get().poll_unsafe() is None else 2
+            if len(sleeps) == expected and all(latch._waiters for _, latch in sleeps):
+                break
+            yield from fx.yield_now()
         yield from adjust("2 seconds")
         woke.append(("adjusted", -1))
         yield from first.await_exit()
@@ -637,8 +647,8 @@ BASE = [
     Scenario("pool", _pool, runs=1000),
     Scenario("pubsub", _pubsub),
     Scenario("scope_close_fork", _scope_close_fork),
-    # A sleeper's fork must run before ``adjust`` moves time, as the real
-    # (FIFO) schedulers guarantee; time is virtual, so its timers wait for idle.
+    # As on the real FIFO scheduler, let each sleeper make progress while
+    # the parent waits for it to park. Virtual timers wait for idle.
     Scenario("test_clock", _test_clock, order="fifo", timers="when_idle"),
     Scenario("managed_runtime", _managed_runtime),
     Scenario("contextvars", _contextvars),

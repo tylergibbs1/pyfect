@@ -49,9 +49,9 @@ def _two_workers(log: list[str]) -> fx.Effect[None]:
 
 
 _SEQUENTIAL = [f"{name}{i}" for name in "ab" for i in range(6)]
-# Effect 4.1.2's order for the same program under ``MaxOpsBeforeYield`` 1
+# Effect 4.2.1's order for the same program under ``MaxOpsBeforeYield`` 1
 # (run as 3, the smallest budget Effect does not livelock under).
-_INTERLEAVED = ["a0", "a1", "a2", "b0", "a3", "b1", "a4", "b2", "a5", "b3", "b4", "b5"]
+_INTERLEAVED = ["a0", "a1", "b0", "a2", "b1", "a3", "b2", "a4", "b3", "a5", "b4", "b5"]
 
 
 def test_the_run_functions_provide_the_scheduler_they_run_on():
