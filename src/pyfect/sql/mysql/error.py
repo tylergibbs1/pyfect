@@ -92,6 +92,9 @@ def classify(cause: object, *, message: str, operation: str) -> SqlErrorReason:
     if isinstance(cause, UnconfirmedSettingError):
         return ConnectionError(cause=cause, message=message, operation=operation)
     errno = _errno(cause)
+    if errno == 2061 and operation == "connect":
+        # Authentication could not use the connection's current TLS or RSA settings.
+        return ConnectionError(cause=cause, message=message, operation=operation)
     if errno == _DUPLICATE_ENTRY and isinstance(cause, BaseException):
         return UniqueViolation(
             cause=cause,
