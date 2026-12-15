@@ -65,6 +65,19 @@ def checked(name: str, ok: Callable[[str], bool], message: str) -> Config[str]:
 
 
 @testing.effect
+def test_keeps_config_error_message_readable_after_cause_replacement():
+    """keeps ConfigError message readable after cause replacement"""
+    error = yield from config.string("PORT").parse(unknown({})).flip()
+    error.cause = cast("Any", None)
+
+    expected = 'SchemaError(Expected string\n  at ["PORT"])'
+    assert error.message == expected
+    # ``str`` is the message in pyfect; the class name is the traceback's to add.
+    assert str(error) == expected
+    assert "message" not in vars(error)
+
+
+@testing.effect
 def test_recognizes_source_error_defects_from_a_reloaded_module_copy():
     """recognizes SourceError defects from a reloaded module copy"""
     source_error = SourceError("source unavailable")

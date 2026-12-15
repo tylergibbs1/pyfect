@@ -33,11 +33,6 @@ SRC = _source.SRC
 # Each entry: "path:enclosing function:names in the cycle" -> why the cycle
 # cannot hold a user value or is broken another way.
 _ALLOWED: dict[str, str] = {
-    "schema/_to_equivalence.py:_Derivation._class:equivalent,self": (
-        "the derivation's memo, which lets a recursive class refer to itself; it holds "
-        "schema ASTs and derived functions, never compared values, and lives as long as "
-        "the equivalence it returns"
-    ),
     "schema/_to_formatter.py:_Derivation._class:format,self": (
         "the derivation's memo, which lets a recursive class refer to itself; it holds "
         "schema ASTs and formatters, never formatted values, and lives as long as the "
