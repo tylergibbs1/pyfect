@@ -42,9 +42,10 @@ from pyfect.cluster.runners._service import (
 )
 from pyfect.cluster.sharding_config import ShardingConfig
 from pyfect.cluster.snowflake import Generator
-from pyfect.effect import catch_tag, fail, gen, provide_context, provide_service, succeed
+from pyfect.effect import catch_tag, die, fail, gen, provide_context, provide_service, succeed
 from pyfect.errors import Done
 from pyfect.layer import Layer
+from pyfect.logger import log_warning
 from pyfect.queue import Dequeue
 from pyfect.rc_map import RcMap
 from pyfect.rpc import make as make_rpc
@@ -52,8 +53,9 @@ from pyfect.rpc.client import ClientOptions, ClientProtocol
 from pyfect.rpc.client import make as make_client
 from pyfect.rpc.client_error import RpcClientError
 from pyfect.rpc.group import RpcGroup
-from pyfect.rpc.serialization import CodecFor
+from pyfect.rpc.serialization import CodecFor, MaxBufferSizeExceeded
 from pyfect.scope import Scope, scoped
+from pyfect.socket import SocketCloseError
 
 _VOID: Effect[None] = succeed(None)
 
@@ -127,8 +129,20 @@ def _unavailable(address: RunnerAddress) -> Effect[Never, RunnerUnavailable]:
     return fail(RunnerUnavailable(address=address))
 
 
+def is_too_large(error: RpcClientError) -> bool:
+    """Whether a message was over the size limit of the side that read it. Sent again it still
+    would be, so this is no reason to try again."""
+    reason = error.reason
+    if isinstance(reason, SocketCloseError):
+        return reason.code == 1009
+    return isinstance(reason.cause, MaxBufferSizeExceeded)
+
+
 def _transport_unavailable(address: RunnerAddress) -> Any:
-    return catch_tag(RpcClientError, lambda _: _unavailable(address))
+    def failed(error: RpcClientError) -> Effect[Never, RunnerUnavailable]:
+        return die(error) if is_too_large(error) else _unavailable(address)
+
+    return catch_tag(RpcClientError, failed)
 
 
 def _make_rpc():
@@ -170,7 +184,9 @@ def _make_rpc():
         # ``RunnerUnavailable``; volatile ones get the defect as their reply.
         def on_defect(defect: BaseException) -> Effect[None, RunnerUnavailable]:
             if persisted:
-                return _unavailable(address)
+                return log_warning(
+                    "Persisted request failed, recovering its reply from storage", defect
+                ).and_then(_unavailable(address))
             return respond_with_defect(request_message, defect)
 
         def on_malformed(error: MalformedMessage) -> Effect[None]:
@@ -232,13 +248,29 @@ def _make_rpc():
                 return serialize_request(message, codec_for).or_die()
             return succeed(message.envelope)
 
-        sent = clients.get(target).flat_map(
-            lambda found: encode(found[1]).flat_map(
-                lambda envelope: found[0].notify({"envelope": envelope, "persisted": persisted})
+        # A stored message is read from storage by its runner, told of it or not.
+        def untold(problem: object) -> Effect[None]:
+            return log_warning("A runner was not told of a stored message", problem)
+
+        def tell(found: tuple[Rpcs, CodecFor]) -> Effect[None, SendError | RpcClientError]:
+            client, codec_for = found
+
+            def told(envelope: envelope_.Partial) -> Effect[None, SendError | RpcClientError]:
+                sent = client.notify({"envelope": envelope, "persisted": persisted})
+                return sent.catch_defect(untold) if persisted else sent
+
+            return encode(codec_for).flat_map(told)
+
+        notified = scoped(clients.get(target).flat_map(tell))
+        if not persisted:
+            return notified.pipe(_transport_unavailable(target))
+        return notified.catch_all(
+            lambda error: (
+                untold(error)
+                if isinstance(error, RpcClientError) and is_too_large(error)
+                else _VOID
             )
         )
-        notified = scoped(sent).pipe(_transport_unavailable(target))
-        return notified.ignore() if persisted else notified
 
     return (
         yield from make(
