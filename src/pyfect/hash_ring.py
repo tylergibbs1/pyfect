@@ -48,7 +48,10 @@ def _normalize_count(n: float) -> int:
 
 class HashRing[A: PrimaryKey]:
     """A mutable ring of nodes. ``base_weight`` (at least 1) is the number
-    of virtual points per unit of weight."""
+    of virtual points per unit of weight; a node has at least one point.
+
+    With a small ``base_weight``, light nodes get more than their share from
+    ``get``: at ``base_weight=1``, weights 0.1 and 1 both mean one point."""
 
     __slots__ = ("_base_weight", "_nodes", "_ring", "_total_weight")
 
@@ -88,7 +91,7 @@ class HashRing[A: PrimaryKey]:
             keys.append(key)
         if reweighted:
             self._ring = [point for point in self._ring if point[1] not in reweighted]
-        self._add_points(keys, _js_round(weight * self._base_weight))
+        self._add_points(keys, max(1, _js_round(weight * self._base_weight)))
         self._update_total_weight()
 
     def add(self, node: A, *, weight: float = 1) -> None:
