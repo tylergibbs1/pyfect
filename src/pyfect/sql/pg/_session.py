@@ -11,6 +11,11 @@ While anyone listens, a pump task reads notifications with
 ``notifies()``; a statement stops the pump first (psycopg keeps the
 notifications that arrive meanwhile) and starts it again when done.
 
+A backend that ends with ``FATAL`` or ``PANIC`` never sends the
+``ReadyForQuery`` that psycopg reads up to after every error, so the
+connection is closed as soon as such an error is read, whether or not the
+server closes its end.
+
 Each connection is touched only on the SQL loop thread. Every operation
 takes it from ``Session._using``; ``close`` shuts the socket down, waits
 for the statements still in flight to end, and only then closes the
@@ -28,11 +33,11 @@ import re
 import socket
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, LiteralString, cast
+from typing import TYPE_CHECKING, Any, LiteralString, NoReturn, cast
 
 import psycopg
-from psycopg import AsyncRawCursor, pq
-from psycopg.generators import fetch_many, send
+from psycopg import AsyncRawCursor, pq, waiting
+from psycopg.generators import fetch, fetch_many, send
 from psycopg.rows import dict_row, tuple_row
 
 from pyfect._digits import parse_digits
@@ -55,6 +60,8 @@ _STREAM_CHUNK = 128
 _ACTIVE = pq.TransactionStatus.ACTIVE
 _STALE_PREPARED = frozenset(("26000", "0A000"))
 _STATEMENT_NAME = re.compile(r'"([^"]+)"')
+_BACKEND_ENDED = frozenset(("FATAL", "PANIC"))
+"""The severities of an error that ends the backend."""
 
 
 def _forget_prepared(conn: psycopg.AsyncConnection[Any], error: psycopg.Error) -> bool:
@@ -85,6 +92,61 @@ def _text(sql: str) -> LiteralString:
     return cast("LiteralString", sql)
 
 
+def _ended_backend(diagnostic: psycopg.errors.Diagnostic) -> bool:
+    # Before 9.6 PostgreSQL sent only the severity in the server's language.
+    severity = diagnostic.severity_nonlocalized or diagnostic.severity
+    return severity in _BACKEND_ENDED
+
+
+def _raise_if_ended(pgconn: PGconn, result: PGresult, encoding: str) -> None:
+    """Raise the error ``result`` holds if it ended the backend, closing the
+    connection first."""
+    if result.status == pq.ExecStatus.FATAL_ERROR:
+        error = psycopg.errors.error_from_result(result, encoding=encoding)
+        if _ended_backend(error.diag):
+            pgconn.finish()
+            raise error
+
+
+def _read_to_ready(pgconn: PGconn, encoding: str) -> PQGen[None]:
+    """Read what follows an error, up to ``ReadyForQuery``."""
+    while True:
+        try:
+            result = yield from fetch(pgconn)
+        except psycopg.Error:
+            return  # The connection failed; the error read before says more.
+        if result is None:
+            return
+        _raise_if_ended(pgconn, result, encoding)
+
+
+def _reading_errors_at_once[A](pgconn: PGconn, encoding: str, running: PQGen[A]) -> PQGen[A]:
+    """``running``, a psycopg generator that runs statements outside a pipeline,
+    except that it learns what an error is before ``ReadyForQuery`` follows.
+
+    psycopg keeps an error it read to itself until then, but gives it up when the
+    connection fails meanwhile. So it is told that the connection failed: an error
+    that ended the backend then closes the connection, and after any other the
+    rest is read here."""
+    told = False
+    try:
+        wanted = next(running)
+        while True:
+            message = pgconn.error_message if wanted == waiting.Wait.R else b""
+            if message and not pgconn.pipeline_status:
+                told = True
+                wanted = running.throw(psycopg.OperationalError(message.decode(errors="replace")))
+            wanted = running.send((yield wanted))
+    except StopIteration as done:
+        return cast("A", done.value)
+    except psycopg.Error as error:
+        if _ended_backend(error.diag):
+            pgconn.finish()
+        elif told:
+            yield from _read_to_ready(pgconn, encoding)
+        raise
+
+
 class _Connection(psycopg.AsyncConnection[Any]):
     """A connection that remembers its statements' result formats."""
 
@@ -97,7 +159,24 @@ class _ExtendedCursor(AsyncRawCursor[Any]):
     """A raw cursor that always uses the extended query protocol, as
     PostgreSQL's prepared statements do (psycopg sends a statement without
     parameters as a simple query, which runs several statements), and asks
-    for binary results when the statement returns records."""
+    for binary results when the statement returns records. An error that ended
+    the backend closes the connection as soon as it is read."""
+
+    def _execute_gen(
+        self,
+        query: Query,
+        params: Params | None = None,
+        *,
+        prepare: bool | None = None,
+        binary: bool | None = None,
+    ) -> PQGen[None]:
+        running = super()._execute_gen(query, params, prepare=prepare, binary=binary)
+        yield from _reading_errors_at_once(self._pgconn, self._encoding, running)
+
+    def _raise_for_result(self, result: PGresult) -> NoReturn:
+        # Reached with a stream's or a pipeline's error before what follows it is read.
+        _raise_if_ended(self._pgconn, result, self._encoding)
+        super()._raise_for_result(result)
 
     def _execute_send(
         self, query: Any, *, force_extended: bool = False, binary: bool | None = None
@@ -149,6 +228,8 @@ def _describe_gen(pgconn: PGconn, pgq: PostgresQuery, encoding: str) -> PQGen[PG
         yield from send(pgconn)
         parsed = yield from fetch_many(pgconn)
         described = yield from fetch_many(pgconn)
+        for result in (*parsed, *described):
+            _raise_if_ended(pgconn, result, encoding)
         yield from fetch_many(pgconn)  # the Sync's
     except BaseException:
         # Results still pending (a lost connection) keep the pipeline open;
@@ -321,8 +402,11 @@ class Session:
         # (a FATAL before the server hangs up) as a notice. The diagnostic
         # is only readable during the call.
         sqlstate = diagnostic.sqlstate
-        if diagnostic.severity_nonlocalized in ("FATAL", "PANIC") and sqlstate is not None:
+        if _ended_backend(diagnostic) and sqlstate is not None:
             self._fatal = self._fatal or (sqlstate, diagnostic.message_primary or "")
+            # libpq is still reading, so the connection cannot be closed from here:
+            # shutting its socket down fails the read that follows (the pump's).
+            self._shut_down_socket()
 
     def explain(self, error: BaseException) -> BaseException:
         """``error``, or for a lost connection the server's FATAL error
