@@ -651,6 +651,12 @@ def test_every_container_image_the_oracle_fixtures_name_is_cached():
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", image.digest), image
 
 
+def test_the_pinned_images_are_looked_up_every_night():
+    """CI's cache hid that a pinned image was gone from its registry."""
+    assert "run: python3 tests/_container_images.py check" in _job("guards-nightly.yml", "images")
+    assert "needs: [guards, images]" in _job("guards-nightly.yml", "report")
+
+
 def test_the_image_scan_finds_a_named_key_and_a_literal_image(tmp_path: Path):
     fixture = tmp_path / "conftest_fixture.py"
     fixture.write_text(

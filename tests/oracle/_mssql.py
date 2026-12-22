@@ -6,7 +6,8 @@ carry the ``pyfect.test=mssql`` label and their owner's pid, and those of
 dead runs are removed first (``_docker``). Without Docker (or pytds), the
 tests that need a server skip.
 
-The image is ``mcr.microsoft.com/mssql/server:2022-latest`` (Effect's), or
+The image is SQL Server 2022 (Effect's tests run ``2022-latest``) at a
+versioned tag, which stays when ``2022-latest`` moves to a new build, or
 on ARM hosts Azure SQL Edge, the SQL Server engine built for ARM: SQL
 Server 2022 under x86 emulation stops at start (Rosetta has no
 asynchronous I/O for it) or crawls (QEMU). ``PYFECT_MSSQL_IMAGE``

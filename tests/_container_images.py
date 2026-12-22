@@ -10,8 +10,13 @@ never loads or pulls an image (loading one wrote GBs to the disk the other tests
 run 45937052191). An image the job did not load raises ``ImageUnavailable``, which fails the test
 instead of skipping it.
 
+So CI goes on running an image its registry has deleted until the cache is gone, and then every
+job that needs it fails (SQL Server's, 2026-12-22). guards-nightly.yml looks for each with
+``check``.
+
 Usage (.github/actions/container-images): ``python3 tests/_container_images.py save DIR`` and
-``python3 tests/_container_images.py load DIR IMAGES`` (``all`` or keys, space-separated).
+``python3 tests/_container_images.py load DIR IMAGES`` (``all`` or keys, space-separated);
+``python3 tests/_container_images.py check``.
 """
 
 from __future__ import annotations
@@ -151,10 +156,25 @@ def load(directory: Path, images: str) -> None:
     print("synced the disk")
 
 
+def check() -> None:
+    """End the run naming each cached image that can no longer be pulled, with the reason."""
+    looked_up = [(found, _docker("manifest", "inspect", found.pinned)) for found in cached()]
+    gone = [
+        f"{found.pinned} ({found.ref}): {answer.stderr.strip()}"
+        for found, answer in looked_up
+        if answer.returncode != 0
+    ]
+    if gone:
+        sys.exit("\n".join(["images that can't be pulled; pin another build:", *gone]))
+    print(f"{len(looked_up)} pinned images can be pulled")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "save":
         save(Path(sys.argv[2]))
     elif len(sys.argv) == 4 and sys.argv[1] == "load":
         load(Path(sys.argv[2]), sys.argv[3])
+    elif sys.argv[1:] == ["check"]:
+        check()
     else:
-        sys.exit("usage: _container_images.py save DIR | load DIR IMAGES")
+        sys.exit("usage: _container_images.py save DIR | load DIR IMAGES | check")

@@ -17,11 +17,15 @@ class _FakeDocker:
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.present: set[str] = set()
+        self.deleted: set[str] = set()
+        """Pinned images their registry no longer has."""
 
     def __call__(self, *args: str, timeout: float = 900) -> CompletedProcess[str]:
         self.calls.append(args)
         if args[:2] == ("image", "inspect"):
             return CompletedProcess(args, 0 if args[2] in self.present else 1, "", "")
+        if args[:2] == ("manifest", "inspect") and args[2] in self.deleted:
+            return CompletedProcess(args, 1, "", "no such manifest\n")
         if args[0] == "load":
             key = Path(args[-1]).stem
             self.present.add(_container_images.image(key).local)
@@ -95,6 +99,16 @@ def test_load_ends_the_run_on_a_missing_archive_or_an_unknown_image(
     with pytest.raises(SystemExit, match=r"no images named"):
         _container_images.load(tmp_path, " ")
     assert docker.calls == []
+
+
+def test_the_nightly_check_names_an_image_its_registry_deleted(docker: _FakeDocker) -> None:
+    """Microsoft deleted the SQL Server build pinned from ``2022-latest``; CI ran it from the
+    cache until a new pin changed the cache's key, and then every images job failed."""
+    _container_images.check()
+    docker.deleted.add(_container_images.image("mssql").pinned)
+    with pytest.raises(SystemExit, match=r"mssql/server@sha256:.*no such manifest") as stopped:
+        _container_images.check()
+    assert "mysql" not in str(stopped.value)
 
 
 def test_an_image_runs_under_a_tag_naming_its_pinned_digest() -> None:

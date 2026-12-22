@@ -12,8 +12,8 @@
     "digest": "sha256:718825e7eea0619b827ff5ee21a17087eb93957470bb73d64735a58d0b121efc"
   },
   "mssql": {
-    "ref": "mcr.microsoft.com/mssql/server:2022-latest",
-    "digest": "sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f"
+    "ref": "mcr.microsoft.com/mssql/server:2022-CU28-GDR1-ubuntu-22.04",
+    "digest": "sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff"
   },
   "mssql-edge": {
     "ref": "mcr.microsoft.com/azure-sql-edge:latest",

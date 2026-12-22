@@ -4,7 +4,8 @@ name: guards-nightly
 # copy of src with that bug's patch from tests/regressions applied
 # (scripts/check_regression_guards.py). An injected quadratic runs until the test's hang alarm
 # stops it, so this is too slow for every pull request; that each patch still applies is
-# checked per pull request (tests/test_regression_patches.py). A failure opens (or comments
+# checked per pull request (tests/test_regression_patches.py). Every pinned container image
+# (tests/container_images.json) must still be in its registry too. A failure opens (or comments
 # on) one "Nightly guard check failed" issue whose body is the run's link.
 
 on:
@@ -39,8 +40,21 @@ jobs:
       - name: Run each guard against its bug
         run: uv run --no-sync python scripts/check_regression_guards.py
 
+  images:
+    # CI runs the images from its cache, so nothing else sees a registry delete one until the
+    # cache is gone and every job that needs it fails.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Look up each pinned image
+        run: python3 tests/_container_images.py check
+
   report:
-    needs: [guards]
+    needs: [guards, images]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -1,0 +1,1 @@
+- CI only: the SQL Server test image is pinned to a build its registry still has, and a nightly job looks up every pinned image.
