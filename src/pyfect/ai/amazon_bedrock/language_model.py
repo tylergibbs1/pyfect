@@ -119,11 +119,13 @@ def _prepare_tools(options: lm.ProviderOptions) -> W.ToolConfiguration | None:
     tools: list[W.Tool] = []
     for tool in options.tools:
         # Provider-defined tools are refused, and only they go by another
-        # name on the wire, so no `NameMapper` is needed.
-        if not Tl.is_user_defined(tool):
+        # name on the wire, so no `NameMapper` is needed. A dynamic tool goes
+        # with the JSON Schema it was made with, when it has one.
+        if isinstance(tool, Tl.ProviderDefined):
             raise invalid_user_input(
                 "prepareTools",
-                f"Unsupported tool '{tool.name}' - this provider supports user-defined tools only",
+                f"Unsupported tool '{tool.name}' - this provider does not support "
+                "provider-defined tools",
             )
         try:
             json = dict(Tl.get_json_schema(tool, transformer=to_codec_anthropic))

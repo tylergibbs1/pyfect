@@ -8,17 +8,13 @@ name)."""
 from __future__ import annotations
 
 # pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
-# pyright: reportUnknownMemberType=false
+# pyright: reportUnknownMemberType=false, reportPrivateUsage=false
 import json
-from collections.abc import Callable
 from typing import Any, Literal, TypedDict
 
 import pytest
-from oracle import test_ai_openai_language_model as openai
+from _ai_providers import PROVIDERS, Provide, holds
 from oracle import test_ai_openrouter_language_model as openrouter
-from oracle import test_amazon_bedrock_language_model as bedrock
-from oracle import test_anthropic_language_model as anthropic
-from oracle import test_openai_compat_language_model as openai_compat
 from oracle._ai_http import MockHttp, mock_json
 
 import pyfect as fx
@@ -76,36 +72,9 @@ def test_openrouter_requests_and_decodes_root_unions_for_anthropic():
     assert response.value == {"kind": "square", "side": 2}
 
 
-type _Provide = Callable[[fx.Effect[Any, Any, Any], MockHttp], fx.Effect[Any, Any, Any]]
-
-_PROVIDERS: dict[str, _Provide] = {
-    "openai": openai._provided,
-    "openai-compat": openai_compat._provided,
-    "anthropic": anthropic._provided,
-    "bedrock": bedrock._provided,
-    "openrouter, an OpenAI model": lambda effect, http: openrouter._provided(
-        effect, http, openrouter.GPT
-    ),
-    "openrouter, an Anthropic model": lambda effect, http: openrouter._provided(
-        effect, http, openrouter.CLAUDE
-    ),
-    "openrouter, another model": lambda effect, http: openrouter._provided(
-        effect, http, openrouter.GEMINI
-    ),
-}
-
-
-def _holds(value: object, wanted: object) -> bool:
-    if value == wanted:
-        return True
-    if isinstance(value, dict):
-        return any(_holds(item, wanted) for item in value.values())
-    return isinstance(value, list) and any(_holds(item, wanted) for item in value)
-
-
-@pytest.mark.parametrize("provide", _PROVIDERS.values(), ids=_PROVIDERS.keys())
+@pytest.mark.parametrize("provide", PROVIDERS.values(), ids=PROVIDERS.keys())
 @testing.effect
-def test_every_provider_sends_the_schema_its_codec_decodes(provide: _Provide):
+def test_every_provider_sends_the_schema_its_codec_decodes(provide: Provide):
     http = mock_json({})
 
     @fx.fn
@@ -117,4 +86,4 @@ def test_every_provider_sends_the_schema_its_codec_decodes(provide: _Provide):
 
     decoded = yield from provide(run(), http)
 
-    assert _holds(http.bodies[0], json.loads(json.dumps(decoded)))
+    assert holds(http.bodies[0], json.loads(json.dumps(decoded)))
