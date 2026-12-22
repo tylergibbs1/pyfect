@@ -4,6 +4,7 @@ reported at ``UnhandledLogLevel``."""
 
 import logging
 import math
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -593,6 +594,24 @@ def test_a_failing_scoped_cache_finalizer_is_logged_on_eviction():
 class _Point:
     x: int
     y: int
+
+
+@testing.effect
+def test_format_unknown_shows_a_fiber_by_its_id():
+    """Effect Formatter.test.ts: formats fibers without inspecting their context
+    (Effect-TS/effect#12015). Every logger writes a fiber as its ``repr`` does."""
+    fiber = yield from fx.never.fork()
+    assert format_unknown([fiber]) == f"[Fiber(#{fiber.id})]"
+    assert json_text([fiber]) == f'["Fiber(#{fiber.id})"]'
+    yield from fiber.interrupt()
+
+
+def test_format_unknown_shows_an_object_without_attributes_by_its_repr():
+    # Only what ``__dict__`` or a dataclass holds can be written as fields: a slotted object,
+    # or one written in C, was ``Pattern({})`` whatever it was.
+    assert format_unknown(re.compile("a+")) == "re.compile('a+')"
+    assert format_unknown(1 + 2j) == "(1+2j)"
+    assert format_unknown(object()) == "object({})"
 
 
 def test_format_unknown_keeps_the_sign_of_zero():

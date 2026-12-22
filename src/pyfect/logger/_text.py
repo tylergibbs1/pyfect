@@ -164,6 +164,8 @@ class _UnknownFormatter:
             text = f"{name}({self.items(cast('Iterable[object]', v))})"
         elif (fields := _fields(v)) is not None:
             text = f"{name}({self.entries(fields.items())})"
+        elif kind.__repr__ is not object.__repr__:
+            text = str(v)  # which is its ``repr``: ``Fiber(#1)``
         else:
             text = f"{name}({{}})"
         return text
