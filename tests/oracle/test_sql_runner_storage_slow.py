@@ -5,15 +5,14 @@ test titles. ``tests/test_cluster_slow_lock_storage.py`` has the others."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
-from _db_names import fresh_name
 
 import pyfect as fx
-from pyfect import reactivity, testing
+from pyfect import testing
 from pyfect.cluster import runner_address, shard_id, sharding_config, sql_runner_storage
 from pyfect.cluster._shard_lock import LockCheck
 from pyfect.cluster.runner import Runner
@@ -22,28 +21,23 @@ from pyfect.exit import Failure
 from pyfect.sql.client import SqlClient, SqlClientService
 
 from ._lock_connections import LockConnections
+from ._sql_storage_backends import BACKENDS, Backend, make_backend
 
 ADDRESS1 = runner_address.make("localhost", 1234)
 ADDRESS2 = runner_address.make("localhost", 1235)
 RUNNER = Runner(address=ADDRESS1, groups=("default",), weight=1)
 SHARD = shard_id.make("default", 1)
 
-type ClientMaker = Callable[[], fx.Effect[SqlClientService, Any, fx.Scope]]
-
 
 @pytest.fixture(params=["pg", "mysql"])
-def client(request: pytest.FixtureRequest) -> ClientMaker:
-    if request.param == "mysql":
-        pytest.importorskip("asyncmy")
-        from pyfect.sql import mysql
+def backend(request: pytest.FixtureRequest, tmp_path: Path) -> Backend:
+    """The databases on which a runner reserves a lock connection."""
+    return make_backend(request, tmp_path)
 
-        my_config = mysql.MysqlClientConfig(url=request.getfixturevalue("mysql_server").url)
-        return lambda: mysql.make(my_config).pipe(fx.provide(reactivity.layer))
-    pytest.importorskip("psycopg")
-    from pyfect.sql import pg
 
-    pg_config = pg.PgPoolConfig(url=request.getfixturevalue("pg_server").url)
-    return lambda: pg.make(pg_config).pipe(fx.provide(reactivity.layer))
+@pytest.fixture(params=BACKENDS)
+def any_backend(request: pytest.FixtureRequest, tmp_path: Path) -> Backend:
+    return make_backend(request, tmp_path)
 
 
 def make_storage(
@@ -58,10 +52,10 @@ def make_storage(
 
 
 @testing.live
-def test_releases_a_shard_lock_that_a_heartbeating_runner_does_not_refresh(client: ClientMaker):
+def test_releases_a_shard_lock_that_a_heartbeating_runner_does_not_refresh(backend: Backend):
     """releases a shard lock that a heartbeating runner does not refresh"""
-    sql = yield from client()
-    prefix = fresh_name("unrefreshed")
+    sql = yield from backend.client()
+    prefix = backend.prefix
     expiration = fx.duration.seconds(1)
     storage1 = yield from make_storage(sql, prefix, shard_lock_expiration=expiration)
     storage2 = yield from make_storage(sql, prefix, shard_lock_expiration=expiration)
@@ -80,12 +74,12 @@ def test_releases_a_shard_lock_that_a_heartbeating_runner_does_not_refresh(clien
 
 @testing.live
 def test_after_a_pooled_heartbeat_fails_an_empty_refresh_uses_the_lock_connection(
-    client: ClientMaker,
+    backend: Backend,
 ):
     """after a pooled heartbeat fails, an empty refresh waits for the reserved connection"""
     seen = LockConnections()
-    sql = seen.observed((yield from client()))
-    prefix = fresh_name("pooled")
+    sql = seen.observed((yield from backend.client()))
+    prefix = backend.prefix
     storage = yield from make_storage(sql, prefix)
     runners, moved = sql.identifier(f"{prefix}_runners"), sql.identifier(f"{prefix}_moved")
 
@@ -117,12 +111,12 @@ def test_after_a_pooled_heartbeat_fails_an_empty_refresh_uses_the_lock_connectio
 
 
 @testing.live
-def test_reply_checks_share_queries_on_a_table_of_locks(client: ClientMaker):
+def test_reply_checks_share_queries_on_a_table_of_locks(backend: Backend):
     """Effect-TS/effect#11756, with ``shard_lock_disable_advisory``: checks made together
     confirm each shard's lease, and only those held."""
     seen = LockConnections()
-    sql = seen.observed((yield from client()))
-    storage = yield from make_storage(sql, fresh_name("leases"), shard_lock_disable_advisory=True)
+    sql = seen.observed((yield from backend.client()))
+    storage = yield from make_storage(sql, backend.prefix, shard_lock_disable_advisory=True)
     held = [shard_id.make("default", n) for n in range(1, 9)]
     assert set((yield from storage.acquire(ADDRESS1, held))) == set(held)
     statements = len(seen.statements)
@@ -135,3 +129,26 @@ def test_reply_checks_share_queries_on_a_table_of_locks(client: ClientMaker):
     confirmed = yield from fx.for_each(checked, confirm, concurrency="unbounded")
     assert confirmed == [*(True for _ in held), False]
     assert len(seen.statements) == statements + 2
+
+
+@testing.live
+def test_an_empty_refresh_succeeds_again_on_a_table_of_locks(any_backend: Backend):
+    """pyfect: the probe that says lock storage has recovered refreshes no shard, which no
+    database may refuse, and leaves the leases alone."""
+    sql = yield from any_backend.client()
+    prefix = any_backend.prefix
+    storage = yield from make_storage(sql, prefix, shard_lock_disable_advisory=True)
+    runners, moved = f"{prefix}_runners", f"{prefix}_moved"
+
+    def rename(old: str, new: str) -> fx.Effect[Any, Any]:
+        if sql.dialect == "mssql":
+            return sql.unsafe(f"EXEC sp_rename '{old}', '{new}'")
+        return sql("ALTER TABLE {} RENAME TO {}", sql.identifier(old), sql.identifier(new))
+
+    yield from storage.register(RUNNER, True)
+    assert (yield from storage.acquire(ADDRESS1, [SHARD])) == [SHARD]
+    yield from rename(runners, moved)
+    assert isinstance((yield from storage.refresh(ADDRESS1, []).exit()), Failure)
+    yield from rename(moved, runners)
+    assert (yield from storage.refresh(ADDRESS1, [])) == []
+    assert (yield from storage.refresh(ADDRESS1, [SHARD])) == [SHARD]
