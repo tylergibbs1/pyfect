@@ -1,0 +1,1 @@
+- The MCP example tests print each step with its time, so a timeout shows which step was slow.

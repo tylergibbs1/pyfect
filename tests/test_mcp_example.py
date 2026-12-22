@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 from typing import TypedDict
 
+from _timing import print_steps
+
 import pyfect as fx
 from pyfect import platform, process, testing
 from pyfect import schema as S
@@ -30,26 +32,28 @@ def _client(protocol: mcp_client.ClientProtocol):
 
 @testing.effect
 def test_example_serves_its_toolkit_over_stdio():
+    reached = print_steps()
+
     @fx.gen
     def session():
         client = yield from mcp_client.McpClient()
-        print("connected")
+        reached("connected")
         tools = {tool["name"]: tool for tool in (yield from client.list_tools())}
-        print("listed tools")
+        reached("listed tools")
         total = yield from client.call_tool(tools["add"], {"a": 2, "b": 3}, schema=S.Struct(Sum))
-        print("add done")
+        reached("add done")
         shouted = yield from client.call_tool(tools["shout"], {"text": "hi"})
-        print("shout done")
+        reached("shout done")
         invalid = yield from client.call_tool(
             tools["add"], {"a": "two"}, schema=S.Struct(Sum)
         ).flip()
-        print("invalid add failed")
+        reached("invalid add failed")
         return client, tools, total, shouted, invalid
 
     client, tools, total, shouted, invalid = yield from fx.scoped(
         session.pipe(fx.provide(_client(mcp_protocol.v2025_11_25)))
     )
-    print("client closed")
+    reached("client closed")
     assert client.protocol_version == "2025-11-25"
     assert client.server_info == {"name": "calculator", "version": "1.0.0"}
     assert client.instructions == "Use add for sums and shout for emphasis."
@@ -67,20 +71,22 @@ def test_example_serves_its_toolkit_over_stdio():
 
 @testing.effect
 def test_example_serves_the_stateless_revision_over_stdio():
+    reached = print_steps()
+
     @fx.gen
     def session():
         client = yield from mcp_client.McpClient()
-        print("connected")
+        reached("connected")
         kit = yield from mcp_client.toolkit(client, "calc_")
-        print("toolkit ready")
+        reached("toolkit ready")
         results = yield from kit.handle("calc_add", {"a": 1, "b": 1})
-        print("call started")
+        reached("call started")
         last = yield from results.run_last()
-        print("result received")
+        reached("result received")
         return client, last
 
     client, last = yield from fx.scoped(session.pipe(fx.provide(_client(mcp_protocol.v2026_07_28))))
-    print("client closed")
+    reached("client closed")
     assert client.protocol_version == "2026-07-28"
     assert client.server_info == {"name": "calculator", "version": "1.0.0"}
     assert last is not None and last.value.result == '{"total":2}'

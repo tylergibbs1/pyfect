@@ -50,3 +50,10 @@ def at_least(seconds: float, *, what: str) -> Generator[None]:
     yield
     took = time.monotonic() - started
     assert took >= seconds, f"{what} took {took:.3f}s, under {seconds:g}s"
+
+
+def print_steps() -> Callable[[str], None]:
+    """Prints each step a test reaches with the seconds since it began: pytest shows them when
+    the test times out, so its log says which step was slow. Nothing is checked against them."""
+    began = time.perf_counter()
+    return lambda step: print(f"{time.perf_counter() - began:.1f} s: {step}")
