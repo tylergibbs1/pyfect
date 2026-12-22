@@ -8,11 +8,15 @@ httpcore (1.0.9) on anyio (4.15.1) leaks a connection when a cancel lands:
 - between connecting and the HTTP/1.1 request starting: the connection stays ``NEW`` in
   the pool for good (never handed to another request, never expired);
 - while a response releases its connection: it stays ``ACTIVE``, since the response
-  stream counts as closed before the release finishes.
+  stream counts as closed before the release finishes;
+- while a request or response closes the connections its pool just dropped (expired, or
+  ended by the server): the rest of them stay open in no pool, and the connection just
+  made for that request stays ``CONNECTING`` in the pool for good.
 
 ``close_cancelled_connections`` gives each connection pool of an ``httpx.AsyncClient`` a
 network backend and connections that close what such a cancel left behind
 (``tests/test_httpx_client_cancel_sweep.py`` cancels a request at every turn of its life).
+Its loop must wait for the background closes before it closes, as a ``LoopThread`` does.
 """
 
 from __future__ import annotations
@@ -243,6 +247,17 @@ def _wrap_new_connections(pool: httpcore.AsyncConnectionPool) -> None:
     pool.create_connection = create_connection  # pyright: ignore[reportAttributeAccessIssue]
 
 
+def _close_dropped_in_background(pool: httpcore.AsyncConnectionPool) -> None:
+    """Nothing waits for these closes, so no cancel can land among them."""
+    close = pool._close_connections  # pyright: ignore[reportPrivateUsage]
+
+    async def start_closing(closing: list[httpcore.AsyncConnectionInterface]) -> None:
+        if closing:
+            background.start(close(closing), asyncio.get_running_loop())
+
+    pool._close_connections = start_closing  # pyright: ignore[reportPrivateUsage]
+
+
 def close_cancelled_connections(client: httpx.AsyncClient) -> None:
     """Install the closing backend and connections on every connection pool ``client``
     sends through (its own transport's and each mount's; other transports have no pool)."""
@@ -256,3 +271,4 @@ def close_cancelled_connections(client: httpx.AsyncClient) -> None:
                 # Duck-typed: httpcore calls a backend and a connection by their methods.
                 pool._network_backend = _Backend(pool._network_backend)  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
                 _wrap_new_connections(pool)
+                _close_dropped_in_background(pool)
