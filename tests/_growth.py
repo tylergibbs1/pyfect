@@ -20,7 +20,8 @@ runs back to back until it does), and a sample of the smaller size runs it ``fac
 as often, so both samples of linear work last about as long and meet the same neighbours
 (a short sample slips between a busy neighbour's bursts more often than a long one does).
 The size first doubles until the small run takes ``MIN_SECONDS``, so fixed costs do not
-hide the growth.
+hide the growth, or halves while it takes over ``MAX_SECONDS`` and its time halves too, since
+a comparison costs about 70 times the small run.
 
 Work can cost more per unit past some size without growing faster: an input outgrowing a CPU
 cache, or buffers that start to be faulted in from the OS on every run once the allocator
@@ -56,6 +57,13 @@ GUARD_FACTOR = 16
 one with a linear part in it fell under that on CI's runner; over 16 it grows 256 times against
 104. A count (``tests/_copies.py``) is better still where one fits: it does not depend on load."""
 MIN_SECONDS = 0.002
+MAX_SECONDS = 0.02
+"""A small run of 50 ms made one check cost 4 s on a fast machine, and outlast the 60 s hang
+alarm on CI's loaded runner."""
+HALVES = (0.45, 0.55)
+"""The share of its time that work which halves with its size takes at half of it. Only such
+work is judged at a smaller size: quadratic work takes a quarter, and there its fixed costs
+could hide it."""
 MAX_SIZE = 1 << 22
 RUNS = 3
 SAMPLE_SECONDS = 0.002
@@ -224,15 +232,23 @@ def growth(
     clock: Clock = time.thread_time,
 ) -> Growth:
     """``make``'s work at ``size`` (doubled until it takes ``MIN_SECONDS``, while
-    ``factor`` times it stays within ``max_size``) and at ``factor`` times that size.
+    ``factor`` times it stays within ``max_size``; halved while it takes over
+    ``MAX_SECONDS`` and its time halves too) and at ``factor`` times that size.
     ``bound`` is ``factor ** EXPONENT`` unless given. However quick one run is, the work
     repeats until a sample lasts ``SAMPLE_SECONDS``, so every comparison is judged, on a fast
     machine as on a slow one. Nothing is measured past ``max_size``: the work may be refused
     there."""
     if size * factor > max_size:
         raise ValueError(f"size {size} times {factor} is past max_size {max_size}")
-    while size * 2 * factor <= max_size and cpu(make(size), clock=clock) < MIN_SECONDS:
+    seconds = cpu(make(size), clock=clock)
+    while seconds < MIN_SECONDS and size * 2 * factor <= max_size:
         size *= 2
+        seconds = cpu(make(size), clock=clock)
+    while seconds > MAX_SECONDS and size > 1:
+        half = cpu(make(size // 2), clock=clock)
+        if not HALVES[0] <= half / seconds <= HALVES[1]:
+            break
+        size, seconds = size // 2, half
     small, large = _compare(make, size, factor, clock)
     limit = factor**EXPONENT if bound is None else bound
     return Growth(size, small, large, factor, limit * GUARD_MARGIN)

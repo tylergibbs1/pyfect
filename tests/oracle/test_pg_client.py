@@ -653,12 +653,11 @@ def test_times_out_a_queued_stream_before_the_transaction_connection_is_released
             queued = (
                 yield from sql("SELECT 2").stream.run_drain().timeout_option("10 millis").fork()
             )
-            yield from fx.sleep("50 millis")
-            completed_while_queued = queued.poll_unsafe() is not None
+            # Joined while the holder has the connection: a timeout that waited for it would
+            # never end here, however long the 10 ms take to pass on a loaded machine.
+            assert (yield from queued.join()) is None
             yield from release.succeed(None)
             yield from holder.join()
-            assert (yield from queued.join()) is None
-            assert completed_while_queued, "stream timeout waited for the connection"
             assert (yield from sql("SELECT 3 AS value")) == [{"value": 3}]
 
         yield from sql.with_transaction(fx.gen(transaction))

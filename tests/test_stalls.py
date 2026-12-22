@@ -467,15 +467,12 @@ def test_a_fiber_waiting_on_a_timer_is_no_stall(
 
 BUSY_HANG = """
 def spin_on_purpose():
-    total = 0
-    for n in range(10**4):
-        total += n
-    return total
+    while True:  # never ends: the hang alarm fails it, and every sample lands here
+        pass
 
 
 def test_spins():
-    while True:  # never ends: the hang alarm fails it
-        spin_on_purpose()
+    spin_on_purpose()
 """
 
 WAITING_HANG = """
@@ -1234,7 +1231,7 @@ def test_frozen_in_a_collection():
     yield from fx.sleep("3 seconds")  # 2 s of the test's own time: past its limit
 """
 
-COLLECTION_HOLDING_THE_GIL = (
+COLLECTION_WITHOUT_A_CPU = (
     _SLEEP_HOLDING_THE_GIL
     + """
 import gc
@@ -1246,7 +1243,7 @@ hold = False
 
 
 def hold_the_gil_in_the_collection(phase, info):
-    # As a long collection does: the GIL held 1 s, inside it, with no freeze.
+    # As a pass waiting for a CPU does: the GIL held 1 s, inside it, using no CPU.
     global hold
     if phase == "start" and hold:
         hold = False
@@ -1257,13 +1254,44 @@ gc.callbacks.append(hold_the_gil_in_the_collection)
 
 
 @it.live(timeout="1 second")
-def test_collects_for_long():
+def test_collects_without_a_cpu():
     global hold
     hold = True
     gc.collect(0)
     yield from fx.never
 """
 )
+
+LONG_COLLECTION = """
+import gc
+import itertools
+import time
+
+import pyfect as fx
+import pyfect.testing as it
+
+work = False
+
+
+def compute_in_the_collection(phase, info):
+    # As a long collection does: about 1 s of computing in C, never releasing the GIL.
+    global work
+    if phase == "start" and work:
+        work = False
+        until = time.process_time() + 1
+        all(map(until.__gt__, itertools.starmap(time.process_time, itertools.repeat(()))))
+
+
+gc.callbacks.append(compute_in_the_collection)
+
+
+@it.live(timeout="1 second")
+def test_collects_for_long():
+    global work
+    work = True
+    gc.collect(0)
+    yield from fx.never
+"""
 
 
 def _limited(
@@ -1405,15 +1433,25 @@ def test_a_freeze_inside_a_collection_is_left_out(
     assert re.search(r"host froze the process (0\.[89]|1\.[0-9]) s, not counted\)", out), out
 
 
-@pytest.mark.skipif(__import__("sys").platform == "win32", reason="libc read through ctypes")
 def test_a_long_collection_is_named_and_counted(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A collection that holds the GIL 1 s with no freeze is pyfect's own time."""
-    out = _limited(pytester, monkeypatch, COLLECTION_HOLDING_THE_GIL)
+    """A collection that computes for 1 s with no freeze is pyfect's own time."""
+    out = _limited(pytester, monkeypatch, LONG_COLLECTION)
     assert ": pyfect blocked in garbage collection (generation 0, " in out, out
     assert "TestTimeoutError: test timed out after 1.0s" in out, out
     assert "not counted" not in out, out
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="libc read through ctypes")
+def test_a_collection_that_waited_for_a_cpu_is_not_the_stall(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass only computes. Flake hunt run 50450151330 starved the process of CPU: a pass of
+    a few milliseconds took 0.3 s of wall time and was named the cause of the stall."""
+    out = _limited(pytester, monkeypatch, COLLECTION_WITHOUT_A_CPU)
+    assert "process stalled " in out, out
+    assert "garbage collection" not in out, out
 
 
 BLOCKS_PAST_ITS_LIMIT = """

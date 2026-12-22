@@ -292,31 +292,46 @@ def _budgeted(limits: budget.Limits) -> Callable[[AgentPayload, str], fx.Effect[
     return run
 
 
+_FITS = budget.Limits(requests=6, tool_calls=5)
+_ONE_SHORT = budget.Limits(requests=5)
+
+
 @testing.effect
-def test_a_budget_that_fits_the_run_exactly_holds_at_every_crash_point():
+@pytest.mark.parametrize(("limits", "steps"), [(_FITS, 11), (_ONE_SHORT, 10)])
+def test_the_budget_crash_sweeps_cover_every_step_of_their_runs(limits: budget.Limits, steps: int):
+    layer = agent_layer(memory_engine(), run=_budgeted(limits))
+    problem = yield from _small_sweep(layer, lambda _ex, _calls: None, at=[steps + 1]).flip()
+    assert f"fewer than {steps + 1} activities" in str(problem)
+
+
+@testing.effect
+@pytest.mark.parametrize("step", range(1, 12))
+def test_a_budget_that_fits_the_run_exactly_holds_at_every_crash_point(step: int):
     """6 requests and 5 tool calls are exactly what the run makes. A replayed step spends
     the budget as it did the first time (its stored usage), once: counting it twice would
     exceed the budget after a crash."""
-    layer = agent_layer(memory_engine(), run=_budgeted(budget.Limits(requests=6, tool_calls=5)))
+    layer = agent_layer(memory_engine(), run=_budgeted(_FITS))
     report = yield from _small_sweep(
-        layer, lambda ex, _: None if ex == Success("done") else f"ended with {ex}"
+        layer, lambda ex, _: None if ex == Success("done") else f"ended with {ex}", at=[step]
     )
-    assert len(report.points) == 22
+    assert len(report.points) == 2
 
 
 @testing.effect
-def test_a_budget_one_request_short_stops_every_crashed_run_at_the_same_request():
+@pytest.mark.parametrize("step", range(1, 11))
+def test_a_budget_one_request_short_stops_every_crashed_run_at_the_same_request(step: int):
     """Not spending replayed steps would let a resumed run go past its budget; spending
     them, every crashed run stops where the run without a crash stops."""
-    layer = agent_layer(memory_engine(), run=_budgeted(budget.Limits(requests=5)))
+    layer = agent_layer(memory_engine(), run=_budgeted(_ONE_SHORT))
     stopped = Success("stopped: Budget exceeded: requests needs 1, 0 of 5 left")
     report = yield from _small_sweep(
         layer,
         lambda ex, calls: (
             None if ex == stopped and max(calls.model) == 4 else f"{ex}, {dict(calls.model)}"
         ),
+        at=[step],
     )
-    assert len(report.points) == 20
+    assert len(report.points) == 2
 
 
 @testing.effect

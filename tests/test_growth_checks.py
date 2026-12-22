@@ -316,6 +316,23 @@ def test_linear_work_passes(window: float | None) -> None:
     assert_near_linear(make, _BASE, _no_doubling(_BASE), clock=clock)
 
 
+def test_slow_linear_work_is_judged_at_a_smaller_size() -> None:
+    """Flake hunt runs timed an rpc parser at 50 ms for the smaller size: the check cost 4 s
+    on a quiet machine and outlasted the 60 s hang alarm on a loaded one."""
+    clock = _QuietWindowClock()
+    assert_near_linear(lambda n: clock.work(0.05 * n / _BASE), _BASE, clock=clock)
+    assert clock.now < 1.5
+
+
+@pytest.mark.parametrize("fixed", [0, 0.002, 0.01])
+def test_slow_quadratic_work_with_a_fixed_cost_still_fails(fixed: float) -> None:
+    """At a smaller size the fixed cost would hide it."""
+    clock = _QuietWindowClock()
+    make: Make = lambda n: clock.work(fixed + 0.08 * (n / _BASE) ** 2)  # noqa: E731
+    with pytest.raises(AssertionError, match="superlinear"):
+        assert_near_linear(make, _BASE, clock=clock)
+
+
 def test_one_slow_sample_of_linear_work_is_not_superlinear() -> None:
     """A neighbour's burst that lands on one sample of the larger size (here 20 times its
     cost) does not decide: the least sample does."""

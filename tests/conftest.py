@@ -46,6 +46,12 @@ _COMPILER_LEFT = (
 )
 
 
+INCREMENTAL_YOUNG = 50_000
+"""Allocations between young passes where the collector is incremental (CPython 3.14.0). There
+a young pass also marks what the whole heap keeps alive, frozen or not: with the suite imported,
+a test of 10,000 fibers spent 1.4 s collecting, against 0.15 s on 3.13 and 3.14.10."""
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Keep imported modules out of the collector's work: with them, a full run holds over five
     million objects and one collection pauses the running test for up to 2.5 s."""
@@ -53,6 +59,9 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         raise pytest.UsageError(f"collecting the tests left {_COMPILER_LEFT}")
     gc.collect()
     gc.freeze()
+    _, middle, old = gc.get_threshold()
+    if old == 0:  # only the incremental collector has no threshold for its old generation
+        gc.set_threshold(INCREMENTAL_YOUNG, middle)
 
 
 @pytest.fixture(autouse=True)

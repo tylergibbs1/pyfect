@@ -350,31 +350,33 @@ class _Continues:
 
 
 class _Collections:
-    """The garbage collector's passes, through ``gc.callbacks``."""
+    """The garbage collector's passes, through ``gc.callbacks``, in seconds of the process's
+    CPU: a pass only computes, so the rest of its wall time is the host's (a CPU it waited
+    for, a freeze it spanned)."""
 
     def __init__(self) -> None:
         self.started: tuple[float, int] | None = None
-        """When the pass running now started, and its generation."""
+        """The CPU clock when the pass running now started, and its generation."""
         self.longest = (0.0, -1)
 
     def __call__(self, phase: str, info: dict[str, Any]) -> None:
         if phase == "start":
-            self.started = (time.monotonic(), int(info.get("generation", -1)))
+            self.started = (time.process_time(), int(info.get("generation", -1)))
         elif (started := self.started) is not None:
-            took = time.monotonic() - started[0]
+            took = time.process_time() - started[0]
             self.started = None
             if took > self.longest[0]:
                 self.longest = (took, started[1])
 
-    def take_longest(self, now: float) -> tuple[float, int]:
-        """The longest pass since the last look, counting one still running up to ``now``
-        (monotonic): the watchdog can judge a stall while the collecting thread waits for the
-        GIL back."""
+    def take_longest(self, cpu: float) -> tuple[float, int]:
+        """The longest pass since the last look, counting one still running up to ``cpu`` (the
+        process's CPU clock): the watchdog can judge a stall while the collecting thread waits
+        for the GIL back."""
         longest, self.longest = self.longest, (0.0, -1)
         if (started := self.started) is not None:
-            self.started = (now, started[1])
-            if now - started[0] > longest[0]:
-                return (now - started[0], started[1])
+            self.started = (cpu, started[1])
+            if cpu - started[0] > longest[0]:
+                return (cpu - started[0], started[1])
         return longest
 
 
@@ -726,7 +728,7 @@ class Watchdog:
                 self._stacks.clear()
             stalled = now - last - self.tick >= self.threshold and not froze(last, now)
             dump = None if self._dumps is None else self._dumps.take(stalled=stalled)
-            collected = self._collections.take_longest(now)
+            collected = self._collections.take_longest(now_cpu)
             if stalled:
                 if dump is None and unclaimed is not None and unclaimed.at >= last_wall:
                     dump = unclaimed
@@ -757,18 +759,15 @@ class Watchdog:
         woke: float,
     ) -> str:
         """Names a stall of the whole process: no Python thread ran for ``gap`` seconds, in
-        which ``collection`` was the longest garbage collection (seconds, generation), and
-        that ended when the watchdog woke at ``woke`` (wall time)."""
+        which ``collection`` was the longest garbage collection (seconds of CPU, generation),
+        and that ended when the watchdog woke at ``woke`` (wall time)."""
         head = f"process stalled {gap:.1f} s"
         collected, generation = collection
         steal, load = self._steal.since_last(), _load()
         numbers = f"{steal}, {load}, process CPU {cpu:.1f} s"
         # A freeze uses no CPU: only then is a SIGCONT whose handler is slow worth a wait.
         idle = cpu < gap / 2
-        collecting = collected >= self.threshold / 2
-        resumed = continued or (collecting and idle and self._continues.came(wait=2 * self.tick))
-        # A collection's wall time holds any freeze it spanned, in which it used no CPU.
-        if collecting and not (idle and resumed):
+        if collected >= self.threshold / 2 and not idle:
             took = f"generation {generation}, {collected:.1f} s"
             return f"{head}: pyfect blocked in garbage collection ({took})"
         threads = [] if dump is None else dump.threads
@@ -777,7 +776,7 @@ class Watchdog:
         on_time = dump is not None and dump.timing is _Timing.ON_TIME
         if busy and (on_time or cpu >= gap / 2):
             return f"{head}: {_busy_in(fibers or busy, numbers)}"
-        if resumed or self._continues.came(wait=2 * self.tick if idle else 0.0):
+        if continued or self._continues.came(wait=2 * self.tick if idle else 0.0):
             with self._lock:
                 self._frozen += gap - self.tick
             return f"{head}: host: process frozen, resumed by SIGCONT ({numbers})"

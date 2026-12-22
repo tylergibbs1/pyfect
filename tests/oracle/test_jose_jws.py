@@ -9,6 +9,8 @@ import json
 from collections.abc import Callable, Mapping
 from typing import Any, cast
 
+import pytest
+
 import pyfect as fx
 from pyfect import schema as S
 from pyfect import testing
@@ -187,57 +189,61 @@ def _reference_hmac(token: str, secret: bytes) -> dict[str, Any]:
 
 
 @testing.effect
-def test_interoperates_with_jose_for_every_supported_algorithm_and_carries_the_key_id():
-    """interoperates with jose for every supported algorithm and carries the key id"""
+@pytest.mark.parametrize("algorithm", _ALGORITHMS)
+def test_interoperates_with_jose_for_every_supported_algorithm_and_carries_the_key_id(
+    algorithm: jwk.Algorithm,
+):
+    """interoperates with jose for every supported algorithm and carries the key id
+
+    An algorithm a test: making the RSA keys of all of them took one test up to 5 s on CI."""
 
     @fx.gen
     def program():
-        for algorithm in _ALGORITHMS:
-            node = NODE["jws"][algorithm]
-            signing_key: jwk.SigningKey
-            verification_key: jwk.VerificationKey
-            check: Callable[[str], dict[str, Any]]
-            if algorithm in ("HS256", "HS384", "HS512"):
-                secret_jwk = cast("SecretJwk", node["secret"])
-                hmac = yield from jwk.import_hmac(redacted(secret_jwk), algorithm)
-                signing_key = verification_key = hmac
+        node = NODE["jws"][algorithm]
+        signing_key: jwk.SigningKey
+        verification_key: jwk.VerificationKey
+        check: Callable[[str], dict[str, Any]]
+        if algorithm in ("HS256", "HS384", "HS512"):
+            secret_jwk = cast("SecretJwk", node["secret"])
+            hmac = yield from jwk.import_hmac(redacted(secret_jwk), algorithm)
+            signing_key = verification_key = hmac
 
-                check = functools.partial(_reference_hmac, secret=unb64(secret_jwk["k"]))
+            check = functools.partial(_reference_hmac, secret=unb64(secret_jwk["k"]))
 
-                # A generated secret works with any HMAC implementation too.
-                generated = yield from jwk.generate_secret(algorithm, kid="k1")
-                own = yield from jws.sign(
-                    utf8("hello"), (yield from jwk.import_hmac(generated, algorithm))
-                )
-                _reference_hmac(reveal(own), unb64(reveal(generated)["k"]))
-            else:
-                signing_key = yield from jwk.import_private(
-                    redacted(cast("PrivateJwk", node["privateJwk"])), algorithm
-                )
-                verification_key = yield from jwk.import_public(
-                    cast("PublicJwk", node["publicJwk"]), algorithm
-                )
+            # A generated secret works with any HMAC implementation too.
+            generated = yield from jwk.generate_secret(algorithm, kid="k1")
+            own = yield from jws.sign(
+                utf8("hello"), (yield from jwk.import_hmac(generated, algorithm))
+            )
+            _reference_hmac(reveal(own), unb64(reveal(generated)["k"]))
+        else:
+            signing_key = yield from jwk.import_private(
+                redacted(cast("PrivateJwk", node["privateJwk"])), algorithm
+            )
+            verification_key = yield from jwk.import_public(
+                cast("PublicJwk", node["publicJwk"]), algorithm
+            )
 
-                check = functools.partial(reference_verify, public_jwk=node["publicJwk"])
+            check = functools.partial(reference_verify, public_jwk=node["publicJwk"])
 
-                # A generated pair works with any implementation too.
-                pair = yield from jwk.generate_key_pair(algorithm, kid="k1")
-                own = yield from jws.sign(
-                    utf8("hello"), (yield from jwk.import_private(pair.private_key, algorithm))
-                )
-                reference_verify(reveal(own), pair.public_key)
+            # A generated pair works with any implementation too.
+            pair = yield from jwk.generate_key_pair(algorithm, kid="k1")
+            own = yield from jws.sign(
+                utf8("hello"), (yield from jwk.import_private(pair.private_key, algorithm))
+            )
+            reference_verify(reveal(own), pair.public_key)
 
-            ours = yield from jws.sign(utf8("hello"), signing_key, {"typ": "JOSE"})
-            # ``kid`` comes from the key, ``alg`` from its algorithm.
-            assert check(reveal(ours)) == {"alg": algorithm, "kid": "k1", "typ": "JOSE"}
-            assert unb64(reveal(ours).split(".")[1]) == b"hello"
+        ours = yield from jws.sign(utf8("hello"), signing_key, {"typ": "JOSE"})
+        # ``kid`` comes from the key, ``alg`` from its algorithm.
+        assert check(reveal(ours)) == {"alg": algorithm, "kid": "k1", "typ": "JOSE"}
+        assert unb64(reveal(ours).split(".")[1]) == b"hello"
 
-            their_token: str = node["token"]
-            verified = yield from jws.verify(their_token, verification_key)
-            assert text(verified.payload) == "hello"
-            assert verified.protected_header.get("kid") == "k1"
-            if algorithm in _DETERMINISTIC:
-                assert reveal((yield from jws.sign(utf8("hello"), signing_key))) == their_token
+        their_token: str = node["token"]
+        verified = yield from jws.verify(their_token, verification_key)
+        assert text(verified.payload) == "hello"
+        assert verified.protected_header.get("kid") == "k1"
+        if algorithm in _DETERMINISTIC:
+            assert reveal((yield from jws.sign(utf8("hello"), signing_key))) == their_token
 
     return program.pipe(fx.provide(layer))
 
