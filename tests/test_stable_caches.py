@@ -11,7 +11,7 @@ from typing import Any, TypedDict
 from pyfect import schema as S
 from pyfect._stable_cache import StableCache, stable_cache
 from pyfect.ai.toolkit import _handler_tag as tool_handler_tag  # pyright: ignore[reportPrivateUsage]
-from pyfect.cluster import _interruptors as interruptors
+from pyfect.cluster._active_teardowns import ActiveTeardowns
 from pyfect.cluster.entity_address import make as entity_address
 from pyfect.cluster.entity_id import EntityId
 from pyfect.cluster.entity_type import EntityType
@@ -94,11 +94,12 @@ def test_threads_deriving_a_typed_dicts_struct_at_once_share_its_ast():
 
 def test_entities_held_on_several_threads_at_once_are_all_released():
     types_ = [f"StableCacheRaceType{i}" for i in range(ROUNDS)]
+    teardowns = ActiveTeardowns()
 
     def hold_and_release(entity_type: str) -> object:
         for _ in range(20):
-            interruptors.acquire_entity_type(entity_type)
-            interruptors.release_entity_type(entity_type)
+            teardowns.acquire_entity_type(entity_type)
+            teardowns.release_entity_type(entity_type)
         return None
 
     _rounds_split(types_, hold_and_release)
@@ -108,7 +109,7 @@ def test_entities_held_on_several_threads_at_once_are_all_released():
             entity_type=EntityType(entity_type),
             entity_id=EntityId("e"),
         )
-        assert not interruptors.is_active(address), entity_type
+        assert not teardowns.is_active(address), entity_type
 
 
 def test_a_stable_cache_makes_each_keys_value_once_per_winner():

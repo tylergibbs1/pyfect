@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pyfect._core import Effect
 from pyfect.cause import Cause
+from pyfect.cluster._active_teardowns import ActiveTeardowns
 from pyfect.cluster.entity._handlers import Concurrency
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.message import IncomingRequestLocal
@@ -108,6 +109,7 @@ class ManagerOptions:
     is_shard_owned: Callable[[ShardId], Effect[bool]]
     """Whether this runner still owns the shard, checked before storing the
     final reply of a persisted request."""
+    active_teardowns: ActiveTeardowns
     max_idle_time: Duration | None = None
     concurrency: Concurrency = 1
     mailbox_capacity: Concurrency | None = None

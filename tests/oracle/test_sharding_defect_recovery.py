@@ -19,6 +19,7 @@ from pyfect import schema as S
 from pyfect.clock import current_time_millis
 from pyfect.cluster import _entity_manager as entity_manager
 from pyfect.cluster import _entity_reaper, cluster_metrics, sharding, snowflake
+from pyfect.cluster._active_teardowns import ActiveTeardowns
 from pyfect.cluster.cluster_schema import Persisted
 from pyfect.cluster.entity import Entity, EntityHandlers, Request
 from pyfect.cluster.entity_address import EntityAddress
@@ -119,6 +120,7 @@ def _manager_options(
         residency=_AdmitAll(),
         abandon_undelivered=lambda _address, _keep: fx.void,
         is_shard_owned=lambda _: fx.succeed(True),
+        active_teardowns=ActiveTeardowns(),
         **changes,
     )
 

@@ -14,7 +14,6 @@ from pyfect._core import Effect, _Locally
 from pyfect.clock import Clock
 from pyfect.cluster import _entity_manager, _entity_reaper, cluster_metrics, snowflake
 from pyfect.cluster._entity_reaper import EntityReaper
-from pyfect.cluster._interruptors import around_entity_type
 from pyfect.cluster.cluster_error import (
     AlreadyProcessingMessage,
     EntityNotAssignedToRunner,
@@ -187,6 +186,7 @@ def _register_entity(
             is_shard_owned=lambda shard_id: sharding._fence.is_shard_owned(
                 runner_address, shard_id
             ),
+            active_teardowns=state.active_teardowns,
             max_idle_time=options.max_idle_time,
             concurrency=options.concurrency,
             mailbox_capacity=options.mailbox_capacity,
@@ -215,7 +215,7 @@ def _register_entity(
             def run_closing() -> Effect[None]:
                 entry.status = "closing"
                 stop = sharding._shutdown(None) if state.config.preemptive_shutdown else _VOID
-                return around_entity_type(entity.type, stop)
+                return state.active_teardowns.around_entity_type(entity.type, stop)
 
             return suspend(run_closing)
 

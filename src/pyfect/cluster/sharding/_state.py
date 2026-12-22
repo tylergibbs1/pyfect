@@ -13,6 +13,7 @@ from pyfect._core import Effect, _Locally
 from pyfect._fiber import Fiber
 from pyfect.clock import ClockService, now_millis_unsafe
 from pyfect.cluster import cluster_metrics
+from pyfect.cluster._active_teardowns import ActiveTeardowns
 from pyfect.cluster._entity_manager import EntityManager
 from pyfect.cluster._entity_reaper import EntityReaperService
 from pyfect.cluster._hash import shard_number
@@ -131,6 +132,7 @@ class ShardingState:
     storage_read_latch: Latch
     self_runner: Runner | None
     residency: Residency
+    active_teardowns: ActiveTeardowns = field(default_factory=ActiveTeardowns)
     is_shutdown: bool = False
     entity_managers: dict[str, EntityManagerState] = field(
         default_factory=dict[str, EntityManagerState]

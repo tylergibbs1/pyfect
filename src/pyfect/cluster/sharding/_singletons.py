@@ -12,7 +12,7 @@ from pyfect._concurrency import for_each
 from pyfect._core import Effect, _Locally
 from pyfect._fiber import Fiber
 from pyfect.cluster import cluster_metrics
-from pyfect.cluster._interruptors import around_shard
+from pyfect.cluster._active_teardowns import CurrentActiveTeardowns
 from pyfect.cluster.entity_id import EntityId
 from pyfect.cluster.shard_id import ShardId
 from pyfect.cluster.sharding_registration_event import SingletonRegistered
@@ -72,10 +72,10 @@ class Singletons:
         fiber = self._fibers.get_unsafe(address)
         if fiber is None:
             return _VOID
+        state = self._state
         interrupting = fiber.interrupt()
         if active_teardown:
-            interrupting = around_shard(address.shard_id, interrupting)
-        state = self._state
+            interrupting = state.active_teardowns.around_shard(address.shard_id, interrupting)
         parent = Fiber.get_current()
         assert parent is not None
         stop = parent._fork(
@@ -154,7 +154,9 @@ class Singletons:
             if address in registered:
                 return (yield from die(RuntimeError(f"Singleton '{name}' is already registered")))
             services = yield from context()
-            run_services = services.add(SingletonShard, address.shard_id)
+            run_services = services.add(SingletonShard, address.shard_id).add(
+                CurrentActiveTeardowns, state.active_teardowns
+            )
             body: Effect[Never, Any] = _Locally(
                 scoped(run.and_then(never)),
                 lambda _: run_services.add(CurrentLogAnnotations, {}),

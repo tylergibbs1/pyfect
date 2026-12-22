@@ -26,12 +26,7 @@ from pyfect.cluster import (
     shard_id,
     sharding_config,
 )
-from pyfect.cluster._interruptors import (
-    acquire_entity,
-    around_entity_type,
-    is_active,
-    release_entity,
-)
+from pyfect.cluster._active_teardowns import ActiveTeardowns
 from pyfect.cluster._resource_map import ResourceMap
 from pyfect.cluster.sharding_config import DEFAULTS, ShardingConfig
 from pyfect.config import ConfigError
@@ -104,33 +99,36 @@ _ADDRESS = entity_address.make(
 )
 
 
-def test_interruptors_release_returns_to_baseline() -> None:
+def test_active_teardowns_release_returns_to_baseline() -> None:
     """releases entity keys so membership returns to baseline"""
-    acquire_entity(_ADDRESS)
-    assert is_active(_ADDRESS)
-    release_entity(_ADDRESS)
-    assert not is_active(_ADDRESS)
+    teardowns = ActiveTeardowns()
+    teardowns.acquire_entity(_ADDRESS)
+    assert teardowns.is_active(_ADDRESS)
+    teardowns.release_entity(_ADDRESS)
+    assert not teardowns.is_active(_ADDRESS)
 
 
-def test_interruptors_refcount_overlapping_acquires() -> None:
+def test_active_teardowns_refcount_overlapping_acquires() -> None:
     """refcounts overlapping acquires"""
-    acquire_entity(_ADDRESS)
-    acquire_entity(_ADDRESS)
-    release_entity(_ADDRESS)
-    assert is_active(_ADDRESS)
-    release_entity(_ADDRESS)
-    assert not is_active(_ADDRESS)
+    teardowns = ActiveTeardowns()
+    teardowns.acquire_entity(_ADDRESS)
+    teardowns.acquire_entity(_ADDRESS)
+    teardowns.release_entity(_ADDRESS)
+    assert teardowns.is_active(_ADDRESS)
+    teardowns.release_entity(_ADDRESS)
+    assert not teardowns.is_active(_ADDRESS)
 
 
 @testing.effect
-def test_interruptors_around_entity_type_restores():
+def test_active_teardowns_around_entity_type_restores():
     """aroundEntityType restores the key after the effect"""
+    teardowns = ActiveTeardowns()
 
     def check() -> None:
-        assert is_active(_ADDRESS)
+        assert teardowns.is_active(_ADDRESS)
 
-    yield from around_entity_type("ActiveTeardownUnit", fx.sync(check))
-    assert not is_active(_ADDRESS)
+    yield from teardowns.around_entity_type("ActiveTeardownUnit", fx.sync(check))
+    assert not teardowns.is_active(_ADDRESS)
 
 
 @testing.effect

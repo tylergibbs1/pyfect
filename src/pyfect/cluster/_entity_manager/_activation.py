@@ -14,8 +14,8 @@ from pyfect._concurrency import for_each
 from pyfect._core import Effect, _Locally
 from pyfect._fiber import Fiber
 from pyfect.cluster import _cluster_abandon, cluster_metrics
+from pyfect.cluster._active_teardowns import CurrentActiveTeardowns
 from pyfect.cluster._entity_activation import CurrentActivationScope, CurrentRetirementLatch
-from pyfect.cluster._interruptors import acquire_entity, release_entity
 from pyfect.cluster._resource_ref import ResourceRef
 from pyfect.cluster.cluster_error import (
     EntityNotAssignedToRunner,
@@ -227,6 +227,7 @@ class _Activation:
             handler_context = (
                 core.context.add(CurrentAddress, address)
                 .add(CurrentRunnerAddress, options.runner_address)
+                .add(CurrentActiveTeardowns, options.active_teardowns)
                 .add(KeepAliveLatch, activation.keep_alive_latch)
                 .add(CurrentActivationScope, activation.scope)
                 .add(CurrentRetirementLatch, activation.retired)
@@ -486,7 +487,7 @@ class _Activation:
             if core.active_servers.get(address.entity_id) is state:
                 del core.active_servers[address.entity_id]
             activation.close_latches.closing = True
-            acquire_entity(address)
+            core.options.active_teardowns.acquire_entity(address)
             # Resumes its waiters at once, so the closing state is set first.
             activation.retired.open_unsafe()
             core.draining_servers[address.entity_id] = state
@@ -577,10 +578,12 @@ def make_entity(
         yield from suspend(admit).uninterruptible()
         activation = _Activation(core, address, scope)
 
+        teardowns = core.options.active_teardowns
+
         # Finalizers run in reverse, so the mailbox series and the resident
         # mailbox are removed only after the drain finalizer below has ended.
         def remove_resident() -> None:
-            release_entity(address)
+            teardowns.release_entity(address)
             if activation.mailbox_series is not None:
                 activation.mailbox_series.remove()
             core.resident_mailboxes.pop(id(activation.active_requests), None)
@@ -593,7 +596,9 @@ def make_entity(
 
         yield from scope.add_finalizer(lambda _: sync(closed))
         activation.write_ref = yield from ResourceRef.make(
-            scope, activation.acquire_server, address
+            scope,
+            activation.acquire_server,
+            lambda release: teardowns.around_entity(address, release),
         )
         state = EntityState(
             address=address,

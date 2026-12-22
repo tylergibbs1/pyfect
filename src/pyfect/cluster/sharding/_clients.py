@@ -13,7 +13,7 @@ from pyfect import exit as Exit
 from pyfect._concurrency import for_each
 from pyfect._core import Effect, _WithFiber
 from pyfect._fiber import Fiber
-from pyfect.cluster import _interruptors as active_teardown
+from pyfect.cluster._active_teardowns import CurrentActiveTeardowns
 from pyfect.cluster._resource_map import ResourceMap
 from pyfect.cluster.cluster_schema import (
     ClientTracingEnabled,
@@ -51,6 +51,19 @@ class ClientAddress(Tag[EntityAddress], key="effect/cluster/Sharding/ClientAddre
 
 def _respond_discard(_: Reply) -> Effect[None]:
     return _VOID
+
+
+def _is_caller_tearing_down(context: Context[Any]) -> bool:
+    """Whether a request made with ``context`` comes from an entity or singleton that its
+    runner is tearing down."""
+    teardowns = context.get_option(CurrentActiveTeardowns)
+    if teardowns is None:
+        return False
+    caller = context.get_option(CurrentAddress)
+    singleton_shard = context.get_option(SingletonShard)
+    return (caller is not None and teardowns.value.is_active(caller.value)) or (
+        singleton_shard is not None and teardowns.value.is_shard_active(singleton_shard.value)
+    )
 
 
 class Clients:
@@ -196,16 +209,7 @@ class Clients:
                 return _VOID
             # Durable messages ignore interrupts on shutdown or from a shard
             # being reassigned.
-            caller = entry.context.get_option(CurrentAddress)
-            singleton_shard = entry.context.get_option(SingletonShard)
-            transient = (
-                state.is_shutdown
-                or (caller is not None and active_teardown.is_active(caller.value))
-                or (
-                    singleton_shard is not None
-                    and active_teardown.is_shard_active(singleton_shard.value)
-                )
-            )
+            transient = state.is_shutdown or _is_caller_tearing_down(entry.context)
             if transient and entry.message.annotations.get(Persisted):
                 return _VOID
             interrupt = OutgoingEnvelope(
@@ -224,7 +228,7 @@ class Clients:
         def run():
             scope = yield from Scope()
             yield from scope.add_finalizer(
-                lambda _: sync(lambda: active_teardown.release_entity_type(entity.type))
+                lambda _: sync(lambda: state.active_teardowns.release_entity_type(entity.type))
             )
             cores: list[ClientCore] = []
             _, core = yield from make_client_core(
@@ -239,7 +243,7 @@ class Clients:
             )
             cores.append(core)
             yield from scope.add_finalizer(
-                lambda _: sync(lambda: active_teardown.acquire_entity_type(entity.type))
+                lambda _: sync(lambda: state.active_teardowns.acquire_entity_type(entity.type))
             )
 
             def client_for(entity_id: str) -> Any:

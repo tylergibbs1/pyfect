@@ -18,9 +18,6 @@ from pyfect import metric, testing
 from pyfect._fiber import Fiber
 from pyfect.clock import Clock
 from pyfect.cluster import (
-    _interruptors as active_teardown,
-)
-from pyfect.cluster import (
     cluster_metrics,
     message_storage,
     runner_health,
@@ -53,6 +50,7 @@ from pyfect.scope import CloseableScope, Scope
 from . import _cluster_entities as entities
 from ._cluster_entities import TestEntity, test_entity_no_state, test_entity_state_layer
 from ._failover_storage import FailoverState, failover_storage_layer
+from ._sharding_fixtures import active_teardowns
 
 EntityState = entities.TestEntityState
 
@@ -850,11 +848,12 @@ def test_bounds_singleton_teardown_to_interruption_finalization_not_inherited_co
             entity_type=EntityType("singleton-teardown-probe"),
             entity_id=EntityId("probe"),
         )
-        assert active_teardown.is_active(probe), "tracking must remain active through finalization"
+        teardowns = active_teardowns(service)
+        assert teardowns.is_active(probe), "tracking must remain active through finalization"
         yield from finish.succeed(None)
         yield from stopped.wait()
         yield from testing.adjust("10 millis")
-        assert not active_teardown.is_active(probe), "teardown must release its shard tracking"
+        assert not teardowns.is_active(probe), "teardown must release its shard tracking"
 
         # Do not let inherited identity suppress a later explicit
         # cancellation.

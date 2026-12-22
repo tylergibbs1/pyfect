@@ -14,7 +14,6 @@ import pyfect as fx
 from pyfect import testing
 from pyfect.clock import ClockService, current_time_millis
 from pyfect.cluster import (
-    _interruptors,
     message_storage,
     runner_health,
     runner_storage,
@@ -28,40 +27,55 @@ from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.entity_id import EntityId
 from pyfect.cluster.entity_type import EntityType
 from pyfect.cluster.message_storage import MemoryDriver, MemoryDriverService
+from pyfect.cluster.runner_address import RunnerAddress
+from pyfect.cluster.runner_storage import RunnerStorage, RunnerStorageService
 from pyfect.deferred import Deferred
 from pyfect.duration import Duration, days, millis
-from pyfect.exit import Failure
+from pyfect.exit import Failure, Success
+from pyfect.latch import Latch
 from pyfect.layer import Layer
 from pyfect.rpc import make as make_rpc
 from pyfect.scheduler import MaxOpsBeforeYield
+from pyfect.scope import CloseableScope
 
 from . import _cluster_entities as entities
 from ._cluster_entities import TestEntity, test_entity_no_state, test_entity_state_layer
-from ._sharding_fixtures import make_config, test_sharding, unregistered
+from ._sharding_fixtures import active_teardowns, make_config, patched, test_sharding, unregistered
 
 EntityState = entities.TestEntityState
 
 
 class ActiveTeardownCaller(Entity, type="ActiveTeardownCaller"):
     arm = make_rpc("Arm").annotate(Persisted, False)
+    cancel = make_rpc("Cancel").annotate(Persisted, False)
 
 
 @fx.gen
 def _build_active_teardown_caller():
     receiver = yield from TestEntity.client()
-    yield from receiver("nested-target").never().fork_scoped()
+    request = yield from receiver("nested-target").never().fork_scoped()
     c = ActiveTeardownCaller
-    return c.handlers().handle(c.arm)(lambda _: fx.void)
+    return (
+        c.handlers()
+        .handle(c.arm)(lambda _: fx.void)
+        .handle(c.cancel)(lambda _: request.interrupt().as_void())
+    )
 
 
 active_teardown_caller_layer = ActiveTeardownCaller.to_layer_effect(_build_active_teardown_caller)
 
 
-def _active_teardown_sharding(**changes: Any) -> Layer[Any]:
+_teardown_entities = fx.layer.merge(active_teardown_caller_layer, test_entity_no_state)
+
+
+def _active_teardown_sharding(
+    storage: Layer[RunnerStorage] = runner_storage.layer_memory,
+    entity_layer: Layer[Any, Any, Any] = _teardown_entities,
+    **changes: Any,
+) -> Layer[Any]:
     return (
-        fx.layer.merge(active_teardown_caller_layer, test_entity_no_state)
-        .pipe(fx.layer.provide_merge(sharding.layer))
-        .pipe(fx.layer.provide(runner_storage.layer_memory))
+        entity_layer.pipe(fx.layer.provide_merge(sharding.layer))
+        .pipe(fx.layer.provide(storage))
         .pipe(fx.layer.provide(runner_health.layer_noop))
         .pipe(fx.layer.provide_merge(test_entity_state_layer))
         .pipe(fx.layer.provide(runners.layer_noop))
@@ -195,6 +209,85 @@ def test_forwards_replayed_storage_interrupts_that_have_no_local_provenance():
 
 
 @testing.effect
+def test_forwards_an_explicit_child_cancellation_while_another_sharding_instance_shuts_down():
+    """forwards explicit child cancellation while another Sharding instance shuts down
+    (Effect-TS/effect#11968)"""
+    unregistering, release = Latch(), Latch()
+
+    def hold_unregister(storage: RunnerStorageService) -> RunnerStorageService:
+        def unregister(address: RunnerAddress) -> fx.Effect[None, Any]:
+            held = unregistering.open().and_then(release.wait())
+            return held.and_then(storage.unregister(address))
+
+        return patched(storage, unregister=unregister)
+
+    held_storage = fx.layer.effect(RunnerStorage, RunnerStorage().map(hold_unregister)).pipe(
+        fx.layer.provide(runner_storage.layer_memory)
+    )
+
+    @fx.gen
+    def body():
+        state = yield from EntityState()
+        yield from testing.adjust("1 millis")
+        caller = (yield from ActiveTeardownCaller.client())("1")
+        yield from caller.arm()
+        yield from state.envelopes.take()
+
+        # Hold the other instance in teardown for the same caller type.
+        scope = CloseableScope()
+        other = yield from fx.layer.fresh(
+            _active_teardown_sharding(held_storage, active_teardown_caller_layer)
+        ).build_with_scope(scope)
+        yield from ActiveTeardownCaller.client().pipe(fx.provide(other))
+        shutdown = yield from scope.close(Success(None)).fork()
+        yield from unregistering.wait()
+        yield from caller.cancel().ensuring(release.open())
+        yield from shutdown.join()
+
+        yield from testing.adjust("1 millis")
+        assert _journal_interrupts((yield from MemoryDriver())) == 1
+        assert state.interrupts.size_unsafe() == 1
+
+    yield from body.pipe(fx.provide(_active_teardown_sharding()))
+
+
+@testing.effect
+def test_swallows_persisted_interrupts_of_a_torn_down_entity_made_through_another_instance():
+    """pyfect: an entity's teardown is its own runner's, also when the entity calls through
+    the client of another ``Sharding`` instance in the process."""
+
+    @fx.gen
+    def body():
+        # The entity's receiver runs on this instance.
+        driver = yield from MemoryDriver()
+        state = yield from EntityState()
+        receivers = yield from fx.context()
+
+        @fx.gen
+        def build():
+            client = yield from TestEntity.client().pipe(fx.provide(receivers))
+            yield from client("nested-target").never().fork_scoped()
+            return ReapStormEntity.handlers().handle(ReapStormEntity.ping)(lambda _: fx.void)
+
+        @fx.gen
+        def calling():
+            yield from testing.adjust("1 millis")
+            service = yield from sharding.Sharding()
+            yield from (yield from ReapStormEntity.client())("1").ping()
+            yield from state.envelopes.take()
+            yield from _wait_for_idle_reap(service, 0)
+
+        callers = ReapStormEntity.to_layer_effect(build).pipe(
+            fx.layer.provide_merge(unregistered(entity_max_idle_time=millis(1)))
+        )
+        yield from calling.pipe(fx.provide(fx.layer.fresh(callers)))
+        assert _journal_interrupts(driver) == 0
+        assert state.interrupts.size_unsafe() == 0
+
+    yield from body.pipe(fx.provide(test_sharding))
+
+
+@testing.effect
 def test_forwards_interrupts_from_an_external_same_node_caller():
     """forwards interrupts from an external same-node caller"""
 
@@ -231,10 +324,9 @@ def test_forwards_interrupts_from_an_external_same_node_caller_during_entity_tea
 
         fiber = yield from client.never().fork(start_immediately=True)
         yield from testing.adjust("1 millis")
-        _interruptors.acquire_entity(address)
-        yield from fiber.interrupt().ensuring(
-            fx.sync(lambda: _interruptors.release_entity(address))
-        )
+        teardowns = active_teardowns(service)
+        teardowns.acquire_entity(address)
+        yield from fiber.interrupt().ensuring(fx.sync(lambda: teardowns.release_entity(address)))
         yield from testing.adjust("1 millis")
         assert _journal_interrupts(driver) == 1
         assert state.interrupts.size_unsafe() == 1
@@ -250,6 +342,7 @@ def test_returns_registry_size_to_baseline_after_entity_reap_storms():
     def body():
         yield from testing.adjust("1 millis")
         service = yield from sharding.Sharding()
+        teardowns = active_teardowns(service)
         make_client = yield from ReapStormEntity.client()
 
         @fx.fn
@@ -260,7 +353,7 @@ def test_returns_registry_size_to_baseline_after_entity_reap_storms():
             yield from _wait_for_idle_reap(service, 0)
             assert (yield from service.active_entity_count) == 0
             for i in range(20):
-                assert not _interruptors.is_active(
+                assert not teardowns.is_active(
                     _address(service, "ReapStormEntity", str(offset + i))
                 )
 

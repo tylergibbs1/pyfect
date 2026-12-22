@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any, Never
+from typing import Any, Never, cast
 
 import pyfect as fx
 from pyfect import exit as Exit
@@ -23,6 +23,7 @@ from pyfect.cluster import (
     sharding_config,
     snowflake,
 )
+from pyfect.cluster._active_teardowns import ActiveTeardowns
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.entity_id import EntityId
 from pyfect.cluster.envelope import make_request
@@ -80,6 +81,11 @@ restart_storage = fx.layer.merge(
 test_sharding = test_sharding_without_storage.pipe(
     fx.layer.provide_merge(message_storage.layer_memory)
 ).pipe(fx.layer.provide(test_config))
+
+
+def active_teardowns(service: sharding.ShardingService) -> ActiveTeardowns:
+    """The teardowns ``service`` tracks (Effect's ``CurrentActiveTeardowns`` in its tests)."""
+    return cast("Any", service)._state.active_teardowns
 
 
 # --- storage and config variants -------------------------------------------------------------

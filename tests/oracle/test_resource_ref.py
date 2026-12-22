@@ -12,7 +12,7 @@ from typing import Any
 import pyfect as fx
 from pyfect import testing
 from pyfect.cluster import entity_address, shard_id
-from pyfect.cluster._interruptors import is_active
+from pyfect.cluster._active_teardowns import ActiveTeardowns
 from pyfect.cluster._resource_ref import ResourceRef
 from pyfect.cluster.entity_id import EntityId
 from pyfect.cluster.entity_type import EntityType
@@ -200,11 +200,14 @@ def test_no_teardown_leak_when_rebuild_discarded():
     parent = CloseableScope()
     address = _address("resource-ref-discard", "ResourceRefDiscard")
     acquire = _make_acquire()
-    ref = yield from ResourceRef.make(parent, acquire.acquire, address)
+    teardowns = ActiveTeardowns()
+    ref = yield from ResourceRef.make(
+        parent, acquire.acquire, lambda release: teardowns.around_entity(address, release)
+    )
     assert ref.rebuild_unsafe(from_=1) is not None
-    assert not is_active(address)
+    assert not teardowns.is_active(address)
     yield from parent.close(_void)
-    assert not is_active(address)
+    assert not teardowns.is_active(address)
 
 
 @testing.effect
@@ -213,13 +216,16 @@ def test_no_teardown_leak_when_rebuild_interrupted():
     parent = yield from Scope()
     address = _address("resource-ref-interrupt", "ResourceRefInterrupt")
     acquire = _make_acquire(gated_release=(1,))
-    ref = yield from ResourceRef.make(parent, acquire.acquire, address)
+    teardowns = ActiveTeardowns()
+    ref = yield from ResourceRef.make(
+        parent, acquire.acquire, lambda release: teardowns.around_entity(address, release)
+    )
     rebuild = ref.rebuild_unsafe(from_=1)
     assert rebuild is not None
     fiber = yield from rebuild.fork()
     yield from fiber.interrupt()
     yield from acquire.gated_release[1].open.succeed(None)
-    assert not is_active(address)
+    assert not teardowns.is_active(address)
 
 
 @testing.effect

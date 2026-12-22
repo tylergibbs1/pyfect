@@ -18,8 +18,6 @@ from typing import Any, overload
 from pyfect._core import Effect
 from pyfect._fiber import Fiber
 from pyfect._unsubscripted import Unsubscripted
-from pyfect.cluster._interruptors import around_entity
-from pyfect.cluster.entity_address import EntityAddress
 from pyfect.deferred import Deferred
 from pyfect.effect import gen, interrupt, succeed, suspend, sync, void
 from pyfect.exit import Exit, Failure, Success
@@ -56,14 +54,20 @@ class _Closed:
 
 type _State[A] = _Closed | _Ready[A] | _Pending[A] | _Failed[A]
 
+type AroundRelease = Callable[[Effect[None]], Effect[None]]
+
 _INTERRUPTED: Exit[Any, Any] = interrupt_exit()
+
+
+def _unwrapped(release: Effect[None]) -> Effect[None]:
+    return release
 
 
 @dataclass(eq=False, slots=True)
 class ResourceRef[A = Unsubscripted]:
     _release_scope: CloseableScope
     _acquire: Callable[[CloseableScope], Effect[A]]
-    _teardown_address: EntityAddress | None
+    _around_release: AroundRelease
     _state: _State[A] = field(default_factory=_Closed)
 
     @overload
@@ -72,7 +76,7 @@ class ResourceRef[A = Unsubscripted]:
         cls: type[ResourceRef[Unsubscripted]],
         parent: CloseableScope,
         acquire: Callable[[CloseableScope], Effect[B]],
-        teardown_address: EntityAddress | None = None,
+        around_release: AroundRelease = _unwrapped,
     ) -> Effect[ResourceRef[B]]: ...
     @overload
     @classmethod
@@ -80,21 +84,22 @@ class ResourceRef[A = Unsubscripted]:
         cls,
         parent: CloseableScope,
         acquire: Callable[[CloseableScope], Effect[A]],
-        teardown_address: EntityAddress | None = None,
+        around_release: AroundRelease = _unwrapped,
     ) -> Effect[ResourceRef[A]]: ...
     @classmethod
     def make[B](
         cls,
         parent: CloseableScope,
         acquire: Callable[[CloseableScope], Effect[B]],
-        teardown_address: EntityAddress | None = None,
+        around_release: AroundRelease = _unwrapped,
     ) -> Effect[ResourceRef[B]]:
         """A ref holding what ``acquire`` gives (it gets the resource's own
-        scope), closed with ``parent``."""
+        scope), closed with ``parent``. ``around_release`` wraps the release of
+        a resource that was replaced."""
 
         def body() -> Generator[Effect[Any, Any, Any], Any, ResourceRef[B]]:
             release_scope = yield from parent.fork()
-            ref = ResourceRef[B](release_scope, acquire, teardown_address)
+            ref = ResourceRef[B](release_scope, acquire, around_release)
             yield from parent.add_finalizer(ref._close)
             pending = ref._pending(None, Deferred[B]())
             value = yield from acquire(pending.scope)
@@ -237,9 +242,7 @@ class ResourceRef[A = Unsubscripted]:
     def _release(self, scope: CloseableScope) -> Effect[Fiber[None, Any]]:
         """Close ``scope`` in the background (a stalled release must not
         block a rebuild)."""
-        close = scope.close(Success(None))
-        if self._teardown_address is not None:
-            close = around_entity(self._teardown_address, close)
+        close = self._around_release(scope.close(Success(None)))
         return fork_in(close, self._release_scope, start_immediately=True)
 
     def _close(self, exit: Exit[Any, Any]) -> Effect[None]:
