@@ -7,8 +7,10 @@ back to the calling runner. (Effect's own RunnerServer tests need
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
+
+import pytest
 
 import pyfect as fx
 from pyfect import exit as Exit
@@ -20,6 +22,7 @@ from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.entity_id import EntityId
 from pyfect.cluster.entity_type import EntityType
 from pyfect.cluster.message import Incoming, IncomingEnvelope, IncomingRequest
+from pyfect.cluster.message_storage import MessageStorage
 from pyfect.cluster.reply import Chunk, ReplyWithContext, WithExit
 from pyfect.cluster.runners import Rpcs
 from pyfect.cluster.shard_id import ShardId
@@ -82,13 +85,13 @@ def _protocol() -> fx.Effect[ServerProtocolService]:
     return Queue[int, Any].unbounded().map(make)
 
 
-def _layer(sharding: _Sharding) -> Layer[HandlersFor[Rpcs] | Generator]:
+def _layer(sharding: _Sharding) -> Layer[HandlersFor[Rpcs] | Generator | MessageStorage]:
     return (
         runner_server.layer_handlers.pipe(
             fx.layer.provide(fx.layer.effect(ServerProtocol, _protocol()))
         )
         .pipe(fx.layer.provide(fx.layer.succeed(Sharding, cast("ShardingService", sharding))))
-        .pipe(fx.layer.provide(message_storage.layer_noop))
+        .pipe(fx.layer.provide_merge(message_storage.layer_noop))
         .pipe(fx.layer.provide_merge(snowflake.layer_generator))
     )
 
@@ -332,5 +335,32 @@ def test_a_persisted_stream_is_notified_and_streams_its_replies():
         replies = yield from client.stream({"request": request, "persisted": True}).run_collect()
         assert [reply["_tag"] for reply in replies] == ["Chunk", "WithExit"]
         assert sharding.sent == []
+
+    yield from fx.scoped(body).pipe(fx.provide(_layer(sharding)))
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@testing.effect
+def test_a_persisted_request_hears_the_replies_saved_while_it_is_notified(streamed: bool):
+    """An entity can save its first reply before the notify that woke it returns: a database
+    answers on its own thread, before anything else gets a turn on this one. A chunk nobody
+    heard is never acknowledged, so its stream hung for good."""
+    sharding = _Sharding()
+
+    @fx.gen
+    def body():
+        ids = yield from Generator()
+        storage = yield from MessageStorage()
+        answer = _count_answer(ids, 1) if streamed else _reply_with(Double, 42, ids)
+        sharding.answer = lambda message: answer(replace(message, respond=storage.save_reply))
+        client = yield from make_client(Rpcs)
+        request = _request(ids.next_unsafe(), "Count" if streamed else "Double")
+        call = {"request": request, "persisted": True}
+        if streamed:
+            replies = yield from client.stream(call).run_collect()
+            assert [reply["_tag"] for reply in replies] == ["Chunk", "WithExit"]
+        else:
+            encoded = yield from client.effect(call)
+            assert cast("dict[str, Any]", encoded)["_tag"] == "WithExit"
 
     yield from fx.scoped(body).pipe(fx.provide(_layer(sharding)))

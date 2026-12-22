@@ -210,7 +210,7 @@ class _Handlers:
                     return queue.fail_cause(cause).as_void()
 
                 handler = self.storage.register_reply_handler(message).on_error(failed)
-                yield from fork_scoped(handler)
+                yield from fork_scoped(handler, start_immediately=True)
                 yield from self.sharding.notify(message, wait_until_read=True)
             else:
                 yield from self.sharding.send(message)
