@@ -151,29 +151,47 @@ def collect_bracket_path_entries[A](
     """A tree flattened to bracket-path entries (Effect's
     ``collectBracketPathEntries``): a list of leaves repeats its key, any
     other list indexes ``key[i]``, a mapping ``key[k]``; values that are
-    neither leaves nor containers are dropped."""
+    neither leaves nor containers are dropped. A container inside itself is a
+    ``TypeError`` naming the path (``Circular reference at user[self]``)."""
 
     def collect(tree: Mapping[str, object]) -> list[tuple[str, A]]:
-        entries: list[tuple[str, A]] = []
+        found = _BracketEntries(is_leaf, tree)
         for key, value in tree.items():
-            _append_bracket_entries(is_leaf, entries, key, value)
-        return entries
+            found.append(key, value)
+        return found.entries
 
     return collect
 
 
-def _append_bracket_entries[A](
-    is_leaf: Callable[[object], TypeIs[A]], entries: list[tuple[str, A]], key: str, value: object
-) -> None:
-    if is_leaf(value):
-        entries.append((key, value))
-    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        items = cast("Sequence[object]", value)
-        if all(is_leaf(item) for item in items):
-            entries.extend((key, cast("A", item)) for item in items)
-        else:
-            for i, item in enumerate(items):
-                _append_bracket_entries(is_leaf, entries, f"{key}[{i}]", item)
-    elif isinstance(value, Mapping):
-        for k, v in cast("Mapping[object, object]", value).items():
-            _append_bracket_entries(is_leaf, entries, f"{key}[{k}]", v)
+class _BracketEntries[A]:
+    """``collect_bracket_path_entries`` over one tree."""
+
+    __slots__ = ("ancestors", "entries", "is_leaf")
+
+    def __init__(self, is_leaf: Callable[[object], TypeIs[A]], tree: Mapping[str, object]) -> None:
+        self.is_leaf = is_leaf
+        self.ancestors = {id(tree)}
+        self.entries: list[tuple[str, A]] = []
+
+    def append(self, key: str, value: object) -> None:
+        if self.is_leaf(value):
+            self.entries.append((key, value))
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            items = cast("Sequence[object]", value)
+            if all(self.is_leaf(item) for item in items):
+                self.entries.extend((key, cast("A", item)) for item in items)
+            else:
+                self.children(key, items, enumerate(items))
+        elif isinstance(value, Mapping):
+            fields = cast("Mapping[object, object]", value)
+            self.children(key, fields, fields.items())
+
+    def children(
+        self, key: str, container: object, members: Iterable[tuple[object, object]]
+    ) -> None:
+        if id(container) in self.ancestors:
+            raise TypeError(f"Circular reference at {key}")
+        self.ancestors.add(id(container))
+        for name, member in members:
+            self.append(f"{key}[{name}]", member)
+        self.ancestors.discard(id(container))
