@@ -139,7 +139,7 @@ class _LocalRunners:
     # --- persisting ------------------------------------------------------------------------
 
     def _notify_with[E](
-        self, message: Outgoing, after_persist: _AfterPersist[E]
+        self, message: Outgoing, after_persist: _AfterPersist[E], *, discard: bool
     ) -> Effect[None, E | PersistenceError]:
         """Save a persisted message, then ``after_persist(message,
         is_duplicate)``; a duplicate request is resumed under its original
@@ -168,7 +168,10 @@ class _LocalRunners:
             request_id = request.envelope.request_id
             if isinstance(last, WithExit):
                 return request.respond(last.with_request_id(request_id))
-            self._rewrites[request_id] = result.original_id
+            # Only a caller awaiting replies sends more envelopes for its request, and
+            # only its final reply removes the rewrite.
+            if not discard:
+                self._rewrites[request_id] = result.original_id
 
             def respond(reply: Reply) -> Effect[None]:
                 if isinstance(reply, WithExit):
@@ -316,7 +319,7 @@ class _LocalRunners:
                     )
                 )
 
-            yield from self._notify_with(message, after)
+            yield from self._notify_with(message, after, discard=False)
 
         return scoped(run)
 
@@ -409,7 +412,7 @@ class _LocalRunners:
                 self._reply_from_storage(saved)
             )
 
-        return self._notify_with(message, after)
+        return self._notify_with(message, after, discard=discard)
 
     def notify_local(
         self,
@@ -443,7 +446,7 @@ class _LocalRunners:
             )
             return notify_entity(saved).and_then(reply)
 
-        return self._notify_with(message, after)
+        return self._notify_with(message, after, discard=discard)
 
     def _start(self, poll_interval: Duration) -> Effect[None]:
         if self._storage is NOOP:

@@ -25,10 +25,17 @@ from pyfect.cluster.entity import Entity
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.entity_id import EntityId
 from pyfect.cluster.entity_type import EntityType
-from pyfect.cluster.message import IncomingLocal, IncomingRequestLocal, OutgoingRequest, serialize
+from pyfect.cluster.message import (
+    IncomingLocal,
+    IncomingRequestLocal,
+    OutgoingEnvelope,
+    OutgoingRequest,
+    serialize,
+)
 from pyfect.cluster.message_storage import (
     MessageStorage,
     MessageStorageService,
+    SaveDuplicate,
     SaveResult,
     StorageBase,
     layer_memory,
@@ -538,6 +545,50 @@ def test_persisted_notification_transport_failures_are_ignored():
         yield from runners.notify(runner_address, message, discard=True)
 
     yield from body.pipe(fx.provide(_layer_runners(_layer_fake_protocol(_fail_transport))))
+
+
+@testing.effect
+def test_rewrites_interrupt_ids_only_for_persisted_duplicates_awaiting_replies():
+    """rewrites interrupt IDs only for persisted duplicates awaiting replies
+    (Effect-TS/effect#11876)"""
+    original_id = Snowflake(1)
+    interrupts: list[Snowflake] = []
+
+    def wrap(storage: MessageStorageService) -> MessageStorageService:
+        def save_request(_: OutgoingRequest) -> fx.Effect[SaveResult]:
+            return fx.succeed(SaveDuplicate(original_id=original_id, last_received_reply=None))
+
+        def save_envelope(message: OutgoingEnvelope) -> fx.Effect[None]:
+            return fx.sync(lambda: interrupts.append(message.envelope.request_id))
+
+        return _wrap(storage, save_request=save_request, save_envelope=save_envelope)
+
+    @fx.gen
+    def body():
+        runners = yield from Runners()
+        snowflakes = yield from Generator()
+
+        def request() -> OutgoingRequest:
+            return _make_outgoing_request(TestRpcPersisted, snowflakes.next_unsafe(), _ignore)
+
+        local, remote, waiting = request(), request(), request()
+        yield from runners.notify_local(local, notify=_no_notify, discard=True)
+        yield from runners.notify(runner_address, remote, discard=True)
+        yield from fork_scoped(runners.notify_local(waiting, notify=_no_notify, discard=False))
+        yield from testing.adjust("0 millis")
+
+        for sent in (local.envelope, remote.envelope, waiting.envelope):
+            interrupt = envelope.Interrupt(
+                id=snowflakes.next_unsafe(), address=sent.address, request_id=sent.request_id
+            )
+            yield from runners.notify_local(
+                OutgoingEnvelope(envelope=interrupt, rpc=TestRpcPersisted),
+                notify=_no_notify,
+                discard=True,
+            )
+        assert interrupts == [local.envelope.request_id, remote.envelope.request_id, original_id]
+
+    yield from fx.scoped(body).pipe(fx.provide(_layer_local_runners(wrap)))
 
 
 @testing.effect
