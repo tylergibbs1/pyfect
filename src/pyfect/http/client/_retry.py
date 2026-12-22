@@ -7,7 +7,7 @@ from typing import Any
 
 from pyfect.duration import Duration, from_input_unsafe, millis, to_millis
 from pyfect.duration import Input as DurationInput
-from pyfect.effect import Effect
+from pyfect.effect import Effect, from_result
 from pyfect.errors import TimeoutException
 from pyfect.http.client._service import RetryOn
 from pyfect.http.error import HttpClientError, StatusCodeError, TransportError
@@ -15,7 +15,7 @@ from pyfect.http.headers import parse_retry_after, retry_after_delay
 from pyfect.http.response import HttpClientResponse
 from pyfect.persistence.rate_limiter._store import clamp_adaptive_millis
 from pyfect.pull import Pull
-from pyfect.result import Ok
+from pyfect.result import Err, Ok, Result
 from pyfect.schedule import Schedule, forever
 from pyfect.schedule._model import InputMetadata, StepFn, from_step, to_step
 
@@ -109,22 +109,32 @@ def retry_transient(
     while_: Callable[[Any], bool] | None,
     times: int | None,
 ) -> Callable[[Effect[HttpClientResponse, Any, Any]], Effect[HttpClientResponse, Any, Any]]:
-    policy = with_retry_after(forever if schedule is None else schedule)
-    extra = while_
+    policy = _of_outcome(with_retry_after(forever if schedule is None else schedule))
 
-    def retry_while(error: object) -> bool:
-        return is_transient_error(error) or (extra is not None and extra(error))
+    def is_transient(outcome: Result[HttpClientResponse, Any]) -> bool:
+        match outcome:
+            case Ok(response):
+                return retry_on != "errors-only" and is_transient_response(response)
+            case Err(error):
+                return retry_on != "response-only" and (
+                    is_transient_error(error) or (while_ is not None and while_(error))
+                )
 
-    def apply(
-        sending: Effect[HttpClientResponse, Any, Any],
-    ) -> Effect[HttpClientResponse, Any, Any]:
-        if retry_on != "errors-only":
-            sending = sending.repeat(schedule=policy, times=times, while_=is_transient_response)
-        if retry_on != "response-only":
-            sending = sending.retry(schedule=policy, times=times, while_=retry_while)
-        return sending
+    # One loop over both outcomes, so responses and errors share ``times`` and the schedule.
+    return lambda sending: (
+        sending.result()
+        .repeat(schedule=policy, times=times, while_=is_transient)
+        .flat_map(from_result)
+    )
 
-    return apply
+
+def _of_outcome[O, E, R](schedule: Schedule[O, Any, E, R]) -> Schedule[O, Any, E, R]:
+    """``schedule``, reading the response or the error in each ``Result``."""
+
+    def read(step: StepFn[O, Any, E, R]) -> StepFn[O, Any, E, R]:
+        return lambda now, outcome: step(now, outcome.merge())
+
+    return from_step(to_step(schedule).map(read))
 
 
 __all__ = [

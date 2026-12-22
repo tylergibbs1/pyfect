@@ -312,8 +312,10 @@ class HttpClientService[E, R = Never]:
     ) -> HttpClientService[Any, Any]:
         """Retry transient failures (timeouts, transport errors, 408, 429,
         500, 502, 503 and 504 statuses) and repeat on transient responses, waiting at least
-        each response's ``Retry-After``. ``retry_on`` limits it to errors
-        or to responses; ``while_`` adds errors to retry."""
+        each response's ``Retry-After``. ``times`` and the schedule count every retry of a
+        call, whichever outcome led to it, and the last attempt's response or error is
+        returned. ``retry_on`` limits it to errors or to responses; ``while_`` adds errors
+        to retry."""
         from pyfect.http.client._retry import retry_transient
 
         return self._on_response(

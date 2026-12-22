@@ -182,9 +182,11 @@ shuts down only the writing half, so the child can still answer on it.
 An `HttpClient` is a value: methods like `filter_status_ok`, `retry_transient` and `transform`
 each give back a new client. `retry_transient` retries timeouts, transport errors and the
 statuses worth retrying (408, 429, 500, 502, 503 and 504), and waits at least as long as a
-response's `Retry-After` asks. `timeout` fails a request that gets no response in time with a
-`TransportError` (so `retry_transient` retries it); applied before `retry_transient` each
-attempt gets its own budget, applied after it the budget covers every attempt.
+response's `Retry-After` asks. Its `times` and schedule count every retry of a call, after an
+error or a response, and the last attempt's outcome is the call's. `timeout` fails a request
+that gets no response in time with a `TransportError` (so `retry_transient` retries it);
+applied before `retry_transient` each attempt gets its own budget, applied after it the budget
+covers every attempt.
 `client.is_transient_error` and `client.is_transient_response` classify failures the same way
 for a policy of your own. `response.schema_body_json` decodes the body with a
 [schema](/docs/schema), so a payload of the wrong shape fails with a `SchemaError`.
