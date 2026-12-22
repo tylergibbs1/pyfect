@@ -48,7 +48,12 @@ from ._cluster_entities import (
     TestEntity,
     User,
 )
-from ._sharding_fixtures import test_config, test_sharding_without_storage, update_storage
+from ._sharding_fixtures import (
+    rollback_memory_storage,
+    test_config,
+    test_sharding_without_storage,
+    update_storage,
+)
 
 EntityState = entities.TestEntityState
 
@@ -67,53 +72,6 @@ def _updated_memory(
     """The memory storage passed through ``update`` (Effect's
     ``Layer.updateService`` over ``MessageStorage.layerMemory``)."""
     return update_storage(update).pipe(fx.layer.provide(message_storage.layer_memory))
-
-
-type Wrap = Callable[[fx.Effect[Any, Any, Any], int], fx.Effect[Any, Any, Any]]
-
-
-class _RollbackEncoded(MemoryEncoded):
-    """Memory storage that discards replies saved inside a failed
-    transaction, like a SQL rollback. ``wrap`` runs around each transaction
-    with its 1-based attempt."""
-
-    def __init__(self, clock: Any, wrap: Wrap) -> None:
-        super().__init__(clock)
-        self._wrap = wrap
-        self._attempts = 0
-        self._saved: list[Snowflake] = []
-
-    def with_transaction[A, E, R](self, effect: fx.Effect[A, E, R], /) -> fx.Effect[A, E, R]:
-        def attempt() -> fx.Effect[A, E, R]:
-            self._attempts += 1
-            return self._wrap(
-                super(_RollbackEncoded, self).with_transaction(effect), self._attempts
-            )
-
-        def settle(exit: Exit.Exit[A, E]) -> fx.Effect[None]:
-            rolled_back, self._saved = self._saved, []
-            if isinstance(exit, Exit.Success):
-                return fx.void
-            return fx.for_each(rolled_back, lambda id_: self.clear_replies(id_).or_die()).as_void()
-
-        return fx.suspend(attempt).on_exit(settle)
-
-    def save_reply(self, reply: ReplyEncoded, /) -> fx.Effect[None, Any]:
-        def save(in_transaction: bool) -> fx.Effect[None, Any]:
-            if in_transaction:
-                self._saved.append(Snowflake(int(reply["requestId"])))
-            return super(_RollbackEncoded, self).save_reply(reply)
-
-        return MemoryTransaction().flat_map(save)
-
-
-def _rollback_memory_storage(wrap: Wrap) -> Layer[MessageStorage, Never, Any]:
-    @fx.gen
-    def make():
-        clock = yield from Clock()
-        return (yield from make_encoded(_RollbackEncoded(clock, wrap)))
-
-    return fx.layer.effect(MessageStorage, make).pipe(fx.layer.provide(snowflake.layer_generator))
 
 
 @testing.effect
@@ -284,7 +242,7 @@ def test_with_transaction_delivers_a_success_only_after_commit():
         yield from commit.open()
         assert (yield from result.join()) is True
 
-    yield from body.pipe(fx.provide(_with_storage(_rollback_memory_storage(wrap))))
+    yield from body.pipe(fx.provide(_with_storage(rollback_memory_storage(wrap))))
 
 
 @testing.effect
@@ -311,7 +269,7 @@ def test_with_transaction_replays_the_request_without_replying_when_commit_dies(
         yield from testing.adjust("5 seconds")
         assert (yield from result.join()) == (True, 2)
 
-    yield from body.pipe(fx.provide(_with_storage(_rollback_memory_storage(wrap))))
+    yield from body.pipe(fx.provide(_with_storage(rollback_memory_storage(wrap))))
 
 
 @testing.effect
@@ -339,7 +297,7 @@ def test_with_transaction_replays_the_request_without_replying_when_rollback_die
         yield from testing.adjust("5 seconds")
         assert (yield from result.join()) == ("BoomError", 2)
 
-    yield from body.pipe(fx.provide(_with_storage(_rollback_memory_storage(wrap))))
+    yield from body.pipe(fx.provide(_with_storage(rollback_memory_storage(wrap))))
 
 
 @testing.effect

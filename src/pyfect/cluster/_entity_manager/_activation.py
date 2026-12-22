@@ -12,6 +12,7 @@ from pyfect import cause as Cause
 from pyfect import exit as Exit
 from pyfect._concurrency import for_each
 from pyfect._core import Effect, _Locally
+from pyfect._fiber import Fiber
 from pyfect.cluster import _cluster_abandon, cluster_metrics
 from pyfect.cluster._entity_activation import CurrentActivationScope, CurrentRetirementLatch
 from pyfect.cluster._interruptors import acquire_entity, release_entity
@@ -29,7 +30,7 @@ from pyfect.cluster.entity._services import CurrentAddress, CurrentRunnerAddress
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.reply import Chunk
 from pyfect.cluster.snowflake import Snowflake
-from pyfect.effect import fail, fail_cause, gen, interrupt, succeed, suspend, sync
+from pyfect.effect import fail, fail_cause, gen, interrupt, succeed, suspend, sync, with_fiber
 from pyfect.latch import Latch
 from pyfect.logger import CurrentLogAnnotations, log_error
 from pyfect.metric import Registration, register_unsafe
@@ -238,6 +239,23 @@ class _Activation:
                 restarting = set_context(activation.restart(cause, rebuild), handler_context)
                 return fork_in(restarting, core.manager_scope).as_void()
 
+            def once_exited(then: Effect[None]) -> Effect[None]:
+                """Fork ``then`` to run once the current fiber, a request's, has
+                exited: until then the server tracks the request's id, and
+                drops a request written with it. ``then`` does not inherit
+                the request's transaction context."""
+
+                def fork(fiber: Fiber[Any, Any]) -> Effect[None]:
+                    waiting = set_context(fiber.await_exit().and_then(then), handler_context)
+                    return fork_in(waiting, handler_scope).as_void()
+
+                return with_fiber(fork)
+
+            def write_again(request: RequestEntry) -> Effect[None]:
+                return servers[0].write(
+                    0, request_envelope(request), core.request_write_options(request)
+                )
+
             def on_exit(response: rpc_message.ResponseExit) -> Effect[None]:
                 request_id = Snowflake(int(response.request_id))
                 request = activation.active_requests.get(request_id)
@@ -269,10 +287,7 @@ class _Activation:
                     # An uninterruptible request ignores the interrupt and runs again.
                     if is_uninterruptible_for_server(request.message.annotations):
                         request.sent_exit = False
-                        again = servers[0].write(
-                            0, request_envelope(request), core.request_write_options(request)
-                        )
-                        return fork_in(set_context(again, handler_context), handler_scope).as_void()
+                        return once_exited(write_again(request))
 
                 return ExitReply(
                     activation=activation,

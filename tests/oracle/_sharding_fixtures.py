@@ -11,7 +11,9 @@ from dataclasses import replace
 from typing import Any, Never
 
 import pyfect as fx
+from pyfect import exit as Exit
 from pyfect import metric
+from pyfect.clock import Clock, ClockService
 from pyfect.cluster import (
     message_storage,
     runner_health,
@@ -19,13 +21,24 @@ from pyfect.cluster import (
     runners,
     sharding,
     sharding_config,
+    snowflake,
 )
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.entity_id import EntityId
 from pyfect.cluster.envelope import make_request
 from pyfect.cluster.message import OutgoingRequest
-from pyfect.cluster.message_storage import MessageStorage, MessageStorageService
+from pyfect.cluster.message_storage import (
+    MemoryDriver,
+    MemoryDriverService,
+    MemoryEncoded,
+    MemoryTransaction,
+    MessageStorage,
+    MessageStorageService,
+    make_encoded,
+)
+from pyfect.cluster.reply import Encoded as ReplyEncoded
 from pyfect.cluster.sharding_config import ShardingConfig
+from pyfect.cluster.snowflake import Snowflake
 from pyfect.context import Context
 from pyfect.duration import millis
 
@@ -180,3 +193,56 @@ def save_get_user_request(entity_id: str, id: int):
             respond=lambda _: fx.void,
         )
     )
+
+
+# --- a transactional memory storage ------------------------------------------------------------
+
+type TransactionWrap = Callable[[fx.Effect[Any, Any, Any], int], fx.Effect[Any, Any, Any]]
+"""Runs around each transaction of a ``RollbackEncoded``, given its 1-based attempt."""
+
+
+class RollbackEncoded(MemoryEncoded):
+    """Memory storage that discards replies saved inside a failed
+    transaction, like a SQL rollback."""
+
+    def __init__(self, clock: ClockService, wrap: TransactionWrap) -> None:
+        super().__init__(clock)
+        self._wrap = wrap
+        self._attempts = 0
+        self._saved: list[Snowflake] = []
+
+    def with_transaction[A, E, R](self, effect: fx.Effect[A, E, R], /) -> fx.Effect[A, E, R]:
+        def attempt() -> fx.Effect[A, E, R]:
+            self._attempts += 1
+            return self._wrap(super(RollbackEncoded, self).with_transaction(effect), self._attempts)
+
+        def settle(exit: Exit.Exit[A, E]) -> fx.Effect[None]:
+            rolled_back, self._saved = self._saved, []
+            if isinstance(exit, Exit.Success):
+                return fx.void
+            return fx.for_each(rolled_back, lambda id_: self.clear_replies(id_).or_die()).as_void()
+
+        return fx.suspend(attempt).on_exit(settle)
+
+    def save_reply(self, reply: ReplyEncoded, /) -> fx.Effect[None, Any]:
+        def save(in_transaction: bool) -> fx.Effect[None, Any]:
+            if in_transaction:
+                self._saved.append(Snowflake(int(reply["requestId"])))
+            return super(RollbackEncoded, self).save_reply(reply)
+
+        return MemoryTransaction().flat_map(save)
+
+
+def rollback_memory_storage(
+    wrap: TransactionWrap,
+) -> fx.Layer[MessageStorage | MemoryDriver]:
+    """Effect's ``RollbackMemoryStorage``, with its driver."""
+
+    @fx.gen
+    def make():
+        encoded = RollbackEncoded((yield from Clock()), wrap)
+        return MemoryDriverService((yield from make_encoded(encoded)), encoded)
+
+    driver = fx.layer.effect(MemoryDriver, make).pipe(fx.layer.provide(snowflake.layer_generator))
+    storage = fx.layer.effect(MessageStorage, MemoryDriver().map(lambda found: found.storage))
+    return storage.pipe(fx.layer.provide_merge(driver))
