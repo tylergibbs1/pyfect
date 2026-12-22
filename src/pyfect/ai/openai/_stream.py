@@ -31,6 +31,7 @@ from pyfect.ai.openai._response import (
     escape_json_delta,
     finish,
     function_params,
+    has_application_call,
     item_metadata,
     mcp_call,
     mcp_result,
@@ -142,7 +143,14 @@ class _Stream:
         handler = _EVENTS.get(event["type"])
         if handler is None:
             return fx.succeed([])
-        return fx.gen(lambda: handler(self, event))
+        return fx.gen(lambda: self._handled(handler, event))
+
+    def _handled(
+        self, handler: Callable[[_Stream, Any], Gen[list[Part]]], event: W.ResponseStreamEvent
+    ) -> Gen[list[Part]]:
+        parts = yield from handler(self, event)
+        self.has_tool_calls = self.has_tool_calls or has_application_call(parts)
+        return parts
 
     def created(self, event: Any) -> Gen[list[Part]]:
         yield from ()
@@ -207,7 +215,6 @@ class _Stream:
         call = self.tool_calls.get(event["output_index"])
         if call is None or call.function_emitted is not False:
             return []
-        self.has_tool_calls = True
         params = yield from function_params(
             self.options, self.strict, call.name, event["arguments"], "makeStreamResponse"
         )
@@ -572,7 +579,6 @@ def _done_function(state: _Stream, index: int, item: Any) -> Gen[list[Part]]:
     call = state.tool_calls.pop(index, None)
     if call is not None and call.function_emitted:
         return []
-    state.has_tool_calls = True
     name = item["name"]
     params = yield from function_params(
         state.options, state.strict, name, item["arguments"], "makeStreamResponse"

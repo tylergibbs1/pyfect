@@ -51,6 +51,12 @@ def resolve_finish_reason(reason: object, has_tool_calls: bool) -> FinishReason:
     return resolved
 
 
+def has_application_call(parts: list[Part]) -> bool:
+    """Whether the application has a call among ``parts`` to run: of a tool of its own, or of
+    one that OpenAI defines and leaves to it (``apply_patch``, ``shell``)."""
+    return any(part["type"] == "tool-call" and not part.get("providerExecuted") for part in parts)
+
+
 def escape_json_delta(delta: str) -> str:
     """``delta`` as the inside of a JSON string."""
     return P.dumps(delta)[1:-1]
@@ -310,7 +316,6 @@ class _Output:
         self.names = names
         self.ids = ids
         self.approvals = approval_request_ids(options.prompt)
-        self.has_tool_calls = False
 
     def item(self, item: W.OutputItem) -> Gen[list[Part]]:
         handler = _OUTPUT.get(item["type"])
@@ -358,7 +363,6 @@ class _Output:
         )
 
     def function_call(self, item: W.OutputItem) -> Gen[list[Part]]:
-        self.has_tool_calls = True
         name = item["name"]
         params = yield from function_params(
             self.options, self.strict, name, item["arguments"], "makeResponse"
@@ -524,7 +528,7 @@ def _make_response(
     for item in raw["output"]:
         parts.extend((yield from output.item(item)))
     reason = P.obj(raw.get("incomplete_details")).get("reason")
-    parts.append(finish(raw, response, resolve_finish_reason(reason, output.has_tool_calls)))
+    parts.append(finish(raw, response, resolve_finish_reason(reason, has_application_call(parts))))
     return parts
 
 
