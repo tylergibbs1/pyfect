@@ -555,14 +555,15 @@ def test_record_config_lists_array_index_keys_first():
     assert list(fx.run_blocking(read.or_die())) == ["2", "10", "b", "a"]
 
 
-def test_a_rounded_zone_offset_is_kept_when_read_back():
-    # Node: makeZonedFromString keeps the written +05:21: -2209008060000, 00:00:10 on the wall
+def test_a_rounded_zone_offset_is_read_back_as_the_zones_exact_one():
+    # Effect-TS/effect#12006: +05:21 stands for Kolkata's +05:21:10. Effect 4.2.1 kept the
+    # written offset: -2209008060000, 00:00:10 on the wall.
     from pyfect import date_time
 
     read = date_time.make_zoned_from_string("1900-01-01T00:00:00.000+05:21[Asia/Kolkata]")
     assert read is not None
-    assert read.timestamp() == -2209008060.0
-    assert (read.minute, read.second) == (0, 10)
+    assert read.timestamp() == -2209008070.0
+    assert (read.minute, read.second) == (0, 0)
 
 
 class _Prefix(fx.Tag[int], key="section4/Prefix"):

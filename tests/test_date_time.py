@@ -9,6 +9,7 @@ import pytest
 
 import pyfect as fx
 from pyfect import date_time, testing
+from pyfect import schema as S
 
 NEW_YORK = ZoneInfo("America/New_York")
 
@@ -121,6 +122,47 @@ def test_zone_strings_that_do_not_parse_give_none():
     assert date_time.make_zoned_from_string("2024-07-21T20:12:34") is None
     assert date_time.make_zoned_from_string("2024-07-21T20:12:34+12:00[Mars/Olympus]") is None
     assert date_time.make_zoned_from_string("not a date+12:00") is None
+
+
+@pytest.mark.parametrize(
+    ("zone", "instant"),
+    [
+        # Kolkata was at +05:21:10 until 1905-12-31T18:38:50Z, written as +05:21. Read
+        # literally, the second instant lands after the switch to +05:30.
+        ("Asia/Kolkata", "1900-01-01T00:00:00.000Z"),
+        ("Asia/Kolkata", "1905-12-31T18:38:49.000Z"),
+        # Monrovia was at -00:44:30 until 1972-01-07T00:44:30Z, the last such offset.
+        ("Africa/Monrovia", "1972-01-07T00:44:29.000Z"),
+    ],
+)
+def test_a_named_zone_offset_with_seconds_round_trips(zone: str, instant: str):
+    """Effect DateTime.test.ts: roundtrips a named zone offset with seconds
+    (Effect-TS/effect#12006)."""
+    named = date_time.zone_named(zone)
+    assert named is not None
+    dt = datetime.fromisoformat(instant).astimezone(named)
+    text = date_time.format_iso_zoned(dt)
+    assert date_time.make_zoned_from_string(text) == dt
+    assert S.decode_unknown_sync(S.DateTimeZonedFromString)(text) == dt
+
+
+def test_an_offset_that_is_not_the_named_zones_is_honored():
+    """Effect DateTime.test.ts: honors an explicit offset that differs from the named zone
+    (Effect-TS/effect#12006)."""
+    read = date_time.make_zoned_from_string("1900-01-01T05:30:00.000+05:30[Asia/Kolkata]")
+    assert read == datetime(1900, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("text", "instant"),
+    [
+        # The zone's wall clock, or the instant, would be before year 1.
+        ("0001-01-01T00:00:00.000Z[America/New_York]", None),
+        ("0001-01-01T05:53:00.000+05:53[Asia/Kolkata]", datetime(1, 1, 1, tzinfo=UTC)),
+    ],
+)
+def test_a_zoned_string_at_the_start_of_time_does_not_raise(text: str, instant: datetime | None):
+    assert date_time.make_zoned_from_string(text) == instant
 
 
 def test_format_iso_zoned_names_only_named_zones():

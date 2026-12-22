@@ -151,14 +151,17 @@ def _offset_to_the_minute(offset: timedelta) -> timedelta:
 @example(datetime(500, 6, 1, 12, tzinfo=UTC), timezone(timedelta(hours=5, minutes=30)))
 @example(datetime(500, 6, 1, 12, tzinfo=UTC), ZoneInfo("Europe/Berlin"))
 def test_a_zoned_string_parses_back_to_its_instant_and_zone(dt: datetime, zone: Any):
-    """The wall clock is written to the millisecond and the offset to the minute, so the
-    instant comes back shifted by what rounding the offset dropped: nothing, but for a
-    zone's local mean time before standard time (Berlin's +00:53:28), as in Effect."""
+    """The wall clock is written to the millisecond and the offset to the minute. What is
+    read back has both, its offset being the zone's exact one (Berlin's old +00:53:28 for
+    +00:53), so it is the same instant. Only where a zone changed between two offsets that
+    round alike (Anchorage in 1900) does one string stand for two instants."""
     zoned = dt.astimezone(zone)
     offset = zoned.utcoffset() or timedelta()
     parsed = date_time.make_zoned_from_string(date_time.format_iso_zoned(zoned))
     assert parsed is not None
-    assert parsed == zoned + (offset - _offset_to_the_minute(offset))
+    assert parsed.replace(tzinfo=None) == zoned.replace(tzinfo=None)
+    read = parsed.utcoffset() or timedelta()
+    assert _offset_to_the_minute(read) == _offset_to_the_minute(offset)
     if isinstance(zone, ZoneInfo):
         # Read back under the id written, equal to ICU's resolved zone, as in Effect 4.1.4.
         named = date_time.zone_named(zone.key)
