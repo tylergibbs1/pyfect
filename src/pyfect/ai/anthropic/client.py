@@ -10,9 +10,12 @@ spans) and ``anthropic-version`` headers::
     )
 
 Every failure is an ``AiError``: a status maps to its reason (a 429 to a
-``RateLimitError`` with its ``Retry-After``), a malformed body to an
-``InvalidResponseError``. ``create_message_stream`` streams the events of
-a message until ``message_stop``.
+``RateLimitError`` with its ``Retry-After``, a 402 to a
+``QuotaExhaustedError``), a malformed body to an ``InvalidResponseError``.
+A 429 for a reached monthly spend limit, which a retry does not help, has
+``"enforced_spend_limit_reached"`` as ``metadata["anthropic"]["errorCode"]``.
+``create_message_stream`` streams the events of a message until
+``message_stop``.
 """
 
 from __future__ import annotations

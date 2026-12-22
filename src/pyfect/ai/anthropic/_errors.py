@@ -17,6 +17,7 @@ from pyfect.ai.ai_error import (
     HttpContext,
     InternalProviderError,
     InvalidRequestError,
+    QuotaExhaustedError,
     RateLimitError,
     UnknownError,
     build_error_description,
@@ -76,6 +77,8 @@ def map_status_code_to_reason(  # noqa: PLR0911
             return AuthenticationError(
                 kind="InvalidKey", description=description, metadata=meta, http=http
             )
+        case 402:
+            return QuotaExhaustedError(metadata=meta, http=http)
         case 403:
             return AuthenticationError(
                 kind="InsufficientPermissions", description=description, metadata=meta, http=http
@@ -96,6 +99,18 @@ def map_status_code_to_reason(  # noqa: PLR0911
             )
         case _:
             return UnknownError(description=message, metadata=meta, http=http)
+
+
+def _metadata(
+    error: W.ErrorDetail | W.ErrorBodyDetail | None, request_id: str | None
+) -> AnthropicErrorMetadata:
+    if error is None:
+        return {"errorType": None, "requestId": request_id}
+    metadata: AnthropicErrorMetadata = {"errorType": error["type"], "requestId": request_id}
+    code = P.obj(error.get("details")).get("error_code")
+    if isinstance(code, str):
+        metadata["errorCode"] = code
+    return metadata
 
 
 def _fail(
@@ -127,17 +142,13 @@ def map_client_error(
     error: W.ErrorResponse, response: HttpClientResponse, method: str
 ) -> Effect[Never, AiError]:
     """A 4xx response carrying Anthropic's error envelope."""
-    metadata: AnthropicErrorMetadata = {
-        "errorType": error["error"]["type"],
-        "requestId": error["request_id"],
-    }
     return _fail(
         request=response.request,
         response=response,
         method=method,
         body=P.dumps(error),
         message=error["error"]["message"],
-        metadata=metadata,
+        metadata=_metadata(error["error"], error["request_id"]),
     )
 
 
@@ -147,19 +158,14 @@ def map_status_code_error(reason: StatusCodeError, method: str) -> Effect[Never,
 
     def build(body: str | None) -> Effect[Never, AiError]:
         decoded = W.error_body(P.parse_json(body))
-        message = None if decoded is None else decoded["error"]["message"]
-        error_type = None if decoded is None else decoded["error"]["type"]
-        metadata: AnthropicErrorMetadata = {
-            "errorType": error_type,
-            "requestId": response.headers.get("request-id"),
-        }
+        error = None if decoded is None else decoded["error"]
         return _fail(
             request=reason.request,
             response=response,
             method=method,
             body=body,
-            message=message,
-            metadata=metadata,
+            message=None if error is None else error["message"],
+            metadata=_metadata(error, response.headers.get("request-id")),
         )
 
     return P.status_body(reason).flat_map(build)

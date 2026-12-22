@@ -55,6 +55,9 @@ type ErrorType = Literal[
 class ErrorDetail(TypedDict):
     type: ErrorType
     message: str
+    details: NotRequired[object]
+    """An object that may have an ``error_code``; one of another shape does not make the error
+    unreadable."""
 
 
 class ErrorResponse(TypedDict):
@@ -65,9 +68,10 @@ class ErrorResponse(TypedDict):
     request_id: str | None
 
 
-class _ErrorBodyDetail(TypedDict):
+class ErrorBodyDetail(TypedDict):
     type: str
     message: str
+    details: NotRequired[object]
 
 
 class ErrorBody(TypedDict):
@@ -75,7 +79,7 @@ class ErrorBody(TypedDict):
     envelope: any error type, no request id)."""
 
     type: Literal["error"]
-    error: _ErrorBodyDetail
+    error: ErrorBodyDetail
 
 
 class MessageStartEvent(TypedDict):
