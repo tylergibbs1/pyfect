@@ -192,8 +192,9 @@ def _value_completion(kind: FlagType | ArgumentType, helpers: _Helpers) -> str |
     return None
 
 
-def _function_name(path: list[str]) -> str:
-    return "_" + "_".join(_sanitize(part) for part in path)
+def _sub_function(name: str, sub: CommandDescriptor) -> str:
+    """The function of ``sub``, whose parent's is ``name``."""
+    return f"{name}_{_sanitize(sub.name)}"
 
 
 def _skip_cases(flag: FlagDescriptor, lines: list[str]) -> None:
@@ -228,7 +229,7 @@ def _flag_values(descriptor: CommandDescriptor, helpers: _Helpers, lines: list[s
     lines.append("")
 
 
-def _subcommand_dispatch(descriptor: CommandDescriptor, path: list[str], lines: list[str]) -> None:
+def _subcommand_dispatch(descriptor: CommandDescriptor, name: str, lines: list[str]) -> None:
     if not descriptor.subcommands:
         return
     lines.append("  # Subcommand dispatch")
@@ -240,7 +241,7 @@ def _subcommand_dispatch(descriptor: CommandDescriptor, path: list[str], lines: 
             _skip_cases(flag, lines)
     for sub in descriptor.subcommands:
         lines.append(f"      {sub.name})")
-        lines.append(f'        {_function_name([*path, sub.name])} "$i"')
+        lines.append(f'        {_sub_function(name, sub)} "$i"')
         lines.append("        return")
         lines.append("        ;;")
     lines.append("    esac")
@@ -297,19 +298,19 @@ def _positionals(descriptor: CommandDescriptor, helpers: _Helpers, lines: list[s
 
 
 def _function(
-    descriptor: CommandDescriptor, parent: list[str], lines: list[str], helpers: _Helpers
+    descriptor: CommandDescriptor, name: str, lines: list[str], helpers: _Helpers, *, is_root: bool
 ) -> None:
-    path = [*parent, descriptor.name]
-    lines.append(f"{_function_name(path)}()")
+    """The function ``name``, which completes ``descriptor``, and those of its subcommands."""
+    lines.append(f"{name}()")
     lines.append("{")
     lines.append("  local cur prev words cword i")
-    lines.append("  local _command_index=0" if not parent else '  local _command_index="$1"')
+    lines.append("  local _command_index=0" if is_root else '  local _command_index="$1"')
     lines.append('  _init_completion -n "$COMP_WORDBREAKS" || return')
-    if not parent:
+    if is_root:
         lines.append('  local _comp_word="$2"')
     lines.append("")
     _flag_values(descriptor, helpers, lines)
-    _subcommand_dispatch(descriptor, path, lines)
+    _subcommand_dispatch(descriptor, name, lines)
     _flag_group_declarations(descriptor.flags, lines)
     if descriptor.flags or descriptor.subcommands:
         lines.append("  # Complete flags (filtered) and subcommands")
@@ -323,12 +324,12 @@ def _function(
     lines.append("}")
     lines.append("")
     for sub in descriptor.subcommands:
-        _function(sub, path, lines, helpers)
+        _function(sub, _sub_function(name, sub), lines, helpers, is_root=False)
 
 
 def generate(executable: str, descriptor: CommandDescriptor) -> str:
-    safe = _sanitize(executable)
-    helpers = _Helpers(f"_{safe}--choices", f"_{safe}--paths")
+    root = f"_{_sanitize(executable)}"
+    helpers = _Helpers(f"{root}--choices", f"{root}--paths")
     name = _escape(executable)
     lines = [
         f"###-begin-{name}-completions-###",
@@ -346,8 +347,8 @@ def generate(executable: str, descriptor: CommandDescriptor) -> str:
     paths = PATHS_HELPER.replace(PATHS_HELPER_NAME, helpers.paths)
     lines += paths.replace(CHOICES_HELPER_NAME, helpers.choices).split("\n")[:-1]
     lines.append("")
-    _function(descriptor, [], lines, helpers)
-    lines.append(f"complete -F _{safe} {name}")
+    _function(descriptor, root, lines, helpers, is_root=True)
+    lines.append(f"complete -F {root} {name}")
     lines.append(f"###-end-{name}-completions-###")
     return "\n".join(lines)
 

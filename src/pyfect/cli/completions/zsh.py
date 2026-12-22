@@ -93,11 +93,12 @@ def _argument_spec(argument: ArgumentDescriptor) -> str:
     return f"'{prefix}:{desc}:{_argument_action(argument.type)}'"
 
 
-def _function_name(path: list[str]) -> str:
-    return "_" + "_".join(_sanitize(part) for part in path)
+def _sub_function(name: str, sub: CommandDescriptor) -> str:
+    """The function of ``sub``, whose parent's is ``name``."""
+    return f"{name}_{_sanitize(sub.name)}"
 
 
-def _with_subcommands(descriptor: CommandDescriptor, path: list[str], lines: list[str]) -> None:
+def _with_subcommands(descriptor: CommandDescriptor, name: str, lines: list[str]) -> None:
     lines.append("  local context state state_descr line")
     lines.append("  typeset -A opt_args")
     lines.append("")
@@ -132,18 +133,18 @@ def _with_subcommands(descriptor: CommandDescriptor, path: list[str], lines: lis
     lines.append('      case "$words[1]" in')
     for sub in descriptor.subcommands:
         lines.append(f"        {sub.name})")
-        lines.append(f"          {_function_name([*path, sub.name])}")
+        lines.append(f"          {_sub_function(name, sub)}")
         lines.append("          ;;")
     lines.append("      esac")
     lines.append("      ;;")
     lines.append("  esac")
 
 
-def _function(descriptor: CommandDescriptor, parent: list[str], lines: list[str]) -> None:
-    path = [*parent, descriptor.name]
-    lines.append(f"{_function_name(path)}() {{")
+def _function(descriptor: CommandDescriptor, name: str, lines: list[str]) -> None:
+    """The function ``name``, which completes ``descriptor``, and those of its subcommands."""
+    lines.append(f"{name}() {{")
     if descriptor.subcommands:
-        _with_subcommands(descriptor, path, lines)
+        _with_subcommands(descriptor, name, lines)
     else:
         specs = [spec for flag in descriptor.flags for spec in _flag_specs(flag)]
         specs += [_argument_spec(argument) for argument in descriptor.arguments]
@@ -156,11 +157,11 @@ def _function(descriptor: CommandDescriptor, parent: list[str], lines: list[str]
     lines.append("}")
     lines.append("")
     for sub in descriptor.subcommands:
-        _function(sub, path, lines)
+        _function(sub, _sub_function(name, sub), lines)
 
 
 def generate(executable: str, descriptor: CommandDescriptor) -> str:
-    safe = _sanitize(executable)
+    root = f"_{_sanitize(executable)}"
     lines = [
         f"#compdef {executable}",
         f"###-begin-{executable}-completions-###",
@@ -173,12 +174,18 @@ def generate(executable: str, descriptor: CommandDescriptor) -> str:
         "#",
         "",
     ]
-    _function(descriptor, [], lines)
+    _function(descriptor, root, lines)
     lines.append("# Handle both direct invocation and autoload")
     lines.append('if [[ "${zsh_eval_context[-1]}" == "loadautofunc" ]]; then')
-    lines.append(f'  _{safe} "$@"')
+    # The autoloaded function is named after the file, and holds this script: with another name
+    # than the root's it would run the script again, not complete, on the next request.
+    loaded = "${funcstack[0]:-${funcstack[1]}}"
+    lines.append(f'  if [[ "{loaded}" != "{root}" ]]; then')
+    lines.append(f'    function -- "{loaded}" {{ {root} "$@"; }}')
+    lines.append("  fi")
+    lines.append(f'  {root} "$@"')
     lines.append("else")
-    lines.append(f"  compdef _{safe} {executable}")
+    lines.append(f"  compdef {root} {executable}")
     lines.append("fi")
     lines.append(f"###-end-{executable}-completions-###")
     return "\n".join(lines)
