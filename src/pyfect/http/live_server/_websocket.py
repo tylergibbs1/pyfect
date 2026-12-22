@@ -16,7 +16,8 @@ reader's scope closes the WebSocket with the handler's code (1000, 1001 when
 interrupted, 1011 on failure) unless a close was already sent. Writes wait
 for the reader to open the socket; a ``CloseEvent`` sends a close frame, and
 writes after a close are dropped,
-as ``ws`` drops them."""
+as ``ws`` drops them. Whoever closes first, the connection is dropped if it is still open
+``websocket_close_timeout`` after the server's close frame."""
 
 from __future__ import annotations
 
@@ -27,12 +28,10 @@ from typing import Never
 
 from pyfect._core import Effect
 from pyfect._js import text_encode
-from pyfect.duration import seconds
 from pyfect.effect import fail, succeed, suspend, sync, void
 from pyfect.exit import Exit
 from pyfect.http._field import is_token
 from pyfect.http.live_server._exchange import Exchange, encode_fields
-from pyfect.http.live_server._timers import timeout_option
 from pyfect.http.live_server._ws_deflate import Negotiated, WebSocketConfig, negotiate
 from pyfect.http.live_server._ws_frames import (
     Close,
@@ -65,7 +64,6 @@ from pyfect.socket._socket import Chunk, Reader, SocketService, Writer, make
 from pyfect.socket._web_socket import close_code
 
 _SWITCHED = empty(status=101)
-_CLOSE_TIMEOUT = seconds(30)
 
 
 class _Refused(Exception):
@@ -155,6 +153,7 @@ class _Session:
     it parsed."""
 
     __slots__ = (
+        "_close_timeout",
         "_deflater",
         "_end_writing",
         "_error",
@@ -177,6 +176,7 @@ class _Session:
     ) -> None:
         self.exchange = exchange
         self._high_water_mark = websocket.high_water_mark
+        self._close_timeout = websocket.close_timeout
         inflater = None if negotiated is None else negotiated.inflater()
         self._parser = FrameParser(websocket.max_message_size, inflater)
         self._deflater = None if negotiated is None else negotiated.deflater()
@@ -201,6 +201,7 @@ class _Session:
         if self.close_sent:
             return False
         self.close_sent = True
+        self.exchange.conn.close_within(self._close_timeout)
         return True
 
     # --- reading ------------------------------------------------------------------
@@ -312,10 +313,9 @@ class _Session:
     def _close_connection(self) -> Effect[None]:
         """Once the close is answered (or the connection lost): close the
         connection when the client ends its side, as Node closes a socket
-        both sides ended, or after ``ws``'s ``closeTimeout`` if it does not."""
+        both sides ended."""
         conn = self.exchange.conn
-        ended = timeout_option(conn.read_ended(), _CLOSE_TIMEOUT)
-        return ended.flat_map(lambda _: sync(lambda: conn.close(graceful=True)))
+        return conn.read_ended().flat_map(lambda _: sync(lambda: conn.close(graceful=True)))
 
     def _readable(self) -> bool:
         return bool(self._ready) or self._pull_error is not None

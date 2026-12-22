@@ -129,7 +129,7 @@
   },
   "http-server": {
     "date": "2026-12-22",
-    "sha256": "8bde1b6ed5604c89ed8d030c72ac1ade50eb3552d985ec087f17e54e96b6a9c0"
+    "sha256": "1bcf86730996cda970009de18f072e6f34394ff1555beee06938bfab3e476958"
   },
   "installation": {
     "date": "2026-11-25",
@@ -140,8 +140,8 @@
     "sha256": "46d9a05b6061b0250c062e9de19b93e3a35aef36b54c04832986e220d5f90469"
   },
   "mcp": {
-    "date": "2026-12-08",
-    "sha256": "8ae7616f68e38b43dd48839c0f2880b6618da4def5b6add064bfdfdf1e4cdfb5"
+    "date": "2026-12-22",
+    "sha256": "a397738c2e02239fb23d59444d1a4c8bc37ba052337a30ebabf97bd37a73c256"
   },
   "models": {
     "date": "2026-11-14",
@@ -192,8 +192,8 @@
     "sha256": "95ed3d6518d29ec9be780be5ec634d171ec0c71bb5703d3d719a87a81f7717ad"
   },
   "rpc": {
-    "date": "2026-12-08",
-    "sha256": "2b4cf1a2aa415f1d2b76a9d0588647f2aa8637e47a1d7a93c1b232eeb71d566e"
+    "date": "2026-12-22",
+    "sha256": "9e13e8eba691de247cc03e91b01f4e18c11d74dccab8fe0bc42924906b815cea"
   },
   "schedules": {
     "date": "2026-11-25",

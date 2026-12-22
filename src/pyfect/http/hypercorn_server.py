@@ -34,7 +34,7 @@ except ImportError as error:  # pragma: no cover - depends on the environment
     raise missing_extra("pyfect.http.hypercorn_server", "http2", error) from error
 
 from pyfect._core import Effect
-from pyfect.duration import Duration, from_input_unsafe, seconds
+from pyfect.duration import Duration, from_input_unsafe
 from pyfect.duration import Input as DurationInput
 from pyfect.file_system import FileSystem
 from pyfect.http._asgi_listener import (
@@ -54,7 +54,7 @@ from pyfect.layer import Layer, merge, provide_merge
 from pyfect.layer import effect as layer_effect
 from pyfect.path import Path
 from pyfect.scope import Scope as ScopeTag
-from pyfect.socket._web_socket import DEFAULT_MAX_MESSAGE_SIZE
+from pyfect.socket._web_socket import DEFAULT_CLOSE_TIMEOUT, DEFAULT_MAX_MESSAGE_SIZE
 from pyfect.socket.server import SocketServerError
 
 
@@ -69,6 +69,10 @@ class Options(ListenOptions):
     to end it before it is dropped (``ws``'s ``closeTimeout``, 30 seconds)."""
 
 
+def _close_timeout(options: Options) -> Duration:
+    return from_input_unsafe(options.get("websocket_close_timeout", DEFAULT_CLOSE_TIMEOUT))
+
+
 class _EngineLogger(Logger):
     """hypercorn's logger without its "Running on" lines: the listen log is
     ``serve``'s (``disable_listen_log``), as Effect's ``NodeHttpServer`` logs
@@ -80,7 +84,7 @@ class _EngineLogger(Logger):
 
 
 class _Config(Config):
-    websocket_close_timeout: Duration = seconds(30)
+    websocket_close_timeout: Duration = DEFAULT_CLOSE_TIMEOUT
 
     def create_ssl_context(self) -> ssl.SSLContext | None:
         context = super().create_ssl_context()
@@ -169,9 +173,7 @@ class _Hypercorn:
         self.config.graceful_timeout = engine_backstop_seconds(options)
         self.config.logger_class = _EngineLogger
         self.config.websocket_max_message_size = DEFAULT_MAX_MESSAGE_SIZE
-        self.config.websocket_close_timeout = from_input_unsafe(
-            options.get("websocket_close_timeout", "30 seconds")
-        )
+        self.config.websocket_close_timeout = _close_timeout(options)
         for name, value in options.get("config", {}).items():
             setattr(self.config, name, value)
         self.started = False
@@ -212,7 +214,11 @@ class _Hypercorn:
 def make(**options: Unpack[Options]) -> Effect[HttpServerService, SocketServerError, ScopeTag]:
     """An ``HttpServer`` on hypercorn, listening on ``host:port`` until the
     scope closes."""
-    return make_listener(options, lambda dispatch: _Hypercorn(dispatch, options))
+    return make_listener(
+        options,
+        lambda dispatch: _Hypercorn(dispatch, options),
+        websocket_close_timeout=_close_timeout(options),
+    )
 
 
 def layer_server(**options: Unpack[Options]) -> Layer[HttpServer, SocketServerError]:

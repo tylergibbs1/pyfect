@@ -21,6 +21,7 @@ from typing import Any, Never
 from pyfect._core import Effect, _WithFiber
 from pyfect._fiber import Fiber
 from pyfect.context import Context
+from pyfect.duration import Duration
 from pyfect.effect import fail, from_async, succeed, sync, try_async, void
 from pyfect.exit import Exit
 from pyfect.http import _header_lines
@@ -42,6 +43,7 @@ from pyfect.socket._web_socket import (
     CLOSED,
     CLOSING,
     CONNECTING,
+    DEFAULT_CLOSE_TIMEOUT,
     OPEN,
     Listener,
     Outgoing,
@@ -71,9 +73,12 @@ class AsgiWebSocket:
     Methods may be called from any thread. Events dispatched before the
     first listeners are added wait for them (``EventTarget``). Messages
     wait (one at a time) while paused; ``buffered_amount`` counts what was
-    sent but the server has not taken."""
+    sent but the server has not taken. A socket this side closed is closed
+    with 1006 if the server does not report its end within ``close_timeout``."""
 
-    def __init__(self, receive: Receive, send: Send) -> None:
+    def __init__(
+        self, receive: Receive, send: Send, *, close_timeout: Duration = DEFAULT_CLOSE_TIMEOUT
+    ) -> None:
         self._loop = asyncio.get_running_loop()
         self._receive = receive
         self._send = send
@@ -85,6 +90,8 @@ class AsgiWebSocket:
         self._unsent = Outgoing()
         self._writer: asyncio.Task[None] | None = None
         self._closing = False
+        self._close_timeout = close_timeout
+        self._deadline: asyncio.TimerHandle | None = None
         self.lost: asyncio.Event = asyncio.Event()
         """Set when the connection ends without a closing handshake."""
         self._reader = self._loop.create_task(self._read())
@@ -175,6 +182,15 @@ class AsgiWebSocket:
         if self._move(CLOSING):
             close: Message = {"type": "websocket.close", "code": code, "reason": reason}
             self._outgoing.put_nowait((close, 0))
+            self._deadline = self._loop.call_later(self._close_timeout.to_seconds(), self._give_up)
+
+    def _give_up(self) -> None:
+        """The close was not answered in time, or the server still waits to send it."""
+        self._closing = True
+        self._reader.cancel()
+        if self._writer is not None:
+            self._writer.cancel()
+        self._disconnected(1006, "")
 
     async def _read(self) -> None:
         while True:
@@ -195,11 +211,16 @@ class AsgiWebSocket:
     def _disconnected(self, code: int, reason: str) -> None:
         opened = self._state != CONNECTING
         self._move(CLOSED)
+        self._stop_waiting()
         if not self._closing and (code in _LOST or not opened):
             self.lost.set()
         self._outgoing.put_nowait(None)
         self._unsent.close()
         self._dispatch("close", WebSocketEvent(type="close", code=code, reason=reason))
+
+    def _stop_waiting(self) -> None:
+        if self._deadline is not None:
+            self._deadline.cancel()
 
     async def _write(self) -> None:
         try:
@@ -222,8 +243,12 @@ class AsgiWebSocket:
         """Once the handler is done: close the connection if it is still
         open, send what is queued, and stop reading."""
         self._close(1000, "")
-        if self._writer is not None:
-            await self._writer
+        writer = self._writer
+        if writer is not None:
+            await asyncio.wait((writer,))
+            if not writer.cancelled():
+                writer.result()
+        self._stop_waiting()
         self._reader.cancel()
 
 
@@ -289,6 +314,7 @@ async def serve_websocket(
     middleware: HttpMiddleware | None,
     context: Context[Any],
     fork: Fork,
+    close_timeout: Duration = DEFAULT_CLOSE_TIMEOUT,
 ) -> None:
     """Answer one ``websocket`` scope with ``app``."""
     if (await receive())["type"] != "websocket.connect":
@@ -297,7 +323,7 @@ async def serve_websocket(
     if url is None:
         await send_web_socket_denial(send, scope, WebResponse(status=400))
         return
-    ws = AsgiWebSocket(receive, send)
+    ws = AsgiWebSocket(receive, send, close_timeout=close_timeout)
 
     def respond(_request: ServerRequest, response: HttpServerResponse) -> Effect[object, Never]:
         if ws.accepted:

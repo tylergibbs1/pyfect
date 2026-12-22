@@ -37,6 +37,7 @@ from pyfect.net.net_address import inet_address_from_native_unsafe
 from pyfect.run import run_fork
 from pyfect.scope import CloseableScope, acquire_release
 from pyfect.scope import Scope as ScopeTag
+from pyfect.socket._web_socket import DEFAULT_CLOSE_TIMEOUT
 from pyfect.socket.server import SocketServerError, SocketServerOpenError
 
 
@@ -238,7 +239,7 @@ def engine_backstop_seconds(options: ListenOptions) -> float:
 
 
 def _serve(
-    dispatch: Dispatch, running: Running
+    dispatch: Dispatch, running: Running, websocket_close_timeout: Duration
 ) -> Callable[[HttpApp, Middleware | None], Effect[None, Never, ScopeTag]]:
     def serve(app: HttpApp, middleware: Middleware | None) -> Effect[None, Never, ScopeTag]:
         def body(fiber: Fiber[Any, Any]) -> Effect[None, Never, ScopeTag]:
@@ -251,7 +252,9 @@ def _serve(
             ) -> Fiber[None, Never]:
                 return run_fork(handled, context=request).run_in(requests)
 
-            handler = AsgiHandler(app, middleware, context, fork)
+            handler = AsgiHandler(
+                app, middleware, context, fork, websocket_close_timeout=websocket_close_timeout
+            )
             dispatch.install(handler)
 
             def unserve(exit: Exit[Any, Any]) -> Effect[None]:
@@ -267,7 +270,10 @@ def _serve(
 
 
 def make_listener(
-    options: ListenOptions, engine: Callable[[Dispatch], Engine]
+    options: ListenOptions,
+    engine: Callable[[Dispatch], Engine],
+    *,
+    websocket_close_timeout: Duration = DEFAULT_CLOSE_TIMEOUT,
 ) -> Effect[HttpServerService, SocketServerError, ScopeTag]:
     """An ``HttpServer`` on ``engine``, listening until the scope closes."""
 
@@ -300,7 +306,8 @@ def make_listener(
         def service(running: Running) -> HttpServerService:
             host, port = listening.use(socket.socket.getsockname)[:2]
             address = inet_address_from_native_unsafe(host, port)
-            return make_server(serve=_serve(dispatch, running), address=address)
+            serve = _serve(dispatch, running, websocket_close_timeout)
+            return make_server(serve=serve, address=address)
 
         def stop(running: Running, _exit: object) -> Effect[None]:
             return running.stop()

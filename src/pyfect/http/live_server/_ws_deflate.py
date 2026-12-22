@@ -13,9 +13,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from pyfect.duration import Duration
 from pyfect.http.live_server._ws_extensions import Params, parse_extensions
 from pyfect.http.live_server._ws_frames import ProtocolError
-from pyfect.socket._web_socket import DEFAULT_HIGH_WATER_MARK
+from pyfect.socket._web_socket import DEFAULT_CLOSE_TIMEOUT, DEFAULT_HIGH_WATER_MARK
 
 EXTENSION_NAME = "permessage-deflate"
 _TRAILER = b"\x00\x00\xff\xff"
@@ -48,12 +49,13 @@ class PerMessageDeflate:
 @dataclass(frozen=True, slots=True)
 class WebSocketConfig:
     """The live server's WebSocket settings: the message size limit, how many inbound bytes
-    may wait for a pull before reading pauses, and, when set, the ``permessage-deflate``
-    options it accepts offers with."""
+    may wait for a pull before reading pauses, how long a client may take to answer the
+    server's close, and, when set, the ``permessage-deflate`` options it accepts offers with."""
 
     max_message_size: int
     per_message_deflate: PerMessageDeflate | None = None
     high_water_mark: int = DEFAULT_HIGH_WATER_MARK
+    close_timeout: Duration = DEFAULT_CLOSE_TIMEOUT
 
 
 def _token_number(value: str) -> float | None:

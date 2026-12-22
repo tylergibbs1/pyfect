@@ -143,6 +143,7 @@ class Connection(asyncio.Protocol):
         self._reading_paused = False
         self._writing_paused = False
         self._close_requested: bool | None = None
+        self._deadline: asyncio.TimerHandle | None = None
         self.lost = False
         self.open = False
         # Node's ``writableEnded``: set by ``end_writing`` as it is called.
@@ -206,6 +207,8 @@ class Connection(asyncio.Protocol):
         return True
 
     def connection_lost(self, exc: Exception | None) -> None:
+        if self._deadline is not None:
+            self._deadline.cancel()
         with self.lock:
             self.lost = True
             waiters = self.signal.notify_locked()
@@ -440,6 +443,18 @@ class Connection(asyncio.Protocol):
         def run() -> None:
             self._close_requested = graceful
             self._apply_close(graceful)
+
+        call_soon(run)
+
+    def close_within(self, timeout: Duration) -> None:
+        """Drop the connection if it is still open once ``timeout`` has passed."""
+
+        def drop() -> None:
+            self._apply_close(graceful=False)
+
+        def run() -> None:
+            if not self.lost and self._deadline is None:
+                self._deadline = get_loop().call_later(timeout.to_seconds(), drop)
 
         call_soon(run)
 
