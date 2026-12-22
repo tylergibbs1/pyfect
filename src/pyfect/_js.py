@@ -140,6 +140,12 @@ def js_number(value: float) -> str:
     return sign + body
 
 
+def js_number_signed(value: float) -> str:
+    """``js_number``, but ``-0`` for ``-0.0``: for text that shows a person which value it is."""
+    is_negative_zero = value == 0 and math.copysign(1.0, value) < 0
+    return "-0" if is_negative_zero else js_number(value)
+
+
 _LITERALS = {True: "true", False: "false", None: "null"}
 
 

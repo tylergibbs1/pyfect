@@ -595,6 +595,12 @@ class _Point:
     y: int
 
 
+def test_format_unknown_keeps_the_sign_of_zero():
+    """As Effect's ``Formatter.format`` since Effect-TS/effect#11948."""
+    assert format_unknown([-0.0, 0.0]) == "[-0,0]"
+    assert format_unknown({"n": -0.0}) == '{"n":-0}'
+
+
 def test_format_unknown_writes_json_like_text():
     cyclic: list[object] = [1]
     cyclic.append(cyclic)

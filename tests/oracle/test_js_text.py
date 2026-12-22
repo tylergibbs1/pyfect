@@ -68,7 +68,8 @@ def test_floats_in_messages_are_written_as_javascript_writes_them(
 
 def test_formatters_write_floats_as_javascript_writes_them():
     assert S.to_formatter(S.Option(S.Number))(Some(1.0)) == "some(1)"
-    assert S.to_formatter(S.Number)(-0.0) == "0"
+    # Effect-TS/effect#11948, not yet in 4.2.1, which writes "0".
+    assert S.to_formatter(S.Number)(-0.0) == "-0"
     assert S.to_formatter(S.Array(S.Number))((2.0, 1e-7)) == "[2, 1e-7]"
 
 

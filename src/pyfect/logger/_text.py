@@ -20,7 +20,7 @@ from datetime import date, datetime
 from typing import Any, cast
 
 from pyfect import _json_text as _json
-from pyfect._js import js_number, js_string, to_iso_string
+from pyfect._js import js_number_signed, js_string, to_iso_string
 from pyfect._redaction import NO_FORM, Redactable, json_form
 from pyfect._stack import with_fresh_stack
 from pyfect.logger._model import LogSpan
@@ -112,7 +112,7 @@ def _scalar_text(value: object) -> str | None:
         case bool():
             return "true" if value else "false"
         case int() | float():
-            return js_number(value)
+            return js_number_signed(value)
         case _:
             return None
 
