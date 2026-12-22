@@ -32,7 +32,7 @@ from pyfect._js import text_encode
 from pyfect._text_keys import key_bytes
 from pyfect.cause import Cause
 from pyfect.cluster._resource_ref import ResourceRef
-from pyfect.cluster._shard_lock import effective_interval
+from pyfect.cluster._shard_lock import LockCheck, effective_interval
 from pyfect.cluster._sql_keys import MSSQL_EXACT_TEXT
 from pyfect.cluster.cluster_error import PersistenceError
 from pyfect.cluster.runner_storage import (
@@ -120,6 +120,14 @@ def _pin_lock_session(
     return gen(body)
 
 
+@dataclass(frozen=True, slots=True)
+class _LockCheckBatch:
+    """A lock check that waits for the lock connection, and its shards."""
+
+    shard_ids: dict[str, None]
+    fiber: Fiber[list[str], Any]
+
+
 class _Storage:
     """The ``EncodedRunnerStorage`` of one client."""
 
@@ -138,9 +146,13 @@ class _Storage:
         self.layer_scope = layer_scope
         self.lock_conn = lock_conn
         self.disable_advisory = disable_advisory
-        self.release_permit = None if lock_conn is None else Semaphore(1)
-        """One release at a time on the reserved connection, waiting outside the deadline
-        (Effect PR #10686)."""
+        self.lock_conn_permit = Semaphore(1)
+        """One operation at a time on the lock connection. The deadline starts once an
+        operation has the connection, so waiting for it never replaces it."""
+        self.recovering = False
+        """Set when a lock operation or a heartbeat fails, until a refresh succeeds on the
+        lock connection."""
+        self.waiting_checks: dict[str, _LockCheckBatch] = {}
         self.deadline = effective_interval(config)
         self.lock_namespace = postgres_lock_namespace(prefix)
         # pg_locks shows the signed int4 key as an unsigned oid
@@ -189,7 +201,9 @@ class _Storage:
         return self.sql.unsafe(self.wrap_string(text))
 
     def string_list(self, texts: Sequence[str]) -> Statement[Any]:
-        return self.sql.unsafe("(" + ",".join(self.wrap_string(t) for t in texts) + ")")
+        # An empty refresh would otherwise produce ``IN ()``.
+        listed = ",".join(self.wrap_string(t) for t in texts) or "NULL"
+        return self.sql.unsafe(f"({listed})")
 
     def with_deadline[A, E](self, operation: Effect[A, E]) -> Effect[A, E]:
         """``operation`` on a fiber of the layer's scope, joined with the
@@ -287,7 +301,47 @@ class _Storage:
 
             return self._rebuild_on_failure(self.with_deadline(operation), rebuild)
 
-        return suspend(run)
+        ready = suspend(run)
+        if self.lock_conn is not None:
+            ready = self.lock_conn_permit.with_permits(ready)
+        return self.mark_recovering(ready)
+
+    def mark_recovering[A, E](self, operation: Effect[A, E]) -> Effect[A, E]:
+        def failed(_: Cause[Any]) -> Effect[None]:
+            self.recovering = True
+            return void
+
+        return operation.on_error(failed)
+
+    def check_locks(self, address: str, shard_ids: Sequence[str]) -> Effect[list[str], Any]:
+        """The shards of ``shard_ids`` still locked, without a heartbeat. It
+        joins the check still waiting for the lock connection, so at most
+        one check runs and one waits, whatever the number of shards."""
+
+        def run() -> Effect[list[str], Any]:
+            waiting = self.waiting_checks.get(address)
+            if waiting is not None:
+                waiting.shard_ids.update(dict.fromkeys(shard_ids))
+                return waiting.fiber.join()
+            batch = dict.fromkeys(shard_ids)
+            started = False
+
+            def refresh() -> Effect[list[str], SqlError]:
+                nonlocal started
+                started = True
+                # Once started, a check takes no more shards.
+                self.waiting_checks.pop(address, None)
+                return self.refresh_shards(address, list(batch))
+
+            def join(fiber: Fiber[list[str], Any]) -> Effect[list[str], Any]:
+                if not started and fiber.poll_unsafe() is None:
+                    self.waiting_checks[address] = _LockCheckBatch(batch, fiber)
+                return fiber.join()
+
+            check = self.with_lock_operation_deadline(suspend(refresh))
+            return fork_in(check, self.layer_scope, start_immediately=True).flat_map(join)
+
+        return suspend(run).map(lambda held: [s for s in shard_ids if s in held])
 
     # --- statements -------------------------------------------------------------------
 
@@ -768,18 +822,38 @@ class _Storage:
     def refresh(
         self, address: str, shard_ids: Sequence[str], /
     ) -> Effect[list[str], PersistenceError]:
+        def run(lock_check: bool) -> Effect[list[str], Any]:
+            if not lock_check:
+                return self.refresh_with_heartbeat(address, shard_ids)
+            if self.lock_conn is not None:
+                return self.check_locks(address, shard_ids)
+            # In the caller's context, so in the reply's transaction when it
+            # has one.
+            return self.with_lock_operation_deadline(self.refresh_shards(address, shard_ids))
+
+        return PersistenceError.refail(LockCheck().flat_map(run))
+
+    def refresh_with_heartbeat(
+        self, address: str, shard_ids: Sequence[str]
+    ) -> Effect[list[str], Any]:
         heartbeat = self.sql(
             "UPDATE {} SET last_heartbeat = {} WHERE address = {}", self.runners, self.now, address
         )
-        if not shard_ids:
-            # The liveness probe while lock storage is unhealthy: on the
-            # shared pool, so a wedged reserved connection cannot block it.
-            return PersistenceError.refail(self.with_deadline(heartbeat).as_([]))
-        return PersistenceError.refail(
-            self.with_lock_operation_deadline(
-                self.exec(heartbeat).flat_map(lambda _: self.refresh_shards(address, shard_ids))
-            )
-        )
+
+        def recovered(held: list[str]) -> list[str]:
+            self.recovering = False
+            return held
+
+        # A runner without shards only writes its heartbeat, on the shared
+        # pool, so its lock connection stays idle and the server can end a
+        # session holding locks the runner does not know of. After a failure,
+        # an empty refresh is the liveness probe, and runs on the lock
+        # connection like any other refresh.
+        if not shard_ids and not self.recovering:
+            return self.mark_recovering(self.with_deadline(heartbeat)).as_([])
+        return self.with_lock_operation_deadline(
+            self.exec(heartbeat).flat_map(lambda _: self.refresh_shards(address, shard_ids))
+        ).map(recovered)
 
     def release(self, address: str, shard_id: str, /) -> Effect[None, PersistenceError]:
         return self.release_many(address, [shard_id])
@@ -787,10 +861,9 @@ class _Storage:
     def release_many(
         self, address: str, shard_ids: Sequence[str], /
     ) -> Effect[None, PersistenceError]:
-        release = self.with_lock_operation_deadline(self.release_shards(address, shard_ids))
-        if self.release_permit is not None:
-            release = self.release_permit.with_permits(release)
-        return PersistenceError.refail(release.as_void())
+        return PersistenceError.refail(
+            self.with_lock_operation_deadline(self.release_shards(address, shard_ids)).as_void()
+        )
 
     def release_all(self, address: str, /) -> Effect[None, PersistenceError]:
         return PersistenceError.refail(

@@ -7,15 +7,17 @@ refresh that failed, timed out, was interrupted, or never started because
 shutdown closed the sharding scope, leaves the reply for the shard's next
 owner. Concurrent writers on a shard share one refresh, which outlives an
 interrupted writer. Entities draining from a released shard still hold its
-lock."""
+lock. The refresh is a ``LockCheck``: it skips the heartbeat, so it does not
+write to the runners table inside the reply's transaction."""
 
 from __future__ import annotations
 
 from pyfect._core import Effect
 from pyfect._fiber import Fiber
+from pyfect.cluster._shard_lock import LockCheck
 from pyfect.cluster.runner_address import RunnerAddress
 from pyfect.cluster.shard_id import ShardId
-from pyfect.effect import succeed, suspend
+from pyfect.effect import provide_service, succeed, suspend
 from pyfect.exit import Exit, Success
 from pyfect.scope import fork_in
 
@@ -61,6 +63,7 @@ class ShardFence:
 
         refresh = (
             state.runner_storage.refresh(runner_address, [shard_id])
+            .pipe(provide_service(LockCheck, True))
             .map(apply)
             .timeout_option(state.shard_lock_interval)
             .map(lambda found: found is not None and found.value)

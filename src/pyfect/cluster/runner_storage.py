@@ -110,8 +110,12 @@ class RunnerStorageService:
         self, address: RunnerAddress, shard_ids: Iterable[ShardId]
     ) -> Effect[list[ShardId], PersistenceError]:
         """Extends the locks of ``shard_ids`` the runner at ``address``
-        still holds, and gives back those shards. Fails with
-        ``PersistenceError`` when the storage cannot be written."""
+        still holds and writes its heartbeat, and gives back those shards.
+        Fails with ``PersistenceError`` when the storage cannot be written.
+
+        After a failure, the runner takes a successful refresh of no shards
+        as proof that lock storage has recovered. So a storage should make
+        that refresh fail while its lock operations still do."""
         return self._refresh(address, shard_ids)
 
     def release(self, address: RunnerAddress, shard_id: ShardId) -> Effect[None, PersistenceError]:

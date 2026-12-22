@@ -380,18 +380,22 @@ class ShardAcquisition:
                 )
                 # A forced release or a pending join can begin while
                 # ``acquire`` is in flight, so check both. Shards locked
-                # meanwhile are released without running anything on them.
-                forced_pending = self.forced_release_pending()
+                # meanwhile are released without running anything on them,
+                # together when the release is forced.
+                forced_release = (
+                    not state.shard_locks_healthy_latch.is_open() or self.forced_release_pending()
+                )
                 joins_pending = bool(state.pending_runners)
                 for shard_id in acquired:
                     if (
-                        not state.shard_locks_healthy_latch.is_open()
-                        or forced_pending
+                        forced_release
                         or joins_pending
                         or shard_id in state.releasing_shards
                         or shard_id not in state.self_shards
                     ):
                         state.releasing_shards.add(shard_id)
+                        if forced_release:
+                            state.force_releasing_shards.add(shard_id)
                         continue
                     state.acquired_shards.add(shard_id)
                 state.update_shard_gauges()
