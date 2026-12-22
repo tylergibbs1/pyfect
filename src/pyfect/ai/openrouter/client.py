@@ -32,8 +32,9 @@ from pyfect._core import Effect
 from pyfect._json_text import parse as parse_json_text
 from pyfect._service_copy import replaced
 from pyfect.ai import _provider as P
-from pyfect.ai.ai_error import AiError, InvalidRequestError
+from pyfect.ai.ai_error import AiError, InvalidRequestError, InvalidResponseError
 from pyfect.ai.openrouter import _errors as Errors
+from pyfect.ai.openrouter import _refusals as Refusals
 from pyfect.ai.openrouter import generated as G
 from pyfect.ai.openrouter import schema as W
 from pyfect.ai.openrouter._response import provider_of
@@ -107,7 +108,7 @@ class Service:
     def __init__(
         self,
         client: generated_client.OpenRouterClient,
-        create_decisions: Callable[[W.DecisionsRequest], Decisions],
+        create_decisions: Callable[[W.DecisionsRequest], Refusals.Settled],
         create_chat_completion: Callable[[GT.ChatRequest], ChatCompletion],
         create_chat_completion_stream: Callable[[GT.ChatRequest], ChatCompletionStream],
         max_response_bytes: ByteSize = P.DEFAULT_MAX_RESPONSE_BYTES,
@@ -126,8 +127,10 @@ class Service:
         versioned API) with ``options``, through an ``OpenRouterConfig``'s
         transform. The decoded decisions and the HTTP response; a body that
         cannot be encoded fails with an ``InvalidRequestError`` ``AiError``,
-        the rest as the class says."""
-        return self._create_decisions(options)
+        a question the provider refused with an ``InvalidResponseError``
+        (``decision_model`` keeps the others' answers), the rest as the
+        class says."""
+        return self._create_decisions(options).flat_map(_all_answered)
 
     def create_chat_completion(self, options: GT.ChatRequest) -> ChatCompletion:
         """Create a chat completion through the generated client (and an
@@ -159,7 +162,18 @@ class OpenRouterClient(Tag[Service], key="@effect/ai-openrouter/OpenRouterClient
 
 _redacted = P.with_redacted_headers(Errors.SECRET_HEADERS)
 _decode_chunk = P.wire_parser(G.ChatStreamChunk, GT.ChatStreamChunk)
-_decode_decisions = P.wire_parser(W.DECISIONS_RESPONSE, W.DecisionsResponse)
+_decode_decisions = P.wire_parser(Refusals.RESPONSE, Refusals.Response)
+
+
+def _all_answered(sent: tuple[Refusals.Response, HttpClientResponse]) -> Decisions:
+    body, response = sent
+    answers: dict[str, W.Answer] = {}
+    for name, answer in body["answers"].items():
+        if answer["type"] == "refusal":
+            reason = InvalidResponseError(description=f'OpenRouter refused to answer "{name}"')
+            return fx.fail(AiError(module=Errors.MODULE, method="createDecisions", reason=reason))
+        answers[name] = answer
+    return fx.succeed(({**body, "answers": answers}, response))
 
 
 def _with_provider(chunk: GT.ChatStreamChunk, parsed: object) -> GT.ChatStreamChunk:
@@ -230,10 +244,10 @@ def make(
         http_client = http_client_at(url)
         decisions_client = http_client_at(_strip_version(url))
 
-        def create_decisions(payload: W.DecisionsRequest) -> Decisions:
+        def create_decisions(payload: W.DecisionsRequest) -> Refusals.Settled:
             def send(
                 client: HttpClientService[HttpClientError],
-            ) -> Effect[tuple[W.DecisionsResponse, HttpClientResponse], Any]:
+            ) -> Effect[tuple[Refusals.Response, HttpClientResponse], Any]:
                 request = (
                     http_request.post("/alpha/decisions")
                     .body_json(payload)

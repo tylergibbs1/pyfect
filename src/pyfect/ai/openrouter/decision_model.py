@@ -10,10 +10,11 @@ Each decision is a named question (``choice``, ``score`` with the levels'
 descriptions, ``noul``); a score's probabilities come back by level index
 and are keyed by the levels' labels. Answers without a distribution are
 ``NoDistribution`` for ``decide_settled`` (an ``InvalidOutputError`` for
-``decide``). Probabilities are rounded to two decimals, so their drift is
-accepted. The reported ``cost`` and serving ``provider`` are returned
-under ``metadata["openrouter"]``; ``Config`` adds routing and tracing
-options to each request.
+``decide``), and a question the provider refuses is ``Refused`` (a
+``ContentPolicyError`` naming it). Probabilities are rounded to two
+decimals, so their drift is accepted. The reported ``cost`` and serving
+``provider`` are returned under ``metadata["openrouter"]``; ``Config``
+adds routing and tracing options to each request.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from pyfect.ai import ai_error as E
 from pyfect.ai import decision as D
 from pyfect.ai import decision_model as DM
 from pyfect.ai import model as M
+from pyfect.ai.openrouter import _refusals as Refusals
 from pyfect.ai.openrouter import schema as W
 from pyfect.ai.openrouter.client import OpenRouterClient
 from pyfect.ai.openrouter.client import Service as ClientService
@@ -57,11 +59,13 @@ def _question(decision: D.NonLocateDecision) -> W.DecisionsQuestion:
 
 
 def _answers(
-    decisions: Mapping[str, D.AnyDecision], answers: Mapping[str, W.Answer]
+    decisions: Mapping[str, D.AnyDecision], answers: Mapping[str, W.Answer | Refusals.Refusal]
 ) -> dict[str, DM.ProviderAnswer]:
     found: dict[str, DM.ProviderAnswer] = {}
     for key, answer in answers.items():
         match answer["type"]:
+            case "refusal":
+                found[key] = {"_tag": "Refusal"}
             case "noul":
                 found[key] = {"_tag": "Probability", "probability": answer["noul"]}
             case "choice":
@@ -93,7 +97,7 @@ def _answers(
     return found
 
 
-def _metadata(response: W.DecisionsResponse) -> dict[str, Any]:
+def _metadata(response: Refusals.Response) -> dict[str, Any]:
     openrouter: dict[str, Any] = {}
     cost = response["usage"].get("cost")
     if cost is not None:
@@ -136,7 +140,8 @@ def make(
                     "state": state,
                     "questions": questions,
                 }
-                return client.create_decisions(request).map(
+                sent = client._create_decisions(request)  # pyright: ignore[reportPrivateUsage]
+                return sent.map(
                     lambda sent: DM.ProviderResponse(
                         _answers(options.decisions, sent[0]["answers"]),
                         sent[0]["usage"]["input_tokens"],
