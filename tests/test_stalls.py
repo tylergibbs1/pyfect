@@ -717,8 +717,7 @@ import pyfect as fx
 import pytest
 
 SAMPLED_CPU = 0.1
-\"\"\"Seconds of the busy thread's own CPU spun while it is sampled: one sample per 10 ms of
-it (``_stalls._PROFILE_INTERVAL``), however starved the host leaves the process.\"\"\"
+\"\"\"Seconds of its own CPU the busy thread spins while it is sampled.\"\"\"
 
 
 def spin_on_purpose(n=10**5):
@@ -750,28 +749,25 @@ def busy_until_sampled(sampler):
         yield from fx.sync(step)
 
 
-def spun(cpu):
-    \"\"\"Whether ``cpu`` seconds of this thread's CPU have passed (``time.thread_time``).\"\"\"
-    end = time.thread_time() + cpu
-    return lambda: time.thread_time() >= end
+def spin_while_sampled():
+    \"\"\"A sample per 10 ms of its CPU (``_stalls._PROFILE_INTERVAL``), however starved the host
+    leaves the process: Linux looks at a CPU timer only on a scheduler tick that finds its
+    thread running, and ticks can keep finding ``step`` in its sleep. This never sleeps.\"\"\"
+    end = time.thread_time() + SAMPLED_CPU
+    while time.thread_time() < end:
+        spin_on_purpose()
 """
 
 BUSY_UNTIL_SAMPLED = (
     _SAMPLED_BUSY_STEPS
     + """
 
-def spin_until_sampled():
-    # No tick until it returns (the GIL stays held): the stall's only head written meanwhile
-    # came before the first sample, and the samples go on.
-    done = spun(SAMPLED_CPU)
-    while not done():
-        spin_on_purpose()
-
-
 @fx.fn
 def steps(sampler):
     yield from busy_until_sampled(sampler)
-    yield from fx.sync(spin_until_sampled)  # the stall ends before the next tick
+    # The watchdog cannot tick until it returns (the GIL stays held), and the stall ends then:
+    # its only head came before the first sample.
+    yield from fx.sync(spin_while_sampled)
 
 
 def test_busy_until_sampled(sampler):
@@ -790,9 +786,7 @@ fired = []
 @fx.fn
 def steps(sampler):
     yield from busy_until_sampled(sampler)
-    done = spun(SAMPLED_CPU)
-    while not done():
-        yield from fx.sync(step)
+    yield from fx.sync(spin_while_sampled)
 
 
 def test_profiles_itself(sampler):
