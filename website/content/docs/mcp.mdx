@@ -179,8 +179,9 @@ from `params._meta.traceparent` when the client sends one, else the trace of the
 request that carries it. The client makes no spans of its own, as in Effect, so over HTTP the
 server's span sits under the HTTP client's `POST` span, in the caller's trace. A tool's arguments are recorded (`gen_ai.tool.call.arguments`)
 only with `toolkit.RecordToolArguments` set to `True`, as they can hold sensitive data. An
-error response records its code (`rpc.status_code`, `error.type`), and a tool result with
-`isError` sets `error.type` to `tool_error`.
+error response records its code (`rpc.status_code`, `error.type`). A tool result with
+`isError` ends the span as failed, with `error.type` set to `tool_error` and an error that names
+the tag of the tool's declared failure.
 
 ### Return failures as plain text
 

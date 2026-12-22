@@ -6,7 +6,8 @@ A request's span is named after its method, with the tool or prompt appended for
 ``params._meta`` is its parent, and the transport's span (the HTTP server span) is linked.
 The span ends once the response is written: an error response records its code
 (``rpc.status_code``, and ``error.type`` unless the request itself was at fault), and a
-``tools/call`` result with ``isError`` is a ``tool_error``.
+``tools/call`` result with ``isError`` fails the span as a ``tool_error``, though it is a
+successful response.
 """
 
 from __future__ import annotations
@@ -18,11 +19,13 @@ from typing import Any, Literal
 from pyfect._core import Effect
 from pyfect._fiber import Fiber
 from pyfect.ai._tool_arguments import stringify_tool_arguments
-from pyfect.ai.mcp_schema import JsonObject
+from pyfect.ai.mcp_schema import TOOL_ERROR_META_KEY, JsonObject
 from pyfect.ai.toolkit import RecordToolArguments
 from pyfect.clock import Clock
 from pyfect.effect import sync, with_fiber
+from pyfect.errors import TaggedError
 from pyfect.exit import Exit, Success
+from pyfect.exit import fail as exit_fail
 from pyfect.exit import void as exit_void
 from pyfect.http.headers import Headers
 from pyfect.http.server_request import HttpServerRequest
@@ -219,9 +222,10 @@ def _end(
         span.attribute("error.type", str(code))
         span.end(now, answered)
         return
-    if request.method == "tools/call" and _is_tool_error(state.reply):
+    failed = _tool_error(state.reply) if request.method == "tools/call" else None
+    if failed is not None:
         span.attribute("error.type", "tool_error")
-    span.end(now, answered)
+    span.end(now, answered if failed is None else exit_fail(failed))
 
 
 def _error_code(reply: JsonObject) -> int | None:
@@ -232,9 +236,23 @@ def _error_code(reply: JsonObject) -> int | None:
     return code if isinstance(code, int) and not isinstance(code, bool) else None
 
 
-def _is_tool_error(reply: JsonObject) -> bool:
+@dataclass(eq=False)
+class ToolResultError(TaggedError):
+    """What a span ends with when its tool call answered an error result."""
+
+    message: str
+
+
+def _tool_error(reply: JsonObject) -> ToolResultError | None:
+    """The error of a result with ``isError``, naming the tag of a declared failure."""
     result = reply.get("result")
-    return isinstance(result, Mapping) and result.get("isError") is True
+    if not isinstance(result, Mapping) or result.get("isError") is not True:
+        return None
+    message = "Tool call returned an error result"
+    meta = result.get("_meta")
+    info = meta.get(TOOL_ERROR_META_KEY) if isinstance(meta, Mapping) else None
+    tag = info.get("tag") if isinstance(info, Mapping) and info.get("kind") == "failure" else None
+    return ToolResultError(f"{message}: {tag}" if isinstance(tag, str) and tag else message)
 
 
 __all__ = ["RecordError", "RequestSpan", "traced"]
