@@ -20,12 +20,14 @@ transaction::
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass
 from typing import Any, Never, cast, overload
 
 from pyfect._core import Effect, _Locally, _MatchCause, _Succeed, _Suspend
 from pyfect.batching import Entry, Request, RequestResolver
 from pyfect.batching import request as make_request
 from pyfect.cause import Cause
+from pyfect.context import Context
 from pyfect.errors import NoSuchElementException
 from pyfect.exit import Failure, Success
 from pyfect.exit import fail as exit_fail
@@ -114,25 +116,36 @@ def _transaction_key(entry: Entry[Any]) -> Hashable:
 type _Entries = Sequence[Entry[SqlRequest[Any, Any, Any, Any]]]
 
 
-def _in_context[A, E](effect: Effect[A, E, Any], entry: Entry[Any]) -> Effect[A, E]:
-    context = entry.context
+def _in_context[A, E](effect: Effect[A, E, Any], context: Context[Any]) -> Effect[A, E]:
     return _Locally(effect, lambda _: context)
+
+
+@dataclass(frozen=True, slots=True)
+class _Batch:
+    """The requests of a batch whose payloads encoded."""
+
+    inputs: list[object]
+    """The encoded payloads."""
+    entries: list[Entry[Any]]
+    """Their requests, in the same order."""
+    context: Context[Any]
+    """The first request's (of the whole batch), in which the batch's query runs."""
 
 
 def _fail_entry(entry: Entry[Any], cause: Cause[SchemaError]) -> None:
     entry.complete_unsafe(Failure(cause))
 
 
-def _encode_each(
+def _encode_then[E](
     entries: _Entries,
     schema: Codec[Any, Any, Any, Any],
+    answer: Callable[[_Batch], Effect[None, E]],
     fail: Callable[[Entry[Any], Cause[SchemaError]], None] = _fail_entry,
-) -> Effect[tuple[list[object], list[Entry[Any]]]]:
-    """Each entry's encoded payload, and the entries that encoded; those
-    that did not are failed with the schema error (by ``fail``)."""
+) -> Effect[None, E]:
+    """Encode each entry's payload, fail those that do not encode with their
+    schema error (by ``fail``), and ``answer`` the others, if any."""
     encode = encode_effect(schema)
-    inputs: list[object] = []
-    encoded: list[Entry[Any]] = []
+    batch = _Batch([], [], entries[0].context)
 
     def one(entry: Entry[Any]) -> Effect[None]:
         def failed(cause: Cause[SchemaError]) -> Effect[None]:
@@ -140,22 +153,35 @@ def _encode_each(
             return _Succeed(None)
 
         def succeeded(value: object) -> Effect[None]:
-            inputs.append(value)
-            encoded.append(entry)
+            batch.inputs.append(value)
+            batch.entries.append(entry)
             return _Succeed(None)
 
-        return _MatchCause(_in_context(encode(entry.request.payload), entry), failed, succeeded)
+        encoded = _in_context(encode(entry.request.payload), entry.context)
+        return _MatchCause(encoded, failed, succeeded)
 
     run: Effect[None] = _Succeed(None)
     for entry in entries:
         run = run.and_then(_Suspend(lambda entry=entry: one(entry)))
-    return run.map(lambda _: (inputs, encoded))
+    return run.flat_map(lambda _: answer(batch) if batch.inputs else _Succeed(None))
+
+
+def _answering(
+    schema: Codec[Any, Any, Any, Any], answer: Callable[[_Batch], Effect[None, Any]]
+) -> SqlResolver[Any, Any, Any, Any]:
+    """The resolver of ``answer``, which sees only the requests that encoded:
+    the others have their schema error, which completing them again would
+    replace in a ``with_cache``."""
+    return RequestResolver.make_grouped(
+        key=_transaction_key,
+        resolver=lambda entries, _key: _encode_then(entries, schema, answer),
+    )
 
 
 def _decode_rows(
-    result: Codec[Any, Any, Any, Any], rows: Sequence[object], entry: Entry[Any]
+    result: Codec[Any, Any, Any, Any], rows: Sequence[object], batch: _Batch
 ) -> Effect[tuple[Any, ...], SchemaError]:
-    return _in_context(decode_unknown_effect(Array(result))(rows), entry)
+    return _in_context(decode_unknown_effect(Array(result))(rows), batch.context)
 
 
 def ordered[In, A, E = Never, R = Never](
@@ -168,26 +194,19 @@ def ordered[In, A, E = Never, R = Never](
     requests; a different number of rows fails every request with
     ``ResultLengthMismatch``."""
 
-    def resolve(entries: _Entries, _key: Hashable) -> Effect[None, Any]:
-        def run(encoded: tuple[list[object], list[Entry[Any]]]) -> Effect[None, Any]:
-            inputs, encoded_entries = encoded
-            if not inputs:
-                return _Succeed(None)
+    def answer(batch: _Batch) -> Effect[None, Any]:
+        def check(rows: Sequence[object]) -> Effect[None, Any]:
+            if len(rows) != len(batch.inputs):
+                from pyfect.effect import fail
 
-            def check(rows: Sequence[object]) -> Effect[None, Any]:
-                if len(rows) != len(inputs):
-                    from pyfect.effect import fail
+                return fail(ResultLengthMismatch(expected=len(batch.inputs), actual=len(rows)))
+            return _decode_rows(result, rows, batch).map(
+                lambda values: _complete_all(batch.entries, values)
+            )
 
-                    return fail(ResultLengthMismatch(expected=len(inputs), actual=len(rows)))
-                return _decode_rows(result, rows, entries[0]).map(
-                    lambda values: _complete_all(encoded_entries, values)
-                )
+        return _in_context(execute(batch.inputs), batch.context).flat_map(check)
 
-            return _in_context(execute(inputs), entries[0]).flat_map(check)
-
-        return _encode_each(entries, request).flat_map(run)
-
-    return RequestResolver.make_grouped(key=_transaction_key, resolver=resolve)
+    return _answering(request, answer)
 
 
 def _complete_all(entries: Sequence[Entry[Any]], values: Sequence[object]) -> None:
@@ -210,32 +229,21 @@ def grouped[In, A, K: Hashable, Row, E = Never, R = Never](
     ``request_group_key`` (at least one; none fails with
     ``NoSuchElementException``)."""
 
-    def resolve(entries: _Entries, _key: Hashable) -> Effect[None, Any]:
-        def run(encoded: tuple[list[object], list[Entry[Any]]]) -> Effect[None, Any]:
-            inputs, _ = encoded
-            if not inputs:
-                return _Succeed(None)
+    def answer(batch: _Batch) -> Effect[None, Any]:
+        def complete(rows: Sequence[Row], values: Sequence[A]) -> None:
+            groups: dict[K, list[A]] = {}
+            for value, row in zip(values, rows, strict=True):
+                groups.setdefault(result_group_key(value, row), []).append(value)
+            for entry in batch.entries:
+                group = groups.get(request_group_key(entry.request.payload))
+                entry.complete_unsafe(_NO_SUCH_ELEMENT if group is None else Success(tuple(group)))
 
-            def complete(rows: Sequence[Row], values: Sequence[A]) -> None:
-                groups: dict[K, list[A]] = {}
-                for value, row in zip(values, rows, strict=True):
-                    groups.setdefault(result_group_key(value, row), []).append(value)
-                for entry in entries:
-                    group = groups.get(request_group_key(entry.request.payload))
-                    entry.complete_unsafe(
-                        _NO_SUCH_ELEMENT if group is None else Success(tuple(group))
-                    )
+        def decode(rows: Sequence[Row]) -> Effect[None, Any]:
+            return _decode_rows(result, rows, batch).map(lambda values: complete(rows, values))
 
-            def decode(rows: Sequence[Row]) -> Effect[None, Any]:
-                return _decode_rows(result, rows, entries[0]).map(
-                    lambda values: complete(rows, values)
-                )
+        return _in_context(execute(batch.inputs), batch.context).flat_map(decode)
 
-            return _in_context(execute(inputs), entries[0]).flat_map(decode)
-
-        return _encode_each(entries, request).flat_map(run)
-
-    return RequestResolver.make_grouped(key=_transaction_key, resolver=resolve)
+    return _answering(request, answer)
 
 
 def find_by_id[Id: Hashable, A, Row, E = Never, R = Never](
@@ -254,11 +262,7 @@ def find_by_id[Id: Hashable, A, Row, E = Never, R = Never](
             by_id.setdefault(entry.request.payload, []).append(entry)
         firsts = [same[0] for same in by_id.values()]
 
-        def run(encoded: tuple[list[object], list[Entry[Any]]]) -> Effect[None, Any]:
-            inputs, _ = encoded
-            if not inputs:
-                return _Succeed(None)
-
+        def answer(batch: _Batch) -> Effect[None, Any]:
             def complete(rows: Sequence[Row], values: Sequence[A]) -> None:
                 for value, row in zip(values, rows, strict=True):
                     same = by_id.pop(result_id(value, row), None)
@@ -269,18 +273,16 @@ def find_by_id[Id: Hashable, A, Row, E = Never, R = Never](
                         entry.complete_unsafe(_NO_SUCH_ELEMENT)
 
             def decode(rows: Sequence[Row]) -> Effect[None, Any]:
-                return _decode_rows(result, rows, entries[0]).map(
-                    lambda values: complete(rows, values)
-                )
+                return _decode_rows(result, rows, batch).map(lambda values: complete(rows, values))
 
-            return _in_context(execute(inputs), entries[0]).flat_map(decode)
+            return _in_context(execute(batch.inputs), batch.context).flat_map(decode)
 
         def fail_all(entry: Entry[Any], cause: Cause[SchemaError]) -> None:
             # Requests for the same id share its encoding failure.
             for same in by_id.pop(entry.request.payload):
                 same.complete_unsafe(Failure(cause))
 
-        return _encode_each(firsts, id, fail_all).flat_map(run)
+        return _encode_then(firsts, id, answer, fail_all)
 
     return RequestResolver.make_grouped(key=_transaction_key, resolver=resolve)
 
@@ -292,21 +294,14 @@ def void[In, E = Never, R = Never](
 ) -> SqlResolver[In, None, E | SchemaError, R]:
     """Requests without a result: ``execute`` runs them together."""
 
-    def resolve(entries: _Entries, _key: Hashable) -> Effect[None, Any]:
-        def run(encoded: tuple[list[object], list[Entry[Any]]]) -> Effect[None, Any]:
-            inputs, _ = encoded
-            if not inputs:
-                return _Succeed(None)
+    def answer(batch: _Batch) -> Effect[None, Any]:
+        def complete(_: object) -> None:
+            for entry in batch.entries:
+                entry.complete_unsafe(Success(None))
 
-            def complete(_: object) -> None:
-                for entry in entries:
-                    entry.complete_unsafe(Success(None))
+        return _in_context(execute(batch.inputs), batch.context).map(complete)
 
-            return _in_context(execute(inputs), entries[0]).map(complete)
-
-        return _encode_each(entries, request).flat_map(run)
-
-    return RequestResolver.make_grouped(key=_transaction_key, resolver=resolve)
+    return _answering(request, answer)
 
 
 __all__ = ["SqlRequest", "SqlResolver", "find_by_id", "grouped", "ordered", "request", "void"]
