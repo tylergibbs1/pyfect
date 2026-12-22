@@ -1,8 +1,8 @@
 """Transactions and the shared SQLite connection, beyond Effect's tests:
-concurrent savepoints of one transaction, and ``make_sqlite_acquirers``
-without ``is_transaction``."""
+concurrent savepoints of one transaction, a ``begin`` that raises, and
+``make_sqlite_acquirers`` without ``is_transaction``."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 import pyfect as fx
@@ -12,21 +12,24 @@ from pyfect.sql.connection import Connection, Row, TransformRows
 from pyfect.sql.error import SqlError, UnknownError
 
 
-def _harness(calls: list[str]) -> sql_client.WithTransaction:
+def _harness(
+    calls: list[str],
+    begin: Callable[[Connection, str | None], fx.Effect[None, SqlError]] | None = None,
+) -> sql_client.WithTransaction:
     conn = cast("Connection", object())
 
-    def record(name: str) -> fx.Effect[None, SqlError]:
+    def record(name: str) -> fx.Effect[None]:
         return fx.sync(lambda: calls.append(name))
 
     def acquire(_restore: Any) -> fx.Effect[Connection, SqlError, fx.Scope]:
-        return fx.succeed(conn)
+        return fx.add_finalizer(lambda _: record("give back")).as_(conn)
 
     return sql_client.make_with_transaction(
         sql_client.TransactionOptions(
             transaction_service=sql_client.transaction_connection(),
             span_attributes=(),
             acquire_connection=acquire,
-            begin=lambda _conn, _statement: record("begin"),
+            begin=begin or (lambda _conn, _statement: record("begin")),
             savepoint=lambda _conn, depth: record(f"savepoint({depth})"),
             commit=lambda _conn: record("commit"),
             rollback=lambda _conn: record("rollback"),
@@ -64,7 +67,24 @@ def test_concurrent_savepoints_of_one_transaction_run_one_at_a_time():
         "b end",
         "release(1)",
         "commit",
+        "give back",
     ]
+
+
+@testing.effect
+def test_gives_the_connection_back_when_begin_raises():
+    """Effect's "releases the connection when the driver's begin throws synchronously"
+    (Effect-TS/effect#12053)."""
+    calls: list[str] = []
+    defect = RuntimeError("begin raised")
+
+    def begin(_conn: Connection, _statement: str | None) -> fx.Effect[None, SqlError]:
+        raise defect
+
+    exit_ = yield from _harness(calls, begin)(fx.void).exit()
+
+    assert exit_ == fx.exit.die(defect)
+    assert calls == ["give back"]
 
 
 # --- make_sqlite_acquirers without is_transaction ---------------------------------

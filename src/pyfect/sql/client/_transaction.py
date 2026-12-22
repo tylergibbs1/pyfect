@@ -398,19 +398,18 @@ class WithTransaction:
 
             return _MatchCause(body, lambda c: finish(Failure(c)), lambda a: finish(Success(a)))
 
-        def start(conn: Connection) -> Effect[None, SqlError]:
-            if depth == 0:
-                return self._control(
-                    "BEGIN", opts.begin(conn, fiber.get_ref(BeginTransaction)), span
-                )
-            return self._control("SAVEPOINT", opts.savepoint(conn, depth), span)
+        def run_on(conn: Connection) -> Effect[A, E | SqlError, R]:
+            started = (
+                self._control("BEGIN", opts.begin(conn, fiber.get_ref(BeginTransaction)), span)
+                if depth == 0
+                else self._control("SAVEPOINT", opts.savepoint(conn, depth), span)
+            )
+            return started.flat_map(lambda _: in_level(conn))
 
         transaction: Effect[A, E | SqlError, R]
         if parent is not None:
             # Checked under the savepoint permit: the parent can end while we wait.
-            transaction = active_transaction_connection(parent).flat_map(
-                lambda conn: start(conn).flat_map(lambda _: in_level(conn))
-            )
+            transaction = active_transaction_connection(parent).flat_map(run_on)
         else:
             acquire: Effect[Connection, SqlError] = _Locally(
                 opts.acquire_connection(restore), lambda ctx: ctx.add(Scope, scope)
@@ -424,11 +423,9 @@ class WithTransaction:
                     return conn
 
                 acquire = acquire.map(waited)
-            transaction = _MatchCause(
-                acquire,
-                lambda c: _run_finalizer(scope.close(Failure(c)), Failure(c)),
-                lambda conn: _on_exit(start(conn).flat_map(lambda _: in_level(conn)), scope.close),
-            )
+            # Around both, so whatever ends them, a raise by ``begin`` included,
+            # gives the connection back.
+            transaction = _on_exit(acquire.flat_map(run_on), scope.close)
 
         def settle(_: Exit[Any, Any]) -> Effect[None]:
             if not committed or not buffer.callbacks:
