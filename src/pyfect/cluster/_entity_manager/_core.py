@@ -21,8 +21,8 @@ from pyfect.cluster.message_storage import MessageStorageService
 from pyfect.cluster.sharding_config import ShardingConfigService
 from pyfect.cluster.snowflake import Snowflake, SnowflakeGenerator
 from pyfect.context import Context
-from pyfect.effect import interrupt, sync
-from pyfect.exit import Exit
+from pyfect.effect import interrupt, suspend, sync
+from pyfect.exit import Exit, Failure
 from pyfect.latch import Latch
 from pyfect.rpc import AnyRpc
 from pyfect.rpc import message as rpc_message
@@ -102,14 +102,26 @@ class ManagerCore:
                 def body(restore: Restore) -> Effect[Any, Any, Any]:
                     current = RequestTransaction()
                     entry.transaction = current
+                    begun = False
+
+                    def begin() -> Effect[Any, Any, Any]:
+                        nonlocal begun
+                        begun = True
+                        return restore(effect)
 
                     def settled(outcome: Exit[Any, Any]) -> Effect[None]:
                         if entry.transaction is current:
                             entry.transaction = None
+                        if (
+                            not begun
+                            and isinstance(outcome, Failure)
+                            and not outcome.cause.has_interrupts
+                        ):
+                            entry.begin_failure = outcome.cause
                         settle = current.settle
                         return sync(lambda: None) if settle is None else settle(outcome)
 
-                    return storage.with_transaction(restore(effect)).on_exit(settled)
+                    return storage.with_transaction(suspend(begin)).on_exit(settled)
 
                 return uninterruptible_mask(body)
 

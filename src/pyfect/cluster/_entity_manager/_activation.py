@@ -6,7 +6,7 @@ it was serving), and drain it when its scope closes."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Never
 
 from pyfect import cause as Cause
 from pyfect import exit as Exit
@@ -48,7 +48,7 @@ from ._core import (
     retry_respond,
     set_context,
 )
-from ._exit_reply import ExitReply
+from ._exit_reply import ExitReply, is_transient
 from ._state import EntityState, RequestEntry, WriteFn
 
 _VOID: Effect[None] = succeed(None)
@@ -95,6 +95,24 @@ class _Activation:
         """Whether this entity may still answer requests: it is not retired
         and its shard is assigned to this runner."""
         return self.is_active() and self.core.options.sharding.has_shard_id(self.address.shard_id)
+
+    def not_assigned(self) -> Effect[Never, EntityNotAssignedToRunner]:
+        return suspend(lambda: fail(EntityNotAssignedToRunner(address=self.address)))
+
+    def require_owner(self) -> Effect[None, EntityNotAssignedToRunner]:
+        return suspend(lambda: _VOID if self.is_owner() else self.not_assigned())
+
+    def until_retired[A, E](self, effect: Effect[A, E]) -> Effect[A, E | EntityNotAssignedToRunner]:
+        """``effect``, given up when the entity retires, so that a wait for
+        storage does not stall the drain."""
+        given_up = self.retired.when_open(self.not_assigned())
+        return suspend(
+            lambda: (
+                effect.interruptible().race_first(given_up)
+                if self.is_active()
+                else self.not_assigned()
+            )
+        )
 
     def _ref(self) -> ResourceRef[WriteFn]:
         ref = self.write_ref
@@ -294,22 +312,8 @@ class _Activation:
                 delayed = activation.restart_delay().and_then(suspend(again))
                 return once_exited(delayed.on_interrupt(suspend(leave)))
 
-            def on_exit(response: rpc_message.ResponseExit) -> Effect[None]:
-                request_id = Snowflake(int(response.request_id))
-                request = activation.active_requests.get(request_id)
-                if request is None:
-                    return _VOID
-                request.sent_reply = True
-                request.sent_exit = True
-                exit = response.exit
-                # Rebuild interrupts are not replies; replacement handlers replay the request.
-                if (
-                    shutting_down[0]
-                    and isinstance(exit, Exit.Failure)
-                    and exit.cause.has_interrupts
-                    and activation.is_active()
-                ):
-                    return _VOID
+            def answer(request: RequestEntry, exit: Exit.Exit[Any, Any]) -> Effect[None]:
+                request_id = request.message.envelope.request_id
                 persisted = core.storage_enabled and request.message.annotations.get(Persisted)
                 if persisted and isinstance(exit, Exit.Failure) and exit.cause.has_interrupts:
                     # A durable request interrupted by shutdown, or abandoned
@@ -318,7 +322,7 @@ class _Activation:
                     abandoned = _cluster_abandon.is_cause(exit.cause) and not activation.is_owner()
                     if shutting_down[0] or request.terminating or abandoned:
                         activation.remove_active_request(request_id)
-                        return storage.unregister_reply_handler(request.message.envelope.request_id)
+                        return storage.unregister_reply_handler(request_id)
                     # An uninterruptible request ignores the interrupt and runs again.
                     if is_uninterruptible_for_server(request.message.annotations):
                         request.sent_exit = False
@@ -327,12 +331,37 @@ class _Activation:
                 return ExitReply(
                     activation=activation,
                     request=request,
-                    request_id=request_id,
                     exit=exit,
                     persisted=persisted,
                     restart_from=restart_from,
                     rerun=rerun,
                 ).run()
+
+            def on_exit(response: rpc_message.ResponseExit) -> Effect[None]:
+                request = activation.active_requests.get(Snowflake(int(response.request_id)))
+                if request is None:
+                    return _VOID
+                request.sent_reply = True
+                request.sent_exit = True
+                exit = response.exit
+                # The server answers a request whose transaction did not begin
+                # with an interrupt; that answer alone takes the failure.
+                begin_failure, request.begin_failure = request.begin_failure, None
+                # Rebuild interrupts are not replies; replacement handlers replay the request.
+                if (
+                    shutting_down[0]
+                    and isinstance(exit, Exit.Failure)
+                    and exit.cause.has_interrupts
+                    and activation.is_active()
+                ):
+                    return _VOID
+                if begin_failure is None:
+                    return answer(request, exit)
+                if is_transient(begin_failure):
+                    return rerun(request)
+                if not options.disable_fatal_defects:
+                    return restart_from(begin_failure)
+                return answer(request, Exit.die(begin_failure.squash()))
 
             def on_chunk(response: rpc_message.ResponseChunk) -> Effect[None]:
                 request_id = Snowflake(int(response.request_id))

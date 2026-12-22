@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from pyfect._core import Effect
+from pyfect.cause import Cause
 from pyfect.cluster.entity._handlers import Concurrency
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.message import IncomingRequestLocal
@@ -56,6 +57,8 @@ class RequestEntry:
     sequence: int = 0
     caller_scope: CloseableScope | None = None
     transaction: RequestTransaction | None = None
+    begin_failure: Cause[Any] | None = None
+    """Why the request's transaction did not begin, so its handler never ran."""
     interrupted: bool = False
     """An interrupt arrived while no handlers were ready; it is sent to each
     later handler generation instead of the request."""

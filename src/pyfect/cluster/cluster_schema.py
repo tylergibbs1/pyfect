@@ -25,16 +25,23 @@ class Persisted(Reference[bool], key="effect/cluster/ClusterSchema/Persisted"):
 
 class WithTransaction(Reference[bool], key="effect/cluster/ClusterSchema/WithTransaction"):
     """The handler and the reply are saved in one storage transaction
-    (default ``False``), when the message storage has transactions. A
-    persisted request's success reply is saved in it, a failure reply once
-    it has rolled back. When the commit or the rollback fails, the request
-    runs again unless its success was stored after all.
+    (default ``False``), when the message storage has transactions.
 
-    With ``disable_fatal_defects``, a handler defect that is a retryable
-    ``SqlError``, such as a deadlock or a lost connection, is not the
-    request's reply either: the request runs again after the entity's
-    ``defect_retry_policy`` delay, and requests queued behind it may run
-    first. So a handler must tolerate running more than once."""
+    A persisted request's success reply is saved in it, a failure reply once
+    it has rolled back, however long storage is unavailable. When a commit
+    fails, a success reply that was stored after all is the request's reply.
+    Otherwise a transaction that fails to begin, commit or roll back rebuilds
+    the entity, which runs the request again. So a handler must tolerate
+    running more than once.
+
+    A transaction that fails to begin with a retryable ``SqlError``, such as
+    a lock timeout, does not rebuild the entity: only its request runs again,
+    after the ``defect_retry_policy`` delay, and requests queued behind it
+    may run first. With ``disable_fatal_defects`` the same goes for a failed
+    commit, and for a handler that dies of a retryable ``SqlError`` or of a
+    lost connection. A transaction that fails to begin with any other error
+    is then the request's reply, as a defect, and a handler's own failure
+    stays its reply when only the rollback fails."""
 
     @classmethod
     def default(cls) -> bool:
