@@ -61,10 +61,6 @@ class _Waiter:
         self.fiber = fiber
 
 
-_MIXED = object()
-"""A wait list's waiters belong to several runs, or one has no fiber."""
-
-
 def unlocked(lock: Lock, wakes: list[Callable[[], None]]) -> None:
     """Call ``wakes`` with ``lock``, which the caller holds, let go meanwhile: a woken
     fiber of the run on this thread runs at once and may take it."""
@@ -115,9 +111,10 @@ class WaitList:
         self._waiters: deque[_Waiter] = deque()
         # Whether a ``notify_ready_soon`` task is pending.
         self._soon = False  # pragma: no mutate, falsy either way
-        # The run every waiter belongs to, or ``_MIXED``: a notifier of that run
-        # has no waiter of another run to wake now, and skips looking for one.
-        self._run: object = _MIXED
+        # The run every waiter belongs to, or ``None`` when they have several or one
+        # has no fiber: a notifier of that run has no waiter of another run to wake
+        # now, and skips looking for one.
+        self._run: object = None  # pragma: no mutate, the first waiter sets it
 
     def wait[E = Never](
         self,
@@ -139,11 +136,11 @@ class WaitList:
                     return None
                 fiber = current_fiber()
                 waiter = _Waiter(ready, lambda: resume(WOKEN), fiber)
-                run = _MIXED if fiber is None else fiber._run_scheduler
+                run = None if fiber is None else fiber._run_scheduler  # pragma: no mutate, speed
                 if not self._waiters:
-                    self._run = run
+                    self._run = run  # pragma: no mutate, a shortcut
                 elif self._run is not run:
-                    self._run = _MIXED
+                    self._run = None  # pragma: no mutate, any other value
                 self._waiters.append(waiter)
             return _Sync(lambda: self._discard(waiter))
 
@@ -178,13 +175,8 @@ class WaitList:
         if not self._waiters:
             return
         # ``current_run_scheduler()``, inlined: an offer calls this for each item.
-        drain = _thread.drain
-        if (
-            self._run is _MIXED
-            or drain is None
-            or drain.current is None
-            or self._run is not drain.run_scheduler
-        ):
+        drain = _thread.drain  # pragma: no mutate, None only looks through the waiters
+        if drain is None or drain.current is None or self._run is not drain.run_scheduler:
             foreign = self._take(lambda waiter: not of_this_run(waiter.fiber))
             unlocked(self._lock, [waiter.wake for waiter in foreign])
         if self._soon or not self._waiters:

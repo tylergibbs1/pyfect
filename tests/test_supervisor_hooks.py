@@ -9,12 +9,13 @@ The racers of a race start with no parent, as in Effect 4.2.1 (also §4).
 """
 
 import sys
-from typing import Any
+from collections.abc import Set as AbstractSet
+from typing import Any, cast
 
 import pytest
 
 import pyfect as fx
-from pyfect import supervisor
+from pyfect import scope, supervisor, testing
 from pyfect.supervisor import CurrentSupervisor
 
 type AnyFiber = fx.Fiber[Any, Any]
@@ -145,3 +146,79 @@ def test_a_racer_starts_without_a_parent_as_in_effects_race_all():
 
     assert fx.run_blocking(program) == 1
     assert starts.parents == [None, None]
+
+
+class Blocks(Starts):
+    """Also what each wait was reported to block on, sets and lists as the list they held."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.blocked_on: list[object] = []
+
+    def on_block(self, fiber: AnyFiber, blocked_on: object | None, /) -> None:
+        many = isinstance(blocked_on, (list, AbstractSet))
+        self.blocked_on.append(list(cast("Any", blocked_on)) if many else blocked_on)
+
+
+def _blocked_on(wait: fx.Effect[Any, Any]) -> fx.Effect[object]:
+    """What ``wait``, which does not end by itself, is first reported to block on."""
+    blocks = Blocks()
+
+    @fx.gen
+    def program():
+        fiber = yield from wait.fork(start_immediately=True).pipe(
+            fx.provide_service(CurrentSupervisor, blocks)
+        )
+        yield from fiber.interrupt()
+        return blocks.blocked_on[0]
+
+    return program
+
+
+@testing.effect
+def test_a_wait_on_a_primitive_reports_the_primitive():
+    queue = yield from fx.Queue[int].bounded(1)
+    semaphore = yield from fx.Semaphore.make(0)
+    assert (yield from _blocked_on(queue.take())) is queue
+    assert (yield from _blocked_on(semaphore.take(1))) is semaphore
+
+
+@testing.effect
+def test_a_concurrent_for_each_reports_the_fibers_it_forked():
+    # The last fiber to block is the caller: its children start, and block, first.
+    blocks = Blocks()
+    each = fx.for_each(range(2), lambda _: fx.never, concurrency="unbounded")
+    fiber = yield from each.fork(start_immediately=True).pipe(
+        fx.provide_service(CurrentSupervisor, blocks)
+    )
+    yield from fiber.interrupt()
+    children = blocks.blocked_on[2]
+    assert isinstance(children, list)
+    assert len(cast("list[object]", children)) == 2
+
+
+@testing.effect
+def test_a_fiber_that_waits_for_its_children_to_stop_reports_them():
+    release = yield from fx.Latch.make()
+    blocks = Blocks()
+    parent = yield from (
+        release.wait()
+        .uninterruptible()
+        .fork(start_immediately=True)
+        .fork(start_immediately=True)
+        .pipe(fx.provide_service(CurrentSupervisor, blocks))
+    )
+    [child] = parent._children  # pyright: ignore[reportPrivateUsage]
+    yield from release.open()
+    yield from parent.await_exit()
+    assert blocks.blocked_on == [release, [child]]
+
+
+@testing.effect
+def test_a_fork_into_a_closed_scope_reports_the_forker():
+    starts = Starts()
+    closed = yield from scope.make()
+    yield from closed.close(fx.exit.void)
+    forker = fx.Fiber.get_current()
+    yield from scope.fork_in(fx.never, closed).pipe(fx.provide_service(CurrentSupervisor, starts))
+    assert starts.parents == [forker]

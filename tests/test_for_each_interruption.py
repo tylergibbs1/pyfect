@@ -134,3 +134,19 @@ def test_offer_all_reads_the_iterable_when_it_runs():
         return (yield from q.take_all())
 
     assert list(run(program)) == [1, 2]
+
+
+def test_a_child_ended_by_a_later_items_first_step_does_not_end_the_for_each():
+    """No child is alive for a moment then, with items still to take."""
+    ended: list[int] = []
+
+    @fx.gen
+    def program():
+        gate = yield from fx.Deferred[None].make()
+        bodies = [gate.wait(), gate.succeed(None).and_then(fx.yield_now()), fx.yield_now()]
+        yield from fx.for_each(
+            range(3), lambda i: bodies[i].map(lambda _: ended.append(i)), concurrency="unbounded"
+        )
+        return tuple(ended)
+
+    assert sorted(fx.run_blocking(program)) == [0, 1, 2]

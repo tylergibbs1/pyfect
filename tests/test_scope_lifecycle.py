@@ -155,3 +155,15 @@ def test_run_in_a_closed_scope_interrupts_the_fiber():
     assert isinstance(ex, fx.Failure) and ex.cause.interruptors == frozenset({running_id})
     assert done_exit == fx.Success(1)
     assert scope.finalizer_count == 0
+
+
+def test_closing_a_scope_leaves_the_fiber_interruptible():
+    @fx.gen
+    def program():
+        fiber = yield from CloseableScope().close(fx.Success(None)).and_then(fx.never).fork()
+        yield from fx.yield_now()
+        fiber.interrupt_as_unsafe(None)
+        return (yield from fiber.await_exit())
+
+    ex = run(program.timeout("5 seconds").or_die())
+    assert isinstance(ex, fx.Failure) and ex.cause.has_interrupts_only

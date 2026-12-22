@@ -167,9 +167,7 @@ class _Concurrent[T, B, E, R]:
                 return _Callback(partial(self._register, eff, fibers), fibers.keys())
             self.pending = None
             if self._fork(i, eff, batch):
-                if batch.paused:
-                    return None
-                break
+                return None
         return self._end()
 
     def _fork(self, i: int, eff: Effect[B, E, R], batch: _Batch) -> bool:
@@ -254,7 +252,7 @@ class _Concurrent[T, B, E, R]:
     def _fail_defect(self, exc: BaseException) -> Effect[None, E, R]:
         defect: Exit[None, Any] = Failure(die_cause(exc))
         self.terminal = defect
-        self.done = True
+        self.done = True  # pragma: no mutate, the caller has resumed already
         if self.fibers:
             stop = interrupt_all(list(self.fibers)).uninterruptible()
             return _FlatMap(stop, lambda _: _FromExit(self.terminal or defect))

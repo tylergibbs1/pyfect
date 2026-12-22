@@ -146,7 +146,7 @@ def merge_all(
                     while len(fibers) >= n:
                         fiber, fiber_scope = next(iter(fibers.items()))
                         del fibers[fiber]
-                        if not fibers:
+                        if not fibers:  # pragma: no mutate, waited on only after this loop
                             yield from done_latch.open()
                         yield from fiber.interrupt()
                         # A worker interrupted before it starts never closes its own

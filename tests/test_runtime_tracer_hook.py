@@ -43,9 +43,16 @@ def test_the_hook_runs_steps_and_continuations_with_their_values_and_causes():
             .uninterruptible()
             .catch_all(lambda e: fx.sync(lambda: record("caught", e)))
         )
+        queue = yield from fx.Queue[int].unbounded()
+        yield from queue.offer(1).map(lambda sent: record("offered", sent))
         return fiber.id, (a, b, c)
 
     fiber_id, values = fx.run_blocking(program.with_tracer(Tracer(NativeSpan, hook)))
     assert values == (1, 2, "boom")
-    assert seen == [("step", 1, True), ("map", 1, True), ("caught", "boom", True)]
+    assert seen == [
+        ("step", 1, True),
+        ("map", 1, True),
+        ("caught", "boom", True),
+        ("offered", True, True),
+    ]
     assert hook.fibers == {fiber_id}

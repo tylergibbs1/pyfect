@@ -5,7 +5,8 @@ itself, so a serial run of the guards parsed `src/` about forty times. The most 
 used trees stay cached up to a budget (every tree would be 1.2 GB per process), so a guard
 looking for names skips files that can't hold them (``mentions``, ``may_hold``).
 ``tests/test_source_cache_guard.py`` keeps every other test file from calling ``ast.parse``
-or globbing for ``*.py`` itself.
+or globbing for ``*.py`` itself. In the mutation run (``scripts/mutation.py``) a test that
+reads a module mutmut rewrote is skipped.
 """
 
 from __future__ import annotations
@@ -21,9 +22,13 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Literal, overload
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "pyfect"
 TESTS = ROOT / "tests"
+MUTMUT = "mutmut.mutation.trampoline"
+"""What a module mutmut rewrote imports."""
 
 
 @functools.cache
@@ -35,7 +40,10 @@ def files(root: Path, pattern: str = "*.py", *, recursive: bool = True) -> tuple
 
 @functools.cache
 def text(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    source = path.read_text(encoding="utf-8")
+    if MUTMUT in source and path.is_relative_to(SRC):
+        pytest.skip(f"{path.name} is mutmut's rewrite, which holds every mutant")
+    return source
 
 
 _TREE_BUDGET = 4 * 2**20

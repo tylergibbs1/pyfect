@@ -408,13 +408,15 @@ def test_ctrl_c_in_user_code_under_run_main_exits_130_after_the_finalizers():
 # --- exit observers -----------------------------------------------------------
 
 
-def test_a_raising_exit_observer_stops_the_ones_after_it():
-    """Checked under Node: the raise is uncaught and later observers do not run."""
+@pytest.mark.parametrize("error", [ZeroDivisionError, RuntimeError])
+def test_a_raising_exit_observer_stops_the_ones_after_it(error: type[Exception]):
+    """Checked under Node: the raise is uncaught and later observers do not run. A
+    ``RuntimeError`` is not taken for ``Context.run``'s own, which the fiber runs again after."""
     seen: list[fx.Exit[int, Never]] = []
 
     async def main() -> None:
         fiber = fx.run_fork(fx.sleep("10 millis").as_(42))
-        fiber.add_observer_unsafe(lambda ex: _raise(ZeroDivisionError()))
+        fiber.add_observer_unsafe(lambda ex: _raise(error()))
         fiber.add_observer_unsafe(seen.append)
         await asyncio.sleep(0.05)
 
@@ -426,7 +428,7 @@ def test_a_raising_exit_observer_stops_the_ones_after_it():
     finally:
         loop.close()
     assert seen == []
-    assert any(isinstance(e, ZeroDivisionError) for e in errors)
+    assert any(isinstance(e, error) for e in errors)
 
 
 # --- guard --------------------------------------------------------------------

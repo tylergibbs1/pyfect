@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Sequence
+from importlib.util import find_spec
 from pathlib import Path
 
 import _source
+import pytest
 
 _SHARED = Path(_source.__file__).resolve()
 _READS = frozenset({"read_text", "read_bytes"})
@@ -106,3 +108,18 @@ Path("docs").rglob("*.mdx")
 """
     found = _offenders(list(ast.walk(_source.parse(source))))
     assert sorted(int(hit.split(":")[0]) for hit in found) == [8, 9, 10, 11, 12, 13, 14]
+
+
+def test_a_scan_of_a_module_mutmut_rewrote_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The mutation run's copy of a module holds every mutant, so a scan of it finds code the
+    module does not have, fails with no mutant active and stops the run."""
+    monkeypatch.setattr(_source, "SRC", tmp_path)
+    rewritten, untouched = tmp_path / "rewritten.py", tmp_path / "untouched.py"
+    rewritten.write_text(f"from {_source.MUTMUT} import wrap_in_trampoline\n")
+    untouched.write_text("x = 1\n")
+    with pytest.raises(pytest.skip.Exception):
+        _source.tree(rewritten)
+    assert _source.text(untouched) == "x = 1\n"
+    assert find_spec(_source.MUTMUT), "the module mutmut's rewritten code imports"

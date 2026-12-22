@@ -345,14 +345,14 @@ class Fiber(Generic[A_co, E_co]):
         # An interrupt delivered to the running fiber that its loop has not met
         # yet (Effect's ``_deferredInterrupt``): it replaces whatever comes
         # next, a failure too, where one met later is added to failures.
-        self._interrupt_fresh = False
+        self._interrupt_fresh = False  # pragma: no mutate, falsy either way
         self._phase: _Phase = "pending"
         # The ``contextvars`` context the fiber parked or paused in, which
         # it resumes in (Effect's captured async context), or that started
         # it, when its first run is scheduled (see _start).
         self._async_context: contextvars.Context | None = None
         # Whether ``_run`` got into the parked context (``Context.run`` may refuse it).
-        self._entered = False
+        self._entered = False  # pragma: no mutate, set before every read
         self._batch_first: Task | _Yielded | None = None
         self._batch: list[Task] | None = None
         self._batch_others: PriorityBuckets | None = None
@@ -535,7 +535,7 @@ class Fiber(Generic[A_co, E_co]):
     def _set_context(self, context: Context) -> None:
         """Switch context, and with it the scheduler and step budget read
         from it (Effect's fiber context cache)."""
-        view = _last_view[0]
+        view = _last_view[0]  # pragma: no mutate, a cache
         if (
             view is None
             or (view.given is not context and view.context is not context)
@@ -546,7 +546,7 @@ class Fiber(Generic[A_co, E_co]):
 
     def _use_view(self, view: _RunView) -> None:
         """Switch to ``view``'s context (one this fiber computed before)."""
-        _last_view[0] = view
+        _last_view[0] = view  # pragma: no mutate, a cache
         self._view = view
         self._ctx = view.context
         self._scheduler: Scheduler = view.scheduler
@@ -614,12 +614,9 @@ class Fiber(Generic[A_co, E_co]):
         ready = ([] if first is None else [first]) + (more or [])
         if others is None:
             return ready
-        buckets = others.drain()
-        return [
-            *(t for p, ts in buckets if p < 0 for t in ts),
-            *ready,
-            *(t for p, ts in buckets if p > 0 for t in ts),
-        ]
+        for task in ready:
+            others.schedule_task(task, 0)
+        return [task for _, tasks in others.drain() for task in tasks]
 
     def _run_batch(self) -> None:
         first = self._batch_first
@@ -642,11 +639,9 @@ class Fiber(Generic[A_co, E_co]):
             # those queued since.
             left = batch[done:]
             if left:
-                pending = self._batch_first is not None or self._batch_others is not None
                 newer = self._take_batch()
                 self._batch_first, self._batch = left[0], left[1:] + newer
-                if not pending:
-                    self._run_scheduler.schedule(self._run_batch)
+                self._run_scheduler.schedule(self._run_batch)
             raise
 
     def _interruptor_annotations(self) -> Context | None:
@@ -696,7 +691,7 @@ class Fiber(Generic[A_co, E_co]):
                 # inside it): then resume in a copy with the same values instead of
                 # staying suspended (as Effect #11013 resumes a context that can no
                 # longer be entered).
-                self._entered = False
+                self._entered = False  # pragma: no mutate, falsy either way
                 try:
                     parked_in.run(self._entered_loop, start)
                 except RuntimeError:
@@ -811,7 +806,7 @@ class Fiber(Generic[A_co, E_co]):
         it (Effect's ``_deferredInterrupt``, failures included); a pending
         one is merged into a failure (``_with_interrupt``)."""
         if self._interrupt_fresh:
-            self._interrupt_fresh = False
+            self._interrupt_fresh = False  # pragma: no mutate, falsy either way
             return _failing(interrupt)
         return self._with_interrupt(cur, interrupt)
 
@@ -898,7 +893,7 @@ class Fiber(Generic[A_co, E_co]):
         try:
             if isinstance(ex, Success):
                 if hook is None:
-                    return frame._on_success(ex.value, self)
+                    return frame._on_success(ex.value, self)  # pragma: no mutate, _loop inlines it
             else:
                 # A failure meets its next handler (or the end of the fiber,
                 # in _loop) annotated with the frame it failed in, as
@@ -928,7 +923,7 @@ class Fiber(Generic[A_co, E_co]):
         if isinstance(exc, KeyboardInterrupt):
             interrupted = Failure(self._record_interrupt(None, None))
             unwind = _Yielded(interrupted, ops=1, decided=False)  # pragma: no mutate, unwinds only
-            self._queue_yielded(unwind, 0)
+            self._queue_yielded(unwind, 0)  # pragma: no mutate, nothing is queued after it
             raise exc
         return _FromExit(exit_die(exc))
 
@@ -968,7 +963,7 @@ class Fiber(Generic[A_co, E_co]):
             self._runtime_metrics.record_fiber_end(self._ctx, ex)
         view = _last_view[0]
         if view is not None and view.context is self._ctx:
-            parent = self._parent
+            parent = self._parent  # pragma: no mutate, None only empties the cache
             if parent is None or parent._ctx is not self._ctx:
                 # Keep the context of a fiber that is done alive no longer
                 # than a fiber that still uses it (a closed scope's exit,
@@ -987,7 +982,7 @@ class Fiber(Generic[A_co, E_co]):
             try:
                 observer = observers.pop(0)
             except IndexError:
-                break
+                break  # pragma: no mutate, nothing follows the loop
             # As Effect: a raise stops the observers after it.
             observer(ex)
         return None
@@ -1020,7 +1015,7 @@ class Fiber(Generic[A_co, E_co]):
         supervisor's ``on_start`` gets ``None``."""
         interruptible = self._interruptible if uninterruptible == "inherit" else not uninterruptible
         # The child switches to this fiber's context: hand it this view.
-        _last_view[0] = self._view
+        _last_view[0] = self._view  # pragma: no mutate, a cache
         child: Fiber[Any, Any] = Fiber(
             self._run_scheduler,
             self._ctx,
@@ -1256,7 +1251,7 @@ class _AsyncFinalizer(Frame):
     def _on_failure(self, cause: Cause[Any], fiber: Fiber[Any, Any]) -> Step:
         if fiber._interruptible:
             fiber._push(_RestoreInterruptible(True))
-            fiber._interruptible = False
+            fiber._interruptible = False  # pragma: no mutate, falsy either way
         if not cause.has_interrupts:
             return _failing(cause)
         return _run_finalizer(self.canceler, Failure(cause))
@@ -1463,28 +1458,3 @@ def _end_children(
         return _Callback(wait, children).as_void()
 
     return _WithFiber(interrupt).flat_map(lambda _: _FromExit(ex))
-
-
-def interrupt_all(
-    fibers: list[Fiber[Any, Any]], by: int | None, annotations: Context | None
-) -> Effect[None, Never, Never]:
-    """Interrupt every fiber and wait for all of them to finish."""
-
-    def register(resume: Callable[[Effect[Any, Any, Any]], None]) -> None:
-        remaining = len(fibers)
-        if remaining == 0:
-            resume(_Succeed(None))
-            return
-
-        def observer(_: Exit[Any, Any]) -> None:
-            nonlocal remaining
-            remaining -= 1
-            if remaining == 0:
-                resume(_Succeed(None))
-
-        for f in fibers:
-            f.interrupt_as_unsafe(by, annotations)
-        for f in fibers:
-            f.add_observer_unsafe(observer)
-
-    return _Callback(register, fibers)

@@ -5,9 +5,12 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+import pytest
+
 import pyfect as fx
 from pyfect import scope as scope_
 from pyfect.cause import Interrupt, reason_annotations
+from pyfect.supervisor import CurrentSupervisor
 from pyfect.tracer import InterruptorStackTrace
 
 
@@ -176,3 +179,128 @@ def test_a_fiber_is_interruptible_again_after_a_canceled_wait():
     ex = fx.run_blocking(program)
     assert isinstance(ex, fx.Failure)
     assert after == []
+
+
+def _from_a_thread(f: Callable[[], object]) -> None:
+    """``f`` run by another thread before this returns: a wake-up from there is queued on the
+    fiber's run, not run at once."""
+    thread = threading.Thread(target=f)
+    thread.start()
+    thread.join()
+
+
+def test_an_interrupt_that_overtakes_a_queued_wake_up_names_its_interruptor():
+    @fx.gen
+    def program():
+        queue = yield from fx.Queue[int].unbounded()
+        taker = yield from queue.take().fork(start_immediately=True)
+        _from_a_thread(lambda: queue.offer_unsafe(1))
+        taker.interrupt_as_unsafe(7, fx.Context.make(_Note, "overtook"))
+        return (yield from taker.await_exit()), (yield from queue.size())
+
+    ex, left = fx.run_blocking(program)
+    assert (_interrupt(ex).fiber_id, _note(_interrupt(ex))) == (7, "overtook")
+    assert left == 1
+
+
+def test_an_uninterruptible_wait_resumed_from_a_thread_finishes_before_a_later_interrupt():
+    resumes: list[Callable[[fx.Effect[int]], None]] = []
+
+    @fx.gen
+    def program():
+        fiber = yield from (
+            fx.callback(resumes.append).uninterruptible().fork(start_immediately=True)
+        )
+        _from_a_thread(lambda: resumes[0](fx.succeed(1)))
+        fiber.interrupt_as_unsafe(None)
+        return (yield from fiber.await_exit())
+
+    assert fx.run_blocking(program) == fx.Success(1)
+
+
+def _raises() -> fx.Effect[None]:
+    raise ValueError("lost")
+
+
+@pytest.mark.parametrize("fails", [lambda: fx.fail("lost"), _raises], ids=["fail", "raise"])
+def test_a_self_interrupt_replaces_the_failure_its_step_ends_with(
+    fails: Callable[[], fx.Effect[None, str]],
+):
+    """Effect's ``_deferredInterrupt``: the running fiber goes on with the interrupt alone."""
+
+    def interrupt_then_fail(_: object) -> fx.Effect[None, str]:
+        fiber = fx.Fiber.get_current()
+        assert fiber is not None
+        fiber.interrupt_as_unsafe(7)
+        return fails()
+
+    ex = fx.run_blocking(
+        fx.void.flat_map(interrupt_then_fail).fork().flat_map(lambda fiber: fiber.await_exit())
+    )
+    assert isinstance(ex, fx.Failure)
+    assert ex.cause.has_interrupts_only
+    assert _interrupt(ex).fiber_id == 7
+
+
+def test_a_fiber_interrupted_at_a_yield_runs_nothing_after_it():
+    ran: list[None] = []
+
+    @fx.gen
+    def program():
+        fiber = yield from fx.yield_now().map(ran.append).fork(start_immediately=True)
+        fiber.interrupt_as_unsafe(None)
+        yield from fiber.await_exit()
+
+    fx.run_blocking(program)
+    assert ran == []
+
+
+def test_a_racer_built_as_the_race_settles_is_interrupted_unstarted_by_the_racing_fiber():
+    gate = fx.Deferred[int]()
+    ends: list[fx.Exit[Any, Any]] = []
+    ran: list[str] = []
+
+    class SettlesOnTheSecondStart:
+        def __init__(self) -> None:
+            self.started = 0
+
+        def on_start(self, fiber: fx.Fiber[Any, Any], parent: object, /) -> None:
+            self.started += 1
+            if self.started == 2:
+                gate.done_unsafe(fx.Success(1))
+
+        def on_end(self, fiber: fx.Fiber[Any, Any], exit: fx.Exit[Any, Any], /) -> None:
+            ends.append(exit)
+
+        def on_block(self, fiber: fx.Fiber[Any, Any], blocked_on: object, /) -> None: ...
+        def on_unblock(self, fiber: fx.Fiber[Any, Any], /) -> None: ...
+
+    @fx.gen
+    def program():
+        me = fx.Fiber.get_current()
+        assert me is not None
+        yield from (
+            gate.wait()
+            .race(fx.sync(lambda: ran.append("second")))
+            .pipe(fx.provide_service(CurrentSupervisor, SettlesOnTheSecondStart()))
+            .with_span("racing")
+        )
+        return me.id
+
+    racing = fx.run_blocking(program)
+    assert ends[0] == fx.Success(1)
+    reason = _interrupt(ends[1])
+    assert (reason.fiber_id, _interruptor_frame(reason)) == (racing, "racing")
+    assert ran == []
+
+
+def test_a_concurrent_for_each_interrupts_the_rest_with_its_frame():
+    exits: list[fx.Exit[Any, Any]] = []
+
+    def item(i: int) -> fx.Effect[None, str]:
+        if i == 1:
+            return fx.yield_now().and_then(fx.fail("stop"))
+        return fx.never.on_exit(lambda ex: fx.sync(lambda: exits.append(ex)))
+
+    fx.run_blocking_exit(fx.for_each([0, 1], item, concurrency=2).with_span("each"))
+    assert _interruptor_frame(_interrupt(exits[0])) == "each"

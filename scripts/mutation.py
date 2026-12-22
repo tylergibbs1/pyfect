@@ -60,6 +60,7 @@ class Group:
 _RUNTIME_TESTS = (
     "test_fibers.py",
     "test_core.py",
+    "test_base_exceptions.py",
     "test_blocking_watchdog.py",
     "cross_run/test_forced_races.py",
     "cross_run/test_run_ownership.py",
@@ -81,6 +82,9 @@ _RUNTIME_TESTS = (
     "test_fresh_stack_limit.py",
     "test_closed_owner_interrupts.py",
     "test_runtime_*.py",
+    "runtime_diff/test_*.py",
+    "test_supervisor_hooks.py",
+    "oracle/test_supervisor.py",
     "interleave/test_*.py",
     "oracle/test_fiber*.py",
     "oracle/test_effect_*.py",
@@ -153,9 +157,6 @@ GROUPS: dict[str, Group] = {
             "oracle/test_exit.py",
             "oracle/test_effect_errors.py",
         ),
-        deselect=(
-            "test_cause_recovery.py::test_only_the_ports_of_effects_electing_sites_elect_defects",
-        ),
     ),
     "scope": Group(
         sources=("scope.py", "_effect_resources.py"),
@@ -165,6 +166,8 @@ GROUPS: dict[str, Group] = {
             "test_resources_in_acquire.py",
             "test_user_callbacks.py",
             "test_use_after_release.py",
+            "test_supervisor_hooks.py",
+            "oracle/test_section4_review.py",
             "oracle/test_scope.py",
             "oracle/test_resource.py",
             "oracle/test_effect_finalizers.py",

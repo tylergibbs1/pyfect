@@ -186,7 +186,8 @@ class CloseableScope:
         if len(entries) == 1:
             # As Effect's ``scopeCloseUnsafe``: a lone finalizer runs as it is.
             # Its value is the finalizer's; callers only sequence on it.
-            return cast("Effect[None]", _call_user_now(entries[0][1], ex))
+            finalizer = _call_user_now(entries[0][1], ex)
+            return cast("Effect[None]", finalizer)  # pragma: no mutate, a cast
         run = _run_parallel if self._strategy == "parallel" else _run_sequential
         return run(entries, ex)
 
