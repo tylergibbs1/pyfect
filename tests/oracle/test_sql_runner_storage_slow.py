@@ -56,7 +56,8 @@ def test_releases_a_shard_lock_that_a_heartbeating_runner_does_not_refresh(backe
     """releases a shard lock that a heartbeating runner does not refresh"""
     sql = yield from backend.client()
     prefix = backend.prefix
-    expiration = fx.duration.seconds(1)
+    # MySQL keeps heartbeats in whole seconds, so with 1 second a live runner can look expired.
+    expiration = fx.duration.seconds(2)
     storage1 = yield from make_storage(sql, prefix, shard_lock_expiration=expiration)
     storage2 = yield from make_storage(sql, prefix, shard_lock_expiration=expiration)
 
