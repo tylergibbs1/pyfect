@@ -11,9 +11,9 @@ the strictness of a schema-backed response format, ``True`` by default for
 OpenAI models (``openai/``, ``gpt-``, ``o1-``, ``o3-``, ``o4-``), unsaid
 (``None``) for the others. Tool and response schemas are written for the
 model's family (Anthropic's, OpenAI's or the default; a strict tool on a
-default model gets OpenAI's strict subset), and a tool call's parameters
-are decoded with the codec its schema was sent with; provider-defined
-tools are not supported. Provider options under ``"openrouter"`` set
+default model gets OpenAI's strict subset), and a response object and a
+tool call's parameters are decoded with the codec their schema was sent
+with; provider-defined tools are not supported. Provider options under ``"openrouter"`` set
 ``cacheControl`` breakpoints, a file's ``fileName`` and the
 ``reasoningDetails`` replayed in later turns.
 """
@@ -352,9 +352,7 @@ def make(
             built = request(options).flat_map(send)
             return St.unwrap(built).map(lambda part: _annotate_stream_part(options.span, part))
 
-        return lm.make(
-            generate_text=generate, stream_text=stream, codec_transformer=to_codec_openai
-        )
+        return lm.make(generate_text=generate, stream_text=stream, codec_transformer=codecs)
 
     return OpenRouterClient().flat_map(build)
 
