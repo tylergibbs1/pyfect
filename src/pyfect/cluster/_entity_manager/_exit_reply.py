@@ -23,6 +23,7 @@ from pyfect.cluster.snowflake import Snowflake
 from pyfect.effect import fail, succeed, suspend, sync, with_fiber
 from pyfect.logger import log_debug
 from pyfect.scope import fork_in
+from pyfect.sql.error import is_sql_error
 
 from ._core import ManagerCore, retry_respond
 from ._state import RequestEntry
@@ -66,6 +67,18 @@ def _new_dies(outcome: Cause.Cause[Any], exit: Exit.Exit[Any, Any]) -> bool:
     )
 
 
+def _is_transient(cause: Cause.Cause[Any]) -> bool:
+    """Whether ``cause`` holds only retryable ``SqlError`` defects, such as
+    a deadlock or a lost connection."""
+
+    def transient(reason: Cause.Reason[Any]) -> bool:
+        if not isinstance(reason, Cause.Die):
+            return False
+        return is_sql_error(reason.defect) and reason.defect.is_retryable
+
+    return bool(cause.reasons) and all(map(transient, cause.reasons))
+
+
 @dataclass(eq=False, slots=True, kw_only=True)
 class ExitReply:
     activation: _Activation
@@ -74,6 +87,9 @@ class ExitReply:
     exit: Exit.Exit[Any, Any]
     persisted: bool
     restart_from: Callable[[Cause.Cause[Any]], Effect[None]]
+    """Rebuild the entity's handlers, which replays its requests."""
+    rerun: Callable[[RequestEntry], Effect[None]]
+    """Run this request alone again, after a backoff."""
     fenced: bool = False
     """Set once ownership was not confirmed, so the reply was not stored."""
 
@@ -92,14 +108,23 @@ class ExitReply:
                 return respond
             transaction.settle = lambda _: respond
             return _VOID
-        if isinstance(self.exit, Exit.Success):
+        exit = self.exit
+        if isinstance(exit, Exit.Success):
             transaction.settle = self._settle_success
             return self._save().or_die()
 
         def settle_failure(outcome: Exit.Exit[Any, Any]) -> Effect[None]:
-            if isinstance(outcome, Exit.Success) or not _new_dies(outcome.cause, self.exit):
+            if isinstance(outcome, Exit.Success):
                 return respond
-            return self.restart_from(outcome.cause)
+            # A transient storage failure is not the request's result. A failed
+            # rollback may add a defect to it without committing anything, as
+            # SQL Server's does once it has ended a deadlocked transaction
+            # itself, but an interrupt added to it is not dropped.
+            if _is_transient(exit.cause) and not outcome.cause.has_interrupts:
+                return self.rerun(self.request)
+            if _new_dies(outcome.cause, exit):
+                return self.restart_from(outcome.cause)
+            return respond
 
         transaction.settle = settle_failure
         return _VOID

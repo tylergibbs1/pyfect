@@ -24,7 +24,17 @@ class Persisted(Reference[bool], key="effect/cluster/ClusterSchema/Persisted"):
 
 
 class WithTransaction(Reference[bool], key="effect/cluster/ClusterSchema/WithTransaction"):
-    """The handler and the reply are saved in one storage transaction."""
+    """The handler and the reply are saved in one storage transaction
+    (default ``False``), when the message storage has transactions. A
+    persisted request's success reply is saved in it, a failure reply once
+    it has rolled back. When the commit or the rollback fails, the request
+    runs again unless its success was stored after all.
+
+    With ``disable_fatal_defects``, a handler defect that is a retryable
+    ``SqlError``, such as a deadlock or a lost connection, is not the
+    request's reply either: the request runs again after the entity's
+    ``defect_retry_policy`` delay, and requests queued behind it may run
+    first. So a handler must tolerate running more than once."""
 
     @classmethod
     def default(cls) -> bool:

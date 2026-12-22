@@ -91,6 +91,11 @@ class _Activation:
     def is_active(self) -> bool:
         return not self.retired.is_open()
 
+    def is_owner(self) -> bool:
+        """Whether this entity may still answer requests: it is not retired
+        and its shard is assigned to this runner."""
+        return self.is_active() and self.core.options.sharding.has_shard_id(self.address.shard_id)
+
     def _ref(self) -> ResourceRef[WriteFn]:
         ref = self.write_ref
         assert ref is not None
@@ -150,6 +155,8 @@ class _Activation:
             self.state.last_active_check = self.core.now_millis()
 
     def restart_delay(self) -> Effect[None]:
+        """Waits for the next step of this entity's restart backoff."""
+
         @gen
         def run():
             step = self.restart_step
@@ -157,7 +164,7 @@ class _Activation:
                 step = self.restart_step = yield from self.core.new_restart_step
             yield from step(None)
 
-        return run
+        return run.ignore()
 
     def restart(self, cause: Cause.Cause[Any], rebuild: Effect[None]) -> Effect[None]:
         core = self.core
@@ -175,7 +182,7 @@ class _Activation:
 
         return (
             log_error("Defect in entity, restarting", cause)
-            .and_then(self.restart_delay().ignore())
+            .and_then(self.restart_delay())
             .flat_map(after_wait)
             .annotate_logs(
                 {
@@ -239,6 +246,11 @@ class _Activation:
                 restarting = set_context(activation.restart(cause, rebuild), handler_context)
                 return fork_in(restarting, core.manager_scope).as_void()
 
+            def write_again(request: RequestEntry) -> Effect[None]:
+                return servers[0].write(
+                    0, request_envelope(request), core.request_write_options(request)
+                )
+
             def once_exited(then: Effect[None]) -> Effect[None]:
                 """Fork ``then`` to run once the current fiber, a request's, has
                 exited: until then the server tracks the request's id, and
@@ -251,10 +263,36 @@ class _Activation:
 
                 return with_fiber(fork)
 
-            def write_again(request: RequestEntry) -> Effect[None]:
-                return servers[0].write(
-                    0, request_envelope(request), core.request_write_options(request)
-                )
+            def rerun(request: RequestEntry) -> Effect[None]:
+                """Run a request again after a backoff. A rebuild replays the
+                request itself, and an interrupt arriving during the backoff
+                answers it; an entity that is no longer the owner leaves it
+                for the next one."""
+                request_id = request.message.envelope.request_id
+                request.sent_exit = False
+                request.sent_reply = request.last_sent_chunk is not None
+
+                def unanswered() -> bool:
+                    return (
+                        activation.active_requests.get(request_id) is request
+                        and not request.sent_exit
+                    )
+
+                def leave() -> Effect[None]:
+                    if activation.is_owner() or not unanswered():
+                        return _VOID
+                    activation.remove_active_request(request_id)
+                    return storage.unregister_reply_handler(request_id)
+
+                def again() -> Effect[None]:
+                    if not activation.is_owner():
+                        return leave()
+                    return write_again(request) if unanswered() else _VOID
+
+                if not activation.is_owner():
+                    return leave()
+                delayed = activation.restart_delay().and_then(suspend(again))
+                return once_exited(delayed.on_interrupt(suspend(leave)))
 
             def on_exit(response: rpc_message.ResponseExit) -> Effect[None]:
                 request_id = Snowflake(int(response.request_id))
@@ -277,10 +315,7 @@ class _Activation:
                     # A durable request interrupted by shutdown, or abandoned
                     # because this owner can no longer serve it, is left for
                     # replay instead of being answered.
-                    abandoned = _cluster_abandon.is_cause(exit.cause) and (
-                        not activation.is_active()
-                        or not options.sharding.has_shard_id(address.shard_id)
-                    )
+                    abandoned = _cluster_abandon.is_cause(exit.cause) and not activation.is_owner()
                     if shutting_down[0] or request.terminating or abandoned:
                         activation.remove_active_request(request_id)
                         return storage.unregister_reply_handler(request.message.envelope.request_id)
@@ -296,6 +331,7 @@ class _Activation:
                     exit=exit,
                     persisted=persisted,
                     restart_from=restart_from,
+                    rerun=rerun,
                 ).run()
 
             def on_chunk(response: rpc_message.ResponseChunk) -> Effect[None]:
