@@ -16,21 +16,32 @@ from pyfect.duration import Duration, from_input_unsafe, nanos_or_infinite
 from pyfect.duration import Input as DurationInput
 from pyfect.effect import fail, gen, succeed, suspend
 from pyfect.latch import Latch
+from pyfect.logger import log_error
 from pyfect.result import Ok
+from pyfect.rpc._received import TooLarge, Undecodable
+from pyfect.rpc._receiver import Receiver
 from pyfect.rpc.client._protocol import (
     ClientProtocolParts,
     ClientProtocolService,
     Message,
     WriteTo,
     discard_ack,
+    receive_from_server,
+    request_failed,
     with_run_client,
 )
 from pyfect.rpc.client_error import RpcClientDefect, RpcClientError
-from pyfect.rpc.message import PING, ServerMessage, decode_from_server
-from pyfect.rpc.serialization import Frame, Parser, RpcSerialization, RpcSerializationService
+from pyfect.rpc.message import PING, ServerMessage
+from pyfect.rpc.serialization import (
+    Frame,
+    MaxBufferSizeExceeded,
+    RpcSerialization,
+    RpcSerializationService,
+)
 from pyfect.schedule import Schedule
 from pyfect.scope import Scope, fork_scoped, scoped
 from pyfect.socket import (
+    CloseEvent,
     Socket,
     SocketError,
     SocketOpenError,
@@ -195,7 +206,7 @@ class _SocketClient:
         self._writer = writer
         self._pinger = pinger
         self._options = options
-        self._parser: Parser = serialization.make_unsafe()
+        self._parser = Receiver(serialization)
         self._requests: dict[object, int] = {}
         self._current_error: RpcClientError | None = None
 
@@ -223,23 +234,59 @@ class _SocketClient:
         self._current_error = error
         return self._broadcast({"_tag": "ClientProtocolError", "error": error})
 
-    def _process(self, data: Frame) -> Effect[None]:
-        try:
-            responses = decode_from_server(self._parser.decode(data))
-        except Exception as cause:
-            return self._broadcast(
-                {"_tag": "ClientProtocolError", "error": _defect("Error decoding message", cause)}
-            )
-        if not responses:
+    def _process(self, data: Frame) -> Effect[None, SocketError]:
+        received = receive_from_server(self._parser, data)
+        if not received:
             return _VOID
-        self._pinger.on_frame()
+        if not isinstance(received[0], Undecodable):
+            self._pinger.on_frame()
 
         @gen
         def each():
-            for response in responses:
-                yield from self._route(response)
+            for response in received:
+                match response:
+                    case Undecodable():
+                        yield from self._undecodable(response)
+                    case TooLarge():
+                        yield from self._too_large(response)
+                    case _:
+                        yield from self._route(response)
 
         return each
+
+    def _undecodable(self, data: Undecodable) -> Effect[None, SocketError]:
+        """Nobody knows whose response it was, so every request fails. The connection goes on
+        unless nothing more can be read from it: then it is made again."""
+        error = data.error
+        failed = self._broadcast(
+            {"_tag": "ClientProtocolError", "error": _defect("Error decoding message", error)}
+        )
+        if not data.is_last:
+            return failed
+        close = (
+            self._writer.write(CloseEvent(1009, str(error))).ignore()
+            if isinstance(error, MaxBufferSizeExceeded)
+            else _VOID
+        )
+        reconnect = fail(SocketErrorClass(reason=SocketReadError(cause=error)))
+        logged = log_error("Error decoding RPC message", error).annotate_logs(
+            {"module": "RpcClient"}
+        )
+        return failed.and_then(logged).and_then(close).and_then(reconnect)
+
+    def _too_large(self, response: TooLarge) -> Effect[None]:
+        """Only the request it answers fails. The server is told to stop a stream, whose chunk
+        nobody will acknowledge."""
+        request_id = response.request_id
+        client_id = self._requests.pop(_key(request_id), None)
+        if client_id is None:
+            return _VOID
+        error = _defect("Error decoding message", response.error)
+        failed = self._write(client_id, request_failed(request_id, error))
+        if response.tag == "Exit":
+            return failed
+        interrupt = {"_tag": "Interrupt", "requestId": request_id}
+        return failed.and_then(self._write_frame(self._parser.encode(interrupt)).ignore())
 
     def _route(self, response: ServerMessage) -> Effect[None]:
         if response["_tag"] == "Pong":
@@ -261,7 +308,7 @@ class _SocketClient:
         ``hooks`` run when it connects, and when it ends, connected or not."""
 
         def body() -> Effect[Never, SocketError, Any]:
-            self._parser = self._serialization.make_unsafe()
+            self._parser = Receiver(self._serialization)
             self._pinger.reset()
             connected: list[bool] = []
 

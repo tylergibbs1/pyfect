@@ -38,8 +38,8 @@ with 403; `layer.succeed(AllowedOrigins, origin.allow("https://app.example"))` (
 `serialization.layer_ndjson` or `layer_json`, JSON-RPC 2.0 with `layer_json_rpc()` and
 `layer_nd_json_rpc()`, or `layer_schema_binary()`, the
 [binary format](/docs/streams#schemabinary), whose frames read and write the same bytes as
-Effect's (`max_frame_size=` limits a frame, 16 MiB by default; `fingerprint_payloads=True`
-fails on a payload whose layout differs). `router.serve` passes the layer's needs through, so the handlers
+Effect's (`max_frame_size=` [limits a frame](#security-defaults) it reads, 16 MiB by default;
+`fingerprint_payloads=True` fails on a payload whose layout differs). `router.serve` passes the layer's needs through, so the handlers
 (`HandlersFor[Group]`) and the serialization can be provided to the served layer.
 
 `rpc_server.layer_protocol_stdio` serves a group over standard input and output, for a
@@ -157,11 +157,16 @@ request's trace headers instead, where the HTTP server's tracing reads it. WebSo
   working. An `Exit` that doesn't decode with the procedure's schemas is a defect of the
   call holding the `SchemaError`, as in Effect. Closing a client's scope sends an Interrupt for each call still running and drops
   late replies for it.
-- An NDJSON frame (`serialization.layer_ndjson`, `layer_nd_json_rpc()`) holds at most 16 MiB
-  of an unfinished line; a peer sending more fails its connection with
-  `MaxBufferSizeExceeded`. `layer_ndjson_with(max_buffer_size=...)` sets another limit, in
-  characters, and `max_buffer_size="unbounded"` removes it. A line trickled in small frames
-  costs time linear in its length.
+- A client and a server each read messages of at most 16 MiB: a line with
+  `serialization.layer_ndjson`, a frame with `layer_schema_binary()`. A larger one fails the
+  call it belongs to with `MaxBufferSizeExceeded` (a defect of the call when the request was too
+  large, the cause of its `RpcClientError` when the reply or a stream's chunk was) and is
+  dropped as it arrives, and the other calls of the connection go on. A larger message that names
+  no call closes the connection, and so does any larger line with `layer_nd_json_rpc()`; a client
+  then reconnects. `layer_ndjson_with(max_buffer_size=...)`, in characters, and
+  `layer_schema_binary(max_frame_size=...)`, in bytes, set another limit, and `"unbounded"`
+  removes it. The limit is on what a side reads, so to receive larger replies raise the
+  client's. A line trickled in small frames costs time linear in its length.
 
 ## Testing handlers
 

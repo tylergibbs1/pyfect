@@ -12,10 +12,12 @@ from pyfect.cause import fail as fail_cause
 from pyfect.encoding.schema_binary import _dictionary as D
 from pyfect.encoding.schema_binary import _wire as W
 from pyfect.encoding.schema_binary._decode import decode_frame_body
-from pyfect.encoding.schema_binary._fingerprint import Mode
+from pyfect.encoding.schema_binary._fingerprint import Mode, compile_mode
 from pyfect.encoding.schema_binary._layout import Layout
+from pyfect.encoding.schema_binary._passed_over import Passing, Unnamed
 from pyfect.encoding.schema_binary._reader import Reader
-from pyfect.schema import ParseOptions, SchemaError
+from pyfect.encoding.schema_binary._target import compile_target
+from pyfect.schema import Codec, ParseOptions, SchemaError
 
 
 class Parser[T](Protocol):
@@ -65,6 +67,10 @@ class FrameParser[T]:
     decode_encoded: Callable[[object], object] | None
     dict_: D.DictRead | None
     max_expanded_size: int | None = None
+    names: frozenset[str] | None = None
+    """The fields that name what a frame is for. With them, a frame over ``max_frame_size`` is
+    passed over, a ``PassedOver`` in its place, and fails the parser only if it has no name."""
+    passing: Passing | None = None
     buffer: bytearray = field(default_factory=bytearray)
     needed: int = 0
     """The buffered bytes the next frame needs, once its header is read: chunks are only
@@ -91,7 +97,7 @@ class FrameParser[T]:
         self.stashed = error
         return out
 
-    def _frame_header(self, buf: bytes, pos: int) -> tuple[int, int] | SchemaError | None:
+    def _frame_header(self, buf: bytes, pos: int) -> tuple[int, int] | None:
         """The frame length and the header's: ``None`` until it is whole."""
         buffered = len(buf) - pos
         value = 0
@@ -100,9 +106,13 @@ class FrameParser[T]:
             value |= (b & 0x7F) << (7 * i)
             if b < 0x80:
                 if value > W.MAX_SAFE:
-                    return self._error("safe integer length", value)
+                    raise self._error("safe integer length", value)
+                if value == 0:
+                    raise self._error("nonzero frame length", value)
                 return value, i + 1
-        return self._error("uvarint", buf[pos : pos + 10]) if buffered >= 10 else None
+        if buffered >= 10:
+            raise self._error("uvarint", buf[pos : pos + 10])
+        return None
 
     def _whole(self, chunk: bytes) -> bytes | None:
         """The buffered bytes with ``chunk``, or ``None`` while the next frame is still short
@@ -117,24 +127,34 @@ class FrameParser[T]:
     def feed_sync(self, chunk: bytes, /) -> list[T]:
         self._take_stashed()
         buf = self._whole(chunk)
-        return [] if buf is None else self._frames(buf)
+        out: list[T] = []
+        if buf is not None:
+            try:
+                self._read_frames(buf, out)
+            except SchemaError as error:
+                return self._fail(error, out)
+        return out
 
-    def _frames(self, buf: bytes) -> list[T]:
-        """The frames whole in ``buf``; the rest is buffered."""
+    def _read_frames(self, buf: bytes, out: list[T]) -> None:
+        """The frames whole in ``buf`` join ``out``; the rest is buffered."""
         self.needed = 0
         pos = 0
-        out: list[T] = []
         while True:
+            if self.passing is not None:
+                pos = self._pass(self.passing, buf, pos, out)
+                if self.passing.left:
+                    break
+                self.passing = None
             header = self._frame_header(buf, pos)
             if header is None:
                 break
-            if isinstance(header, SchemaError):
-                return self._fail(header, out)
             length, header_length = header
-            if length == 0:
-                return self._fail(self._error("nonzero frame length", length), out)
             if self.max_frame_size is not None and length > self.max_frame_size:
-                return self._fail(self._error("frame within maxFrameSize", length), out)
+                if self.names is None:
+                    raise self._error("frame within maxFrameSize", length)
+                self.passing = Passing(self.layout, self.mode, self.names, length)
+                pos += header_length
+                continue
             if header_length + length > len(buf) - pos:
                 self.needed = header_length + length
                 break
@@ -151,22 +171,29 @@ class FrameParser[T]:
             )
             try:
                 value = decode_frame_body(self.layout, reader, self.mode)
-                decode = self.decode_encoded
-                out.append(value if decode is None else decode(value))  # pyright: ignore[reportArgumentType]
             except W.IssueError as error:
-                return self._fail(SchemaError(error.issue), out)
-            except SchemaError as error:
-                return self._fail(error, out)
+                raise SchemaError(error.issue) from None
+            decode = self.decode_encoded
+            out.append(value if decode is None else decode(value))  # pyright: ignore[reportArgumentType]
             pos = start + length
         self.buffer = bytearray(buf[pos:])
-        return out
+
+    def _pass(self, passing: Passing, buf: bytes, pos: int, out: list[T]) -> int:
+        """Where the frame passed over ends in ``buf``. It stays ``passing`` when it fails."""
+        try:
+            pos, found = passing.feed(buf, pos)
+        except Unnamed:
+            raise self._error("frame within maxFrameSize") from None
+        if found is not None:
+            out.append(found)  # pyright: ignore[reportArgumentType]
+        return pos
 
     def end_sync(self) -> None:
         self._take_stashed()
         self.spent = True
         rest = bytes(self.buffer)
         self.buffer = bytearray()
-        if rest:
+        if rest or self.passing is not None:
             raise self._error("complete value", rest)
 
     def feed(self, chunk: bytes, /) -> Effect[list[T], SchemaError]:
@@ -195,3 +222,13 @@ def make_parser(  # noqa: PLR0917
         {} if dictionary else None,
         max_expanded_size,
     )
+
+
+def envelope_parser(
+    schema: Codec[Any, Any, Any, Any], max_frame_size: int | None, names: frozenset[str] | None
+) -> FrameParser[Any]:
+    """A fingerprint-mode parser of a schema the binary layer validates on its own, with
+    ``FrameParser.names``."""
+    layout = compile_target(schema).layout
+    mode = compile_mode(layout, fingerprint=True)
+    return FrameParser(layout, mode, {}, max_frame_size, None, None, names=names)

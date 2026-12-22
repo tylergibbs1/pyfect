@@ -12,8 +12,17 @@ from pyfect._released import closed_message
 from pyfect._service_copy import replaced
 from pyfect.context import Context, Tag
 from pyfect.effect import context, fail, gen, never, provide_context, succeed, suspend
+from pyfect.rpc._received import TooLarge, Undecodable
+from pyfect.rpc._receiver import Receiver
 from pyfect.rpc.client_error import RpcClientDefect, RpcClientError
-from pyfect.rpc.serialization import CodecFor
+from pyfect.rpc.message import (
+    ClientProtocolError,
+    MalformedMessage,
+    RequestId,
+    ServerMessage,
+    decode_from_server,
+)
+from pyfect.rpc.serialization import CodecFor, Frame
 from pyfect.scope import Scope
 from pyfect.workers.worker import Transfers
 
@@ -222,6 +231,27 @@ def with_run_client[EX, RX](
     return suspend(per_run)
 
 
+def receive_from_server(
+    receiver: Receiver, data: Frame
+) -> list[ServerMessage | TooLarge | Undecodable]:
+    """The messages of a server in ``data``, and what of it could not be read in its place."""
+    messages: list[ServerMessage | TooLarge | Undecodable] = []
+    for item in receiver.receive(data):
+        if isinstance(item, (TooLarge, Undecodable)):
+            messages.append(item)
+            continue
+        try:
+            messages.extend(decode_from_server((item,)))
+        except MalformedMessage as error:
+            messages.append(Undecodable(error, is_last=False))
+    return messages
+
+
+def request_failed(request_id: RequestId, error: RpcClientError) -> ClientProtocolError:
+    """The response that fails one request, and leaves the client's others."""
+    return {"_tag": "ClientProtocolError", "error": error, "requestIds": [request_id]}
+
+
 def discard_ack(request_id: object) -> Message:
     """The exit that finishes a discarded call whose peer answers nothing (a JSON-RPC
     notification to a peer without control messages)."""
@@ -250,5 +280,7 @@ __all__ = [
     "WriteTo",
     "discard_ack",
     "protocol_closed",
+    "receive_from_server",
+    "request_failed",
     "with_run_client",
 ]

@@ -19,6 +19,8 @@ from pyfect.http.client import HttpClientService
 from pyfect.http.error import HttpClientError, HttpClientErrorSchema
 from pyfect.http.response import filter_status_ok
 from pyfect.latch import Latch
+from pyfect.rpc._received import TooLarge, Undecodable
+from pyfect.rpc._receiver import Receiver
 from pyfect.rpc.client._protocol import (
     ClientProtocolParts,
     ClientProtocolService,
@@ -26,10 +28,12 @@ from pyfect.rpc.client._protocol import (
     WriteResponse,
     WriteTo,
     discard_ack,
+    receive_from_server,
+    request_failed,
     with_run_client,
 )
 from pyfect.rpc.client_error import RpcClientDefect, RpcClientError
-from pyfect.rpc.message import ServerMessage, decode_from_server
+from pyfect.rpc.message import ServerMessage
 from pyfect.rpc.serialization import Frame, RpcSerialization, RpcSerializationService
 from pyfect.scope import CloseableScope, fork_in, scoped
 
@@ -94,9 +98,10 @@ class _HttpExchange:
         """POST ``requests`` and write the responses. ``accepted`` is completed by the
         response's status: with nothing for a 2xx, else with the status error."""
         serialization = self._serialization
-        parser = serialization.make_unsafe()
+        parser = Receiver(serialization)
         pending = {str(request["id"]) for request in requests}
         seen: list[bool] = []
+        cut_off: list[bool] = []
 
         def on_response(response: ServerMessage) -> Effect[None]:
             seen.append(True)
@@ -107,17 +112,30 @@ class _HttpExchange:
                 pending.clear()
             return self._write(client_id, response)
 
-        def decode(frame: Frame) -> Effect[list[ServerMessage], RpcClientError]:
-            try:
-                return succeed(decode_from_server(parser.decode(frame)))
-            except Exception as cause:
-                return fail(_defect("Error decoding HTTP response", cause))
+        def on_too_large(response: TooLarge) -> Effect[None]:
+            """Only the call it answers fails."""
+            seen.append(True)
+            pending.discard(str(response.request_id))
+            if response.tag != "Exit":
+                cut_off.append(True)
+            error = _defect("Error decoding HTTP response", response.error)
+            return self._write(client_id, request_failed(response.request_id, error))
 
-        def each(responses: list[ServerMessage]) -> Effect[None]:
+        def each(frame: Frame) -> Effect[bool, RpcClientError]:
+            """Whether to read on: with no call left to answer, closing the response stops the
+            streams on the server that a response too large to read cut off here."""
+
             @gen
             def run():
-                for response in responses:
-                    yield from on_response(response)
+                for response in receive_from_server(parser, frame):
+                    match response:
+                        case TooLarge():
+                            yield from on_too_large(response)
+                        case Undecodable(error=error):
+                            yield from fail(_defect("Error decoding HTTP response", error))
+                        case _:
+                            yield from on_response(response)
+                return bool(pending) or not cut_off
 
             return run
 
@@ -142,11 +160,9 @@ class _HttpExchange:
                 yield from accepted.complete(status)
             if not serialization.includes_framing:
                 data = yield from response.text.map_error(_http_error)
-                yield from decode(data).flat_map(each)
+                yield from each(data)
             else:
-                yield from response.stream.map_error(_http_error).run_for_each(
-                    lambda chunk: decode(chunk).flat_map(each)
-                )
+                yield from response.stream.map_error(_http_error).run_for_each_while(each)
             return pending if seen else None
 
         return exchange

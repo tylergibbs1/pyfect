@@ -16,12 +16,14 @@ from pyfect.http.server_request import HttpServerRequest
 from pyfect.http.server_response import HttpServerResponse, empty, text
 from pyfect.http.server_response import bytes_ as bytes_response
 from pyfect.http.server_response import stream as stream_response
+from pyfect.logger import log_error
 from pyfect.queue import Queue
+from pyfect.rpc._received import TooLarge, Undecodable
+from pyfect.rpc._receiver import Receiver
 from pyfect.rpc.message import RequestId, is_request_id, response_defect_encoded
 from pyfect.rpc.serialization import (
     Frame,
     MaxBufferSizeExceeded,
-    Parser,
     RpcSerialization,
     RpcSerializationService,
     encode_text,
@@ -34,7 +36,7 @@ from pyfect.rpc.server._protocol import (
     WriteRequest,
     with_run,
 )
-from pyfect.rpc.server._serialized import encode_defect_for
+from pyfect.rpc.server._serialized import encode_defect_for, refusal_for
 from pyfect.scope import Scope, fork_scoped, scoped
 from pyfect.socket import CloseEvent, SocketCloseError, SocketError, SocketService, Writer
 from pyfect.socket.server import SocketServer
@@ -83,6 +85,7 @@ def make_socket_protocol() -> Effect[SocketProtocol, Never, RpcSerialization]:
     def make():
         serialization = yield from RpcSerialization()
         encode_defect = encode_defect_for(serialization.codec_for)
+        refusal = refusal_for(serialization.codec_for)
         disconnects = yield from Queue[int, Never].unbounded()
         clients: dict[int, Callable[[Message], Effect[None]]] = {}
         ids = iter(range(1 << 62))
@@ -92,7 +95,7 @@ def make_socket_protocol() -> Effect[SocketProtocol, Never, RpcSerialization]:
             @gen
             def serve():
                 scope = yield from Scope()
-                parser = serialization.make_unsafe()
+                parser = Receiver(serialization)
                 client_id = next(ids)
 
                 def leave(_: object) -> Effect[None]:
@@ -101,25 +104,39 @@ def make_socket_protocol() -> Effect[SocketProtocol, Never, RpcSerialization]:
 
                 yield from scope.add_finalizer(leave)
                 writer = yield from socket.writer
-                clients[client_id] = lambda response: _socket_write(
-                    writer, parser, encode_defect, response
-                )
+
+                def respond(response: Message) -> Effect[None]:
+                    return _socket_write(writer, parser, encode_defect, response)
+
+                clients[client_id] = respond
+
+                def undecodable(data: Undecodable) -> Effect[None, SocketError]:
+                    """The connection goes on unless nothing more can be read from it: then it
+                    ends, and the client makes a new one."""
+                    error = data.error
+                    if data.is_last and isinstance(error, MaxBufferSizeExceeded):
+                        close = writer.write(CloseEvent(1009, str(error))).ignore()
+                        return _log_unread(error).and_then(close).and_then(_stop_reading())
+                    defect = parser.encode(response_defect_encoded(encode_defect(error)))
+                    answered = _VOID if defect is None else writer.write(defect)
+                    if not data.is_last:
+                        return answered
+                    return _log_unread(error).and_then(answered).and_then(_stop_reading())
 
                 def process(data: Frame) -> Effect[None, SocketError]:
-                    try:
-                        decoded = parser.decode(data)
-                    except MaxBufferSizeExceeded as cause:
-                        return writer.write(CloseEvent(1009, str(cause)))
-                    except Exception as cause:
-                        defect = parser.encode(response_defect_encoded(encode_defect(cause)))
-                        return _VOID if defect is None else writer.write(defect)
-
                     @gen
                     def each():
-                        for message in decoded:
-                            yield from writes[0](
-                                client_id, _with_headers(cast("Message", message), headers)
-                            )
+                        for message in parser.receive(data):
+                            match message:
+                                case TooLarge():
+                                    yield from _log_unread(message.error)
+                                    yield from refusal(message).flat_map(respond)
+                                case Undecodable():
+                                    yield from undecodable(message)
+                                case _:
+                                    yield from writes[0](
+                                        client_id, _with_headers(cast("Message", message), headers)
+                                    )
 
                     return each
 
@@ -162,8 +179,17 @@ def make_socket_protocol() -> Effect[SocketProtocol, Never, RpcSerialization]:
     return make
 
 
+def _stop_reading() -> Effect[Never, SocketError]:
+    """Ends the reading of a connection as if the client had closed it."""
+    return fail(SocketError(reason=SocketCloseError(code=1006)))
+
+
+def _log_unread(error: Exception) -> Effect[None]:
+    return log_error("Error decoding RPC message", error).annotate_logs({"module": "RpcServer"})
+
+
 def _socket_write(
-    writer: Writer, parser: Parser, encode_defect: Callable[[object], object], response: Message
+    writer: Writer, parser: Receiver, encode_defect: Callable[[object], object], response: Message
 ) -> Effect[None]:
     try:
         encoded = parser.encode(response)
@@ -248,7 +274,6 @@ def make_protocol_with_http_effect(
     @gen
     def make():
         serialization = yield from RpcSerialization()
-        encode_defect = encode_defect_for(serialization.codec_for)
         disconnects = yield from Queue[int, Never].unbounded()
         clients: dict[int, _HttpClient] = {}
         ids = iter(range(1 << 62))
@@ -281,7 +306,6 @@ def make_protocol_with_http_effect(
         protocol = yield from with_run(parts)
         handler = _HttpHandler(
             serialization,
-            encode_defect=encode_defect,
             disconnects=disconnects,
             clients=clients,
             ids=ids,
@@ -300,6 +324,7 @@ class _HttpHandler:
         "_disconnects",
         "_encode_defect",
         "_ids",
+        "_refusal",
         "_serialization",
         "_writes",
     )
@@ -308,7 +333,6 @@ class _HttpHandler:
         self,
         serialization: RpcSerializationService,
         *,
-        encode_defect: Callable[[object], object],
         disconnects: Queue[int, Never],
         clients: dict[int, _HttpClient],
         ids: Any,
@@ -316,7 +340,8 @@ class _HttpHandler:
         buffer: BufferSize,
     ) -> None:
         self._serialization = serialization
-        self._encode_defect = encode_defect
+        self._encode_defect = encode_defect_for(serialization.codec_for)
+        self._refusal = refusal_for(serialization.codec_for)
         self._disconnects = disconnects
         self._clients = clients
         self._ids = ids
@@ -338,7 +363,7 @@ class _HttpHandler:
             client_id: int = next(self._ids)
             capacity = self._buffer if framed and isinstance(self._buffer, int) else None
             queue = yield from Queue[Any, Done].make(capacity)
-            parser = serialization.make_unsafe()
+            parser = Receiver(serialization)
             request_ids: list[RequestId] = []
             client = _HttpClient(self._writer(queue, parser), queue.end().and_then(queue.flush()))
 
@@ -355,8 +380,7 @@ class _HttpHandler:
             headers = _request_headers(request)
 
             dispatch = self._dispatch(
-                decode=parser.decode,
-                data=data,
+                received=parser.receive(data),
                 client=client,
                 request_ids=request_ids,
                 write=lambda m: write(client_id, m),
@@ -395,8 +419,7 @@ class _HttpHandler:
     def _dispatch(
         self,
         *,
-        decode: Callable[[Any], Any],
-        data: Any,
+        received: list[object | TooLarge | Undecodable],
         client: _HttpClient,
         request_ids: list[RequestId],
         write: Callable[[Message], Effect[None]],
@@ -406,21 +429,30 @@ class _HttpHandler:
 
         @gen
         def dispatch():
-            try:
-                decoded = [cast("Message", m) for m in decode(data)]
-            except Exception as cause:
-                decoded = []
-                yield from client.write(response_defect_encoded(self._encode_defect(cause)))
-            for message in decoded:
-                request_id = message.get("id")
-                if message.get("_tag") == "Request" and is_request_id(request_id):
-                    request_ids.append(request_id)
-                yield from write(_with_headers(message, headers))
+            for item in received:
+                match item:
+                    case TooLarge():
+                        yield from _log_unread(item.error)
+                        yield from self._refusal(item).flat_map(client.write)
+                    case Undecodable(error=error):
+                        # A defect would fail every call of the client, those of its other HTTP
+                        # requests too. The end of the response fails the ones left here.
+                        if len(received) == 1:
+                            defect = self._encode_defect(error)
+                            yield from client.write(response_defect_encoded(defect))
+                    case _:
+                        message = cast("Message", item)
+                        request_id = message.get("id")
+                        if message.get("_tag") == "Request" and is_request_id(request_id):
+                            request_ids.append(request_id)
+                        yield from write(_with_headers(message, headers))
             yield from write({"_tag": "Eof"})
 
         return dispatch
 
-    def _writer(self, queue: Queue[Any, Done], parser: Parser) -> Callable[[Message], Effect[None]]:
+    def _writer(
+        self, queue: Queue[Any, Done], parser: Receiver
+    ) -> Callable[[Message], Effect[None]]:
         if not self._serialization.includes_framing:
 
             def buffered(response: Message) -> Effect[None]:

@@ -26,6 +26,7 @@ from pyfect.error_reporter import report
 from pyfect.http.headers import Headers
 from pyfect.layer import Layer, effect_discard
 from pyfect.logger import log_debug
+from pyfect.rpc._received import TooLarge
 from pyfect.rpc._rpc import AnyRpc, exit_schema, handler_tag, parse_options
 from pyfect.rpc.group import HandlersFor, RpcGroup
 from pyfect.rpc.message import (
@@ -120,6 +121,20 @@ def _defect_codecs(codec_for: CodecFor) -> tuple[Callable[[object], object], _En
 def encode_defect_for(codec_for: CodecFor) -> Callable[[object], object]:
     """How a protocol writes a defect it hit itself."""
     return _defect_codecs(codec_for)[0]
+
+
+def refusal_for(codec_for: CodecFor) -> Callable[[TooLarge], Effect[Message]]:
+    """How a protocol answers a request too large to read, which the server never sees: with a
+    defect, as for a payload that does not decode."""
+    encode_exit = _defect_codecs(codec_for)[1]
+
+    def refusal(request: TooLarge) -> Effect[Message]:
+        encoded: Effect[Any, S.SchemaError] = encode_exit(Exit.die(request.error))
+        return encoded.or_die().map(
+            lambda exit: {"_tag": "Exit", "requestId": request.request_id, "exit": exit}
+        )
+
+    return refusal
 
 
 def _headers(encoded: object) -> Headers | None:
@@ -481,4 +496,4 @@ def layer[G: RpcGroup](
     return effect_discard(fork_scoped(scoped(make(group, options))))
 
 
-__all__ = ["encode_defect_for", "layer", "make"]
+__all__ = ["encode_defect_for", "layer", "make", "refusal_for"]

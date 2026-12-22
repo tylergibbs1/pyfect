@@ -18,6 +18,8 @@ from pyfect.layer import Layer
 from pyfect.layer import effect as layer_effect
 from pyfect.logger import log_error
 from pyfect.queue import Queue
+from pyfect.rpc._received import TooLarge, Undecodable
+from pyfect.rpc._receiver import Receiver
 from pyfect.rpc.message import EofEncoded, response_defect_encoded
 from pyfect.rpc.serialization import Frame, RpcSerialization
 from pyfect.rpc.server._protocol import (
@@ -28,7 +30,7 @@ from pyfect.rpc.server._protocol import (
     WriteRequest,
     with_run,
 )
-from pyfect.rpc.server._serialized import encode_defect_for
+from pyfect.rpc.server._serialized import encode_defect_for, refusal_for
 from pyfect.run import InterruptExitCode
 from pyfect.schedule import spaced
 from pyfect.scope import Scope, fork_scoped
@@ -57,24 +59,21 @@ def make_protocol_stdio(
         fiber = yield from current_fiber()
         serialization = yield from RpcSerialization()
         encode_defect = encode_defect_for(serialization.codec_for)
+        refusal = refusal_for(serialization.codec_for)
 
         def parts(write: WriteRequest) -> Effect[ProtocolParts, Never, Any]:
             @gen
             def build():
                 output = yield from Queue[Frame, Done].bounded(_OUTPUT_BUFFER)
                 errors: list[object] = []
-                parser = serialization.make_unsafe(on_decode_error=errors.append)
+                parser = Receiver(serialization, on_decode_error=errors.append)
 
                 def send(_client: int, response: Message) -> Effect[None]:
                     encoded = parser.encode(response)
                     return succeed(None) if encoded is None else output.offer(encoded).as_void()
 
                 def on_input(data: bytes) -> Effect[None]:
-                    decoded: list[object] = []
-                    try:
-                        decoded = parser.decode(data)
-                    except Exception as cause:
-                        errors.append(cause)
+                    received = parser.receive(data)
                     # Decode failures are answered, not raised: a failure would resubscribe to
                     # stdin and lose the rest of the input (Effect #10579).
                     failed = errors.copy()
@@ -85,8 +84,17 @@ def make_protocol_stdio(
                         for error in failed:
                             defect = response_defect_encoded(encode_defect(error))
                             yield from send(_CLIENT, cast("Message", defect))
-                        for message in decoded:
-                            yield from write(_CLIENT, cast("Message", message))
+                        for item in received:
+                            match item:
+                                case TooLarge():
+                                    yield from refusal(item).flat_map(
+                                        lambda refused: send(_CLIENT, refused)
+                                    )
+                                case Undecodable(error=error):
+                                    defect = response_defect_encoded(encode_defect(error))
+                                    yield from send(_CLIENT, cast("Message", defect))
+                                case _:
+                                    yield from write(_CLIENT, cast("Message", item))
 
                     return each
 
