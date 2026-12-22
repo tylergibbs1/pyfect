@@ -40,7 +40,7 @@ _LINE = re.compile(
     rf"{_S}*(?:#[^{_js.LINE_END}]*)?{_END}"
 )
 _QUOTED = re.compile(rf"{_START}(['\"`])([\s\S]*)\1{_END}")
-_REFERENCE = re.compile(r"\$\{?([A-Za-z0-9_]+)")
+_REFERENCE = re.compile(r"\$(\{)?([A-Za-z0-9_]+)")
 
 
 def from_dot_env_contents(
@@ -138,7 +138,7 @@ def _interpolate(text: str, parsed: dict[str, str], seen: frozenset[str]) -> str
         position = match.end()
         if start > 0 and text[start - 1] == "\\":
             continue
-        name = match.group(1)
+        braced, name = match.groups()
         end = position
         default = ""
         if text.startswith(":-", end):
@@ -156,7 +156,7 @@ def _interpolate(text: str, parsed: dict[str, str], seen: frozenset[str]) -> str
                     depth -= 1
                 end += 1
             default = text[default_start:end]
-        if text.startswith("}", end):
+        if braced and text.startswith("}", end):
             end += 1
         expanded = (
             _interpolate(parsed[name], parsed, seen | {name})

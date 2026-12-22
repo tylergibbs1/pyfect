@@ -206,6 +206,22 @@ def test_dot_env_expansion_matches_effect():
         )
 
 
+def test_dot_env_keeps_a_closing_brace_after_an_unbraced_reference():
+    """Effect ConfigProvider.test.ts: preserves a literal closing brace after an unbraced
+    reference (Effect-TS/effect#11598). Only ``${`` owns a ``}``."""
+    cases = [
+        (
+            'PORT=5432\nV=\'[{"port":$PORT},{"retries":$UNSET:-3}]\'',
+            '[{"port":5432},{"retries":3}]',
+        ),
+        ("A=1\nV={$A}{${A}}", "{1}{1}"),
+        ("A=1\nV=${UNSET:-{$A}}", "{1}"),
+    ]
+    for contents, value in cases:
+        provider = cp.from_dot_env_contents(contents, expand_variables=True)
+        assert _load(provider, ["V"]) == fx.Ok(Value(value)), contents
+
+
 def test_dot_env_whitespace_and_line_ends_are_javascripts():
     # Printed by Effect's fromDotEnvContents under Node: JavaScript's \s takes
     # a byte-order mark and no-break spaces but not \x1c or \x85, and its
