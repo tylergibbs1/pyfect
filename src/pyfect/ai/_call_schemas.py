@@ -1,20 +1,18 @@
-"""Schemas made once per toolkit and tool, so their codecs are derived once."""
+"""Schemas made from a tool's, kept on the tool so their codecs are derived once."""
 
 from collections.abc import Callable
-from typing import Any
 
 from pyfect import schema as S
-from pyfect.ai.toolkit import WithHandler
+from pyfect.ai.tool import AnyTool
 
 
-def call_schema(
-    kit: WithHandler[Any, Any, Any, Any], kind: str, name: str, make: Callable[[], S.Top]
+def derived_schema(
+    tool: AnyTool, kind: str, source: S.Top, make: Callable[[S.Top], S.Top]
 ) -> S.Top:
-    """``make()``, made once per toolkit, ``kind`` and tool ``name``: a schema is one node,
-    so its codecs are derived once (they are memoized by node), not on every call."""
-    memo = kit._call_schemas  # pyright: ignore[reportPrivateUsage]
-    key = (kind, name)
-    found = memo.get(key)
-    if found is None:
-        found = memo[key] = make()
-    return found
+    """``make(source)``, made once per ``tool`` and ``kind`` while ``source`` is the same
+    schema: codecs are memoized by node, and the tool outlives the runs of its toolkit."""
+    memo = tool._derived_schemas  # pyright: ignore[reportPrivateUsage]
+    found = memo.get(kind)
+    if found is None or found[0] is not source:
+        found = memo[kind] = (source, make(source))
+    return found[1]

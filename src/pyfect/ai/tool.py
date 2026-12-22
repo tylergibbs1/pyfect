@@ -151,6 +151,11 @@ class Tool(Generic[N_co, P_co, S_co, F_co, HE_co, R_co, M_co]):
         # not on every call that encodes or stores a failed result.
         return S.Union(cast("Any", AiError), self.failure_schema, EXECUTION_FAILURE)
 
+    @cached_property
+    def _derived_schemas(self) -> dict[str, tuple[S.Top, S.Top]]:
+        """By kind, a schema and the one made from it (``_call_schemas.derived_schema``)."""
+        return {}
+
     def handler[NN: LiteralString, PP, SS, FF, RR](
         self: Tool[NN, PP, SS, FF, Any, RR],
         fn: Callable[[PP, HandlerContext[SS]], Effect[SS, FF | AiError | AnyReason, RR]],
