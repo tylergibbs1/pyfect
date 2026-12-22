@@ -6,9 +6,12 @@ and killing it signals the whole group. Without ``force_kill_after``, a kill
 waits for the leader to exit with no time limit, then gives the rest of the
 group up to a second; with it, ``SIGKILL`` follows after that long and the
 group gets a final second. Waits poll the group on the scheduler's
-real-time timers, never on the ``Clock``. A group whose leader has exited
-is found by its numeric id, so if that id were reused before cleanup an
-unrelated group could be signalled.
+real-time timers, never on the ``Clock``.
+
+A process is signalled by its numeric id, and a group by its leader's, which another
+process or group can have once the leader has been reaped and its group is empty. So a
+reaped leader is never signalled, and the group is signalled, or else probed, as soon as
+its leader is reaped: once found empty (nothing can join it again) it is left alone.
 
 As in Node, where the exit handler destroys ``stdin`` before anything hears of the exit, a
 child's ``on_exit`` runs once, before any of its methods reports the exit: in a task of the
@@ -52,6 +55,7 @@ class Child:
 
     __slots__ = (
         "_exit",
+        "_group_empty",
         "_handed_over",
         "_on_exit",
         "_on_exit_lock",
@@ -80,6 +84,7 @@ class Child:
         self._on_exit_lock = threading.Lock()
         self._exit: Latch[int] = Latch(waits_for="event")
         self._handed_over = threading.Event()
+        self._group_empty = False
         threading.Thread(
             target=self._watch, args=(scheduler,), name="pyfect-process-exit", daemon=True
         ).start()
@@ -117,10 +122,18 @@ class Child:
                 on_exit()
         return value
 
+    def _leads_group(self) -> bool:
+        """The child was started in a process group of its own."""
+        return os.name != "nt" and self.command.options.detached is not False
+
+    def _reaped(self) -> bool:
+        """The leader's id is no longer its own, maybe before its exit is seen."""
+        return self._group_empty or self.popen.returncode is not None
+
     def owns_group(self) -> bool:
         """A non-detached leader shares its parent's group, so once it has
         exited there is no group of its own left."""
-        return os.name != "nt" and (self.command.options.detached is not False or not self.exited())
+        return self._leads_group() or (os.name != "nt" and not self._reaped())
 
     def alive(self) -> bool:
         """The leader has not exited, or a member of its group still
@@ -130,14 +143,13 @@ class Child:
         if not self.owns_group():
             return False
         try:
-            os.killpg(self.pid, 0)
+            return self._kill_group(0)
         except PermissionError:
             # macOS answers EPERM while the group's remaining members are
             # zombies.
             return True
         except OSError:
             return False
-        return True
 
     def handed_over(self) -> None:
         """The spawn has handed the child to its fiber: from now on its exit is seen."""
@@ -145,11 +157,12 @@ class Child:
 
     def _watch(self, scheduler: Scheduler) -> None:
         code = self.popen.wait()
-        if code > 0 and self.command.options.detached is not False and os.name != "nt":
+        if self._leads_group():
             # Best effort, as Node's exit listener: a failed leader takes its
-            # group with it.
+            # group with it, and any other only finds out whether it is empty.
+            stop = self.command.options.kill_signal or signal.SIGTERM
             with contextlib.suppress(OSError):
-                os.killpg(self.pid, self.command.options.kill_signal or signal.SIGTERM)
+                self._kill_group(stop if code > 0 else 0)
         self._handed_over.wait()
         self._exit.set(code)
         # A run that has ended leaves ``on_exit`` to the first call that sees the exit.
@@ -158,21 +171,33 @@ class Child:
 
     # --- signals ----------------------------------------------------------------
 
+    def _kill_group(self, sig: int) -> bool:
+        """Signal the leader's group (``0`` probes it). ``False``, once it has been found
+        empty without signalling, if there is no such group."""
+        if self._group_empty:
+            return False
+        try:
+            os.killpg(self.pid, sig)
+        except ProcessLookupError:
+            # A child that is not detached never led one, and may be alive.
+            self._group_empty = self._leads_group()
+            return False
+        return True
+
     def _signal_process(self, sig: signal.Signals) -> None:
-        if self.exited():
+        if self.exited() or self._reaped():
             raise ProcessLookupError(errno.ESRCH, "Failed to kill child process")
         os.kill(self.pid, sig)
 
     def _signal_group(self, sig: signal.Signals) -> None:
         if self.owns_group():
             try:
-                os.killpg(self.pid, sig)
+                if self._kill_group(sig):
+                    return
             except OSError as error:
                 # Only zombies remain in an exited leader's group.
                 if self.exited() and error.errno == errno.EPERM:
                     return
-            else:
-                return
         self._signal_process(sig)
 
     def signal(self, sig: signal.Signals) -> Effect[None, PlatformError]:

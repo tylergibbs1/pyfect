@@ -629,3 +629,91 @@ def test_a_windows_shell_command_line_is_passed_verbatim(
     monkeypatch.setenv("COMSPEC", "C:\\cmd.exe")
     command = process.make("run.bat a b", shell=shell)
     assert _live._argv(command, shell) == line  # pyright: ignore[reportPrivateUsage]
+
+
+class _EmptyGroup:
+    """Stubs the signals to one child, whose process group answers that it is empty: it
+    records what was sent to the group and to the leader's own id, which may have been
+    reused by then, and sends the leader nothing."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.pid = 0
+        self.group: list[int] = []
+        self.leader: list[int] = []
+        kill, killpg = os.kill, os.killpg
+
+        def stub_killpg(pgid: int, sig: int) -> None:
+            if pgid != self.pid:
+                return killpg(pgid, sig)
+            self.group.append(sig)
+            raise ProcessLookupError(errno.ESRCH, "No such process")
+
+        def stub_kill(pid: int, sig: int) -> None:
+            if pid != self.pid:
+                return kill(pid, sig)
+            self.leader.append(sig)
+            return None
+
+        monkeypatch.setattr(os, "killpg", stub_killpg)
+        monkeypatch.setattr(os, "kill", stub_kill)
+
+
+@pytest.mark.parametrize("cleanup", ["kill", "release"])
+@pytest.mark.parametrize("code", [0, 1])
+@testing.live
+def test_an_empty_process_group_is_left_alone_after_the_leaders_exit(
+    process_services: Services[Platform], monkeypatch: pytest.MonkeyPatch, code: int, cleanup: str
+):
+    """Effect NodeChildProcessSpawner.test.ts: ${cleanup} leaves an empty process group
+    alone after ${spawner} exit code ${code} (Effect-TS/effect#11984). The exit itself finds
+    the group empty; its id can be another group's from then on."""
+    group = _EmptyGroup(monkeypatch)
+
+    @fx.fn
+    def run():
+        handle = yield from make("sh", ["-c", f"read _; exit {code}"])
+        group.pid = handle.pid
+        yield from stream.make(b"\n").run(handle.stdin)
+        assert (yield from handle.exit_code) == code
+        if cleanup == "kill":
+            yield from handle.kill().ignore()
+
+    yield from fx.scoped(run())
+    assert group.group == [signal.SIGTERM if code else 0]
+    assert group.leader == []
+
+
+@pytest.mark.parametrize("detached", [True, False])
+@testing.live
+def test_a_reaped_leader_is_not_signalled_before_its_exit_is_reported(
+    process_services: Services[Platform], monkeypatch: pytest.MonkeyPatch, detached: bool
+):
+    """Effect NodeChildProcessSpawner.test.ts: an empty process group found before a proxied
+    exit is reported is left alone (Effect-TS/effect#11984)."""
+    group = _EmptyGroup(monkeypatch)
+    children: list[_live.Child] = []
+
+    class Unreported(_live.Child):
+        """Its exit is not seen until ``report`` is called."""
+
+        __slots__ = ()
+
+        def handed_over(self) -> None:
+            children.append(self)
+
+        def report(self) -> None:
+            super().handed_over()
+
+    monkeypatch.setattr(_live, "Child", Unreported)
+    handle = yield from make("sh", ["-c", "read _; exit 1"], detached=detached)
+    group.pid = handle.pid
+    yield from stream.make(b"\n").run(handle.stdin)
+    (child,) = children
+    while child.popen.returncode is None or (detached and not group.group):
+        yield from fx.sleep("5 millis")
+    kill = yield from handle.kill(force_kill_after=0).exit().fork(start_immediately=True)
+    assert isinstance(child, Unreported)
+    child.report()
+    assert isinstance((yield from kill.join()), fx.Failure)
+    assert group.group == ([signal.SIGTERM] if detached else [])
+    assert group.leader == []
