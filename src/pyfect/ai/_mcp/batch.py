@@ -47,9 +47,7 @@ def answer(
 
     @gen
     def run():
-        # Effect's JSON-RPC decoder drops batch items that are not objects.
-        objects: list[object] = [m for m in messages if isinstance(m, dict)]
-        for message in objects:
+        for message in messages:
             request = classify(message).request
             if request is None:
                 yield from connection.dispatch(message, out)

@@ -55,20 +55,31 @@ plain recursion (``whole_numbers_as_ints``, a reviver, ``==``) then raises
 ``RecursionError``, where 512 levels leave it room."""
 
 
-def parse(text: str | bytes | bytearray, *, max_depth: int = MAX_DEPTH) -> Json:
+def parse(
+    text: str | bytes | bytearray,
+    *,
+    max_depth: int = MAX_DEPTH,
+    parse_float: Callable[[str], float] = float,
+) -> Json:
     """``JSON.parse``: ``json.loads`` without the ``NaN`` / ``Infinity``
     extensions (bytes are read as ``json.loads`` reads them). Text that is
     not JSON raises ``ValueError``, also when it nests more than
     ``max_depth`` deep or too deeply to decode (where ``json.loads`` raises
     ``RecursionError``) or holds an integer of more than
-    ``MAX_INTEGER_DIGITS`` digits."""
+    ``MAX_INTEGER_DIGITS`` digits. ``parse_float`` reads each number with a
+    fraction or an exponent."""
     if not isinstance(text, str):
         text = text.decode(json.detect_encoding(text), "surrogatepass")
     if not within_depth(text, max_depth):
         raise ValueError(f"the input is nested more than {max_depth} levels deep")
     decoded = text
     value: Json = parse_nested(
-        lambda: json.loads(decoded, parse_constant=_reject_constant, parse_int=_integer)
+        lambda: json.loads(
+            decoded,
+            parse_constant=_reject_constant,
+            parse_int=_integer,
+            parse_float=parse_float,
+        )
     )
     return value
 

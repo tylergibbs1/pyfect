@@ -86,9 +86,7 @@ def _record(value: object) -> dict[str, Any] | None:
 
 
 def _is_id(value: object) -> bool:
-    return isinstance(value, str) or (
-        isinstance(value, (int, float)) and not isinstance(value, bool)
-    )
+    return parse_request_id(value) is not None
 
 
 def _error(code: int, message: str, data: object = None) -> JsonObject:
@@ -116,13 +114,25 @@ def _is_request(message: object) -> bool:
 
 
 def _is_response(message: object) -> bool:
+    """A message with a ``method`` is a request, whatever else it holds."""
     record = _record(message) or {}
     return (
         record.get("jsonrpc") == "2.0"
+        and "method" not in record
         and "id" in record
         and (_is_id(record["id"]) or record["id"] is None)
         and (("result" in record) != ("error" in record))
     )
+
+
+def _expects_answer(entry: object) -> bool:
+    """Whether a batch's entry is answered: a request, or what is no message at all."""
+    record = _record(entry)
+    if record is None:
+        return True
+    if "method" in record:
+        return "id" in record
+    return "result" not in record and "error" not in record
 
 
 def has_request_protocol_version(message: object) -> bool:
@@ -314,9 +324,4 @@ class Admitter:
             if all(_is_request(m) or _is_response(m) for m in messages):
                 return found
             return Rejected(400, _error(INVALID_REQUEST_ERROR_CODE, "Invalid Request"))
-        expects_answer = any(
-            "method" in record and "id" in record
-            for record in (_record(m) for m in messages)
-            if record is not None
-        )
-        return Accepted(acknowledge=not expects_answer)
+        return Accepted(acknowledge=not any(map(_expects_answer, messages)))

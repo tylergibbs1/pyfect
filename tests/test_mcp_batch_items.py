@@ -1,6 +1,6 @@
-"""A JSON-RPC batch item that is not an object is dropped, as Effect's
-``RpcSerialization.jsonRpc`` decoder drops it (``if (!isObject(item))
-continue``): it gets no reply of its own."""
+"""What a stdio MCP server answers for a JSON-RPC batch with items that are no messages, and for one
+it cannot take. Items that are not objects were dropped with no reply, as Effect did before
+Effect-TS/effect#11991; JSON-RPC 2.0 has each answered with an error."""
 
 from __future__ import annotations
 
@@ -13,14 +13,17 @@ from pyfect.ai import mcp_protocol as P
 
 
 @testing.effect
-def test_non_object_batch_items_get_no_reply():
+def test_non_object_batch_items_are_answered_beside_the_others():
     harness = yield from stdio_harness(P.v2025_03_26)
     yield from harness.initialize()
     yield from harness.send_raw(
         json.dumps([1, "x", None, {"jsonrpc": "2.0", "id": 2, "method": "ping"}])
     )
+    error = {"code": -32600, "message": "Invalid Request"}
+    invalid = {"jsonrpc": "2.0", "id": None, "error": error}
     assert (yield from harness.stdout.take().or_die()) == [
-        {"jsonrpc": "2.0", "id": 2, "result": {}}
+        *[invalid] * 3,
+        {"jsonrpc": "2.0", "id": 2, "result": {}},
     ]
 
 

@@ -259,7 +259,8 @@ supported versions, and a header that disagrees with the session or with a 2026-
 request's `_meta`, `Mcp-Method` or `Mcp-Name` gets -32020. A 2025-03-26 session may send
 JSON-RPC batches (over HTTP and stdio); their answers come back as one array. Over HTTP, if
 the batch's handlers send notifications, the reply is an event stream: the notifications, then
-the array. A cancelled request in a batch gets no answer.
+the array. A cancelled request in a batch gets no answer, and an entry that is no valid message
+gets an `Invalid Request` error with a null id.
 
 ## Subscriptions
 
