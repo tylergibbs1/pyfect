@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pyfect import schema as S
 from pyfect.http.error import HttpClientErrorSchema
-from pyfect.socket import SOCKET_ERROR_REASON, SocketErrorReason
+from pyfect.socket import SOCKET_ERROR_REASON, SocketCloseError, SocketErrorReason
 from pyfect.workers.worker_error import WORKER_ERROR_REASON, WorkerErrorReason
 
 
@@ -32,9 +32,17 @@ RPC_CLIENT_ERROR_REASON = S.Union(
 class RpcClientError(S.TaggedError, identifier="~effect/rpc/RpcClientError"):
     """A request could not be sent or answered; ``reason`` says why: the
     worker's or socket's error, the HTTP client's (as an
-    ``HttpClientErrorSchema``), or an ``RpcClientDefect``."""
+    ``HttpClientErrorSchema``), or an ``RpcClientDefect``. Its ``cause`` (and
+    ``__cause__``) is the reason's, ``None`` for a close."""
 
     reason: RpcClientErrorReason = S.field(RPC_CLIENT_ERROR_REASON)
+
+    def __post_init__(self) -> None:
+        self.__cause__ = self.cause if isinstance(self.cause, BaseException) else None
+
+    @property
+    def cause(self) -> object:
+        return None if isinstance(self.reason, SocketCloseError) else self.reason.cause
 
     @property
     def message(self) -> str:
