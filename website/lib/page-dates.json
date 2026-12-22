@@ -124,12 +124,12 @@
     "sha256": "f68d94e118b16b4814daf23aab944ef7573e1d70edd7ade5766d50f901478dde"
   },
   "http-api": {
-    "date": "2026-12-08",
-    "sha256": "c20330fd1964d046cdb63ed8e454b7e51a0dd1795f7cbfc7b92d223b9ffde5f0"
+    "date": "2026-12-22",
+    "sha256": "71cd81352103deb9414a75355e9af54b2249f9779606a1835721f8777189bb9b"
   },
   "http-server": {
-    "date": "2026-12-08",
-    "sha256": "4c6c9c4f203904808f64ae3fd569139a0fb0be9a79a8260c109a762730936e0e"
+    "date": "2026-12-22",
+    "sha256": "8bde1b6ed5604c89ed8d030c72ac1ade50eb3552d985ec087f17e54e96b6a9c0"
   },
   "installation": {
     "date": "2026-11-25",

@@ -144,6 +144,19 @@ The OpenAPI document lists the security scheme and the 401 response. An endpoint
 several security middlewares requires all of them there, while the schemes of one
 middleware are alternatives.
 
+## Secrets in requests
+
+Give a path param, query parameter or header that is secret a `Redacted` schema, such as
+`S.RedactedFromValue(S.String)`. The value is sent as it is and the handler gets a `Redacted`,
+but client and server spans, the request log and the text of a client error show `REDACTED`
+(`<redacted>` for a header). The same goes for the payload of a `GET`, which is sent in the
+query. When the schema does not tell which name holds the secret, because it renames its
+keys, is a union or takes any key, every value of that part is hidden.
+
+For a value that is only sometimes secret, keep its plain schema and list its name in the
+`RedactedNames` annotation of the endpoint, its group or the API:
+`endpoint.annotate(RedactedNames, {"query": ["buildargs"], "params": ["token"]})`.
+
 ## Uploads and streams
 
 `schema.as_multipart(S.Struct(Upload, file=multipart.SingleFileSchema), max_file_size=...)`

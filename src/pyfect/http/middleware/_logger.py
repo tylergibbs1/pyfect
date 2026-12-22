@@ -11,7 +11,7 @@ from pyfect._fiber import Fiber
 from pyfect.cause import Interrupt
 from pyfect.effect import from_exit
 from pyfect.exit import Exit, Failure
-from pyfect.http import _redacted_path, _request_state
+from pyfect.http import _request_state
 from pyfect.http._url_text import strip_search_and_hash
 from pyfect.http.server_error import ClientAbort, cause_response_stripped
 from pyfect.http.server_request import HttpServerRequest
@@ -51,7 +51,7 @@ def logger[E, R](
             path = (
                 strip_search_and_hash(request.url)
                 if state is None or state.redacted_path is None
-                else _redacted_path.format_path(state.redacted_path)
+                else state.redacted_path.format()
             )
             message: object = "Sent HTTP response"
             if isinstance(exit, Failure):

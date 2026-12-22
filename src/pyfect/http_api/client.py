@@ -14,7 +14,7 @@ success is the value, a declared error the failure, any other status an
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Generic, Never, TypeIs, TypeVar, cast
 from urllib.parse import quote
@@ -22,11 +22,13 @@ from urllib.parse import quote
 from pyfect import schema as S
 from pyfect._core import Effect
 from pyfect.context import Context
-from pyfect.effect import context, fail, gen, succeed
+from pyfect.effect import context, fail, gen, provide_service, succeed
 from pyfect.http import body as http_body
 from pyfect.http import headers as _headers
 from pyfect.http import request as client_request
 from pyfect.http import url_params
+from pyfect.http._request_redaction import ClientPath, CurrentClientPath, SchemaRedactedNames
+from pyfect.http._url_text import to_path
 from pyfect.http.client import HttpClient, HttpClientService
 from pyfect.http.error import HttpClientError
 from pyfect.http.method import has_body
@@ -51,6 +53,7 @@ from pyfect.http_api.api import (
     HttpApi,
     ReflectedEndpoint,
     api_of,
+    endpoint_redacted_params,
     get_slot_parse_options,
     reflect,
 )
@@ -246,13 +249,15 @@ def _reflect_calls(
 ) -> list[tuple[ReflectedEndpoint, _Call]]:
     """The call of each endpoint of ``api`` (those ``predicate`` keeps)."""
     http = options.http_client
-    base_url = options.base_url
+    base_url = None if options.base_url is None else str(options.base_url)
     if base_url is not None:
-        prefix = str(base_url)
-        http = http.map_request(lambda request: request.prepend_url(prefix))
+        http = http.map_request(lambda request: request.prepend_url(base_url))
     reflected: list[ReflectedEndpoint] = []
     reflect(api, on_group=lambda _g, _a: None, on_endpoint=reflected.append, predicate=predicate)
-    return [(r, _endpoint_call(r, http, services, options.transform_response)) for r in reflected]
+    return [
+        (r, _endpoint_call(r, http, services, options.transform_response, base_url))
+        for r in reflected
+    ]
 
 
 def _execute(
@@ -287,6 +292,7 @@ def _endpoint_call(
     http: HttpClientService[Any, Any],
     services: Context[Any],
     transform_response: TransformResponse | None,
+    base_url: str | None,
 ) -> _Call:
     endpoint = reflected.endpoint
     options = get_slot_parse_options(reflected.merged_annotations)
@@ -300,13 +306,23 @@ def _endpoint_call(
     execute = _execute(http, services, reflected)
     redacted = reflected.redacted_names
 
+    def full_path(path: str) -> str:
+        if base_url is None:
+            return path
+        return to_path(client_request.get(path).prepend_url(base_url).url)
+
     def call(request: Mapping[str, Any], mode: ResponseMode) -> Effect[Any, Any, Any]:
         def run() -> Any:
             http_request = client_request.make(endpoint.method, endpoint.path)
+            path: ClientPath | None = None
             if _has_parts(request):
                 if encode_params is not None:
                     params = yield from encode_params(request.get("params"))
-                    http_request = http_request.set_url(make_url(params))
+                    sent = make_url(params)
+                    http_request = http_request.set_url(sent)
+                    if reflected.redacted_params:
+                        shown = make_url(_hide(params, reflected.redacted_params))
+                        path = ClientPath(full_path(sent), full_path(shown))
                 http_request = yield from set_payload(http_request, request.get("payload"))
                 if encode_headers is not None:
                     headers = yield from encode_headers(request.get("headers"))
@@ -316,10 +332,12 @@ def _endpoint_call(
                     http_request = http_request.append_url_params(query)
             if upgrade is not None:
                 http_request = http_request.upgrade(upgrade.protocol)
-            sent = execute(http_request)
-            response: HttpClientResponse = yield from (
-                sent if redacted is None else _with_redacted_names(sent, redacted)
-            )
+            sending: Effect[HttpClientResponse, Any, Any] = execute(http_request)
+            if redacted is not None:
+                sending = _with_redacted_names(sending, redacted)
+            if path is not None:
+                sending = sending.pipe(provide_service(CurrentClientPath, path))
+            response: HttpClientResponse = yield from sending
             if mode == "response-only":
                 return response
             decoded = decode_response(
@@ -338,9 +356,19 @@ def _endpoint_call(
 def _with_redacted_names[A, E, R](
     effect: Effect[A, E, R], redacted: EndpointRedactedNames
 ) -> Effect[A, E, R]:
-    return effect.update_service(
-        url_params.CurrentRedactedNames, lambda names: (*names, *redacted.query)
-    ).update_service(_headers.CurrentRedactedNames, lambda names: (*names, *redacted.headers))
+    return (
+        effect.update_service(
+            url_params.CurrentRedactedNames, lambda names: (*names, *redacted.query)
+        )
+        .update_service(_headers.CurrentRedactedNames, lambda names: (*names, *redacted.headers))
+        .update_service(SchemaRedactedNames, lambda names: (*names, *redacted.schema_headers))
+    )
+
+
+def _hide(params: Mapping[str, Any], names: Sequence[str]) -> Mapping[str, Any]:
+    """``params`` with the values of ``names`` as a path shows them."""
+    hidden = {name: "REDACTED" for name in names if params.get(name) is not None}
+    return {**params, **hidden}
 
 
 def _response_decoder(reflected: ReflectedEndpoint) -> ResponseDecoder:
@@ -536,14 +564,19 @@ class UrlBuilder:
         options = get_slot_parse_options(
             self._api.annotations.merge(g.annotations).merge(declared.annotations)
         )
-        path = declared.path
+        path = shown = declared.path
         if params is not None:
             encoded = (
                 params
                 if declared.params is None
                 else S.encode_sync(_codec(declared.params), **options.params)(params)
             )
-            path = compile_path(path, declared.params)(cast("Mapping[str, Any]", encoded))
+            make_url = compile_path(path, declared.params)
+            encoded_params = cast("Mapping[str, Any]", encoded)
+            path = make_url(encoded_params)
+            shown = make_url(
+                _hide(encoded_params, endpoint_redacted_params(self._api, g, declared))
+            )
         query_input: Any = (
             None
             if query is None
@@ -562,8 +595,12 @@ class UrlBuilder:
         )
         url = request.to_url()
         if url is None:
-            raise ValueError(f"Invalid URL: {request.url}")
+            raise _invalid_url(client_request.get(shown).prepend_url(str(self._base_url)))
         return href(url)
+
+
+def _invalid_url(shown: HttpClientRequest) -> ValueError:
+    return ValueError(f"Invalid URL: {url_params.redact_url(shown.url)}")
 
 
 def _codec(schema: Top) -> S.Codec[Any, Any, Any, Never]:

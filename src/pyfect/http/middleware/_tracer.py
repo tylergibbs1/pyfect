@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import Any, Literal
 
 from pyfect._core import Effect, _WithFiber
@@ -16,11 +17,9 @@ from pyfect.clock import Clock
 from pyfect.context import Reference
 from pyfect.effect import sync
 from pyfect.exit import Exit, Failure, Success
-from pyfect.http import _redacted_path, _request_state, trace_context
-from pyfect.http import headers as _headers
-from pyfect.http import url_params as _url_params
+from pyfect.http import _request_state, trace_context
+from pyfect.http._request_redaction import redaction_of
 from pyfect.http._request_state import RequestState
-from pyfect.http._url_text import strip_search_and_hash
 from pyfect.http.client._make import _add_header_attributes, _add_url_attributes
 from pyfect.http.server_error import (
     HttpServerError,
@@ -90,26 +89,10 @@ def _response_span_exit(
         return Success(response)
     # The message is path-only, but exporters can still read the error's request URL
     # after the request's redacted names are gone.
-    url = _url_params.redact_url(
-        request.url,
-        _with_state_names(
-            fiber.get_ref(_url_params.CurrentRedactedNames),
-            () if state is None else state.redacted_url_param_names,
-        ),
-    )
-    if state is not None and state.redacted_path is not None:
-        url = (
-            _redacted_path.format_path(state.redacted_path) + url[len(strip_search_and_hash(url)) :]
-        )
+    url = _request_state.redaction(redaction_of(fiber), state).url(request.url)
     if url != request.url:
         request = request.modify(url=url)
     return Failure(fail(HttpServerError(ResponseError(request, response))))
-
-
-def _with_state_names(
-    names: tuple[_headers.Pattern, ...], state_names: tuple[_headers.Pattern, ...]
-) -> tuple[_headers.Pattern, ...]:
-    return names if not state_names else (*names, *state_names)
 
 
 def _end(
@@ -125,10 +108,7 @@ def _end(
     ):
         span.end(end_time, _response_span_exit(fiber, request, exit.value, state))
         return
-    redacted_headers = _with_state_names(
-        fiber.get_ref(_headers.CurrentRedactedNames),
-        () if state is None else state.redacted_header_names,
-    )
+    redaction = _request_state.redaction(redaction_of(fiber), state)
     accept = fiber.get_ref(TracerHeaderFilter)
     span_exit: Exit[Any, Any]
     if isinstance(exit, Failure):
@@ -146,20 +126,16 @@ def _end(
         url = to_url(request)
         if url is not None:
             if state is not None and state.redacted_path is not None:
-                url = set_pathname(url, _redacted_path.format_path(state.redacted_path))
-            redacted_params = _with_state_names(
-                fiber.get_ref(_url_params.CurrentRedactedNames),
-                () if state is None else state.redacted_url_param_names,
-            )
-            _add_url_attributes(span, url, redacted_params)
+                url = set_pathname(url, state.redacted_path.format())
+            _add_url_attributes(span, url, replace(redaction, path=None))
         user_agent = request.headers.get("user-agent")
         if user_agent is not None:
             span.attribute("user_agent.original", user_agent)
-        _add_header_attributes(span, "request", request.headers, accept, redacted_headers)
+        _add_header_attributes(span, "request", request.headers, accept, redaction)
         if request.remote_address is not None:
             span.attribute("client.address", request.remote_address)
         span.attribute("http.response.status_code", response.status)
-        _add_header_attributes(span, "response", response.headers, accept, redacted_headers)
+        _add_header_attributes(span, "response", response.headers, accept, redaction)
     span.end(end_time, span_exit)
 
 

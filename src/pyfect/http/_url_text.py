@@ -10,6 +10,7 @@ from pyfect._url import Url
 from pyfect.http.url_params import UrlParams, parse
 
 _ORIGIN_FORM = re.compile(r"/(?![/\\])")
+_ORIGIN = re.compile(r"[a-z][a-z\d+.-]*://[^/]*", re.IGNORECASE | re.ASCII)
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +42,14 @@ def strip_search_and_hash(url: str) -> str:
     """``url`` without its query and fragment."""
     ends = [index for index in (url.find("?"), url.find("#")) if index != -1]
     return url[: min(ends)] if ends else url
+
+
+def split_path(url: str) -> tuple[str, str, str]:
+    """``url`` as its origin (empty without one), its path, and its query and fragment."""
+    head = strip_search_and_hash(url)
+    origin = _ORIGIN.match(head)
+    start = 0 if origin is None else origin.end()
+    return head[:start], head[start:], url[len(head) :]
 
 
 def to_path(url: str) -> str:

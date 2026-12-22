@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 
+from pyfect.http._redacted_path import compile_template
 from pyfect.http.find_my_way._paths import closing_parenthesis
 from pyfect.schema import Top, ast
 
@@ -64,6 +65,13 @@ def to_router_path(path: str, schema: Top | None) -> str:
             out.append("::")
             i += 1
     return "".join(out)
+
+
+def all_params(path: str) -> tuple[str, ...]:
+    """Every parameter ``path`` may have, by the name the router gives it and the one the
+    client does: they differ for one with other characters next to it (``/:id$1``)."""
+    routed = (part.name for part in compile_template(path, ()) if not isinstance(part, str))
+    return (*routed, *(name for name in _PARAMS.findall(path) if name))
 
 
 def replace_params(

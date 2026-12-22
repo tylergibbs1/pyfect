@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from pyfect.http._url_text import strip_search_and_hash, to_path
+from pyfect.http._url_text import split_path, strip_search_and_hash, to_path
 from pyfect.http.find_my_way._paths import closing_parenthesis
 
 if TYPE_CHECKING:
@@ -29,6 +29,20 @@ class RedactedPath:
 
     text: str
     kinds: str
+
+    def format(self) -> str:
+        """The path with each run of redacted characters replaced by ``REDACTED``."""
+        out = ""
+        last = 0
+        for run in _REDACTED_RUN.finditer(self.kinds):
+            out += self.text[last : run.start()] + "REDACTED"
+            last = run.end()
+        return out + self.text[last:]
+
+    def redact(self, url: str) -> str:
+        """``url`` (the request's, or its part below a mount) with this path."""
+        origin, _, rest = split_path(url)
+        return origin + self.format() + rest
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,13 +165,3 @@ def combine(
         for i, kind in enumerate(next.kinds)
     )
     return RedactedPath(previous.text, kinds)
-
-
-def format_path(path: RedactedPath) -> str:
-    """The path with each run of redacted characters replaced by ``REDACTED``."""
-    out = ""
-    last = 0
-    for run in _REDACTED_RUN.finditer(path.kinds):
-        out += path.text[last : run.start()] + "REDACTED"
-        last = run.end()
-    return out + path.text[last:]

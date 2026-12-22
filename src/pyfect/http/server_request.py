@@ -32,6 +32,8 @@ from pyfect.http import _form_data, incoming_message
 from pyfect.http import body as _body
 from pyfect.http import url as _url
 from pyfect.http._authority import ROOT, absolute_url, parse_authority, parse_origin_form
+from pyfect.http._request_redaction import RequestRedaction, current_redaction
+from pyfect.http._request_state import RequestState, redaction
 from pyfect.http._url_text import params_from_body
 from pyfect.http.cookies import parse_header as parse_cookie_header
 from pyfect.http.headers import Headers
@@ -86,6 +88,8 @@ class ServerRequest(ABC):
         self._remote_address: str | None = remote_address
         self._peer_address: str | None = peer_address
         self._protocol: RequestProtocol | None = protocol
+        self._state: RequestState | None = None
+        """What is kept of the request while it is handled, once it is."""
 
     # --- what a source gives ---------------------------------------------------
 
@@ -233,17 +237,21 @@ class ServerRequest(ABC):
         copy._protocol = self._protocol if protocol is None else protocol
         return copy
 
+    def _redaction(self) -> RequestRedaction:
+        """What the request's text hides."""
+        return redaction(current_redaction(), self._state)
+
     def __repr__(self) -> str:
-        return f"ServerRequest({self.method} {self.url})"
+        return f"ServerRequest({self.method} {self._redaction().url(self.url)})"
 
     def to_json(self) -> dict[str, object]:
-        from pyfect.http.url_params import redact_url
-
+        redaction = self._redaction()
+        headers = self.headers.redact(redaction.headers)
         return {
             "_id": "HttpServerRequest",
             "method": self.method,
-            "url": redact_url(self.original_url),
-            "headers": self.headers.to_json(),
+            "url": redaction.url(self.original_url),
+            "headers": {name: str(value) for name, value in headers.items()},
             "remoteAddress": self.remote_address,
         }
 

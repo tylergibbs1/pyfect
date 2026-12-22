@@ -8,6 +8,8 @@ closes when the body ends or the reader stops (or with the client's scope,
 for a body never read).
 """
 
+# pyright: reportPrivateUsage=false
+
 from __future__ import annotations
 
 import re
@@ -16,6 +18,7 @@ from typing import Any, Final, Never
 from pyfect._core import Effect
 from pyfect.effect import gen, provide_service, succeed
 from pyfect.exit import Exit, Success
+from pyfect.http._request_redaction import CurrentClientPath
 from pyfect.http._request_state import CurrentRequestState, RequestState
 from pyfect.http.client import HttpClientService
 from pyfect.http.client import make as make_http_client
@@ -64,7 +67,7 @@ def _handle(
     def run() -> Any:
         request_scope: CloseableScope = yield from scope.fork()
         server_request = from_client_request(request)
-        state = RequestState()
+        state = server_request._state = RequestState()
         transferred = False
 
         def pre_response(response: HttpServerResponse) -> Effect[HttpServerResponse, Any, Any]:
@@ -87,6 +90,8 @@ def _handle(
             .map(to_client)
             .pipe(provide_service(HttpServerRequest, server_request))
             .pipe(provide_service(CurrentRequestState, state))
+            # The caller's, not of the requests the app sends.
+            .pipe(provide_service(CurrentClientPath, None))
             .pipe(provide_service(Scope, request_scope))
             .or_die()
             .on_exit(on_exit)

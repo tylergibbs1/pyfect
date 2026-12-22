@@ -448,7 +448,9 @@ def handler_to_http_effect(
     def with_redacted_names(
         request_context: Context[Any],
     ) -> Effect[HttpServerResponse, Never, Any]:
-        add_redacted_names_unsafe(request_context, redacted.query, redacted.headers)
+        add_redacted_names_unsafe(
+            request_context, redacted.query, (*redacted.headers, *redacted.schema_headers)
+        )
         return effect
 
     return context().flat_map(with_redacted_names)

@@ -1,16 +1,18 @@
 """Following redirects (Effect's ``HttpClient.followRedirects``)."""
+# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
 
+from pyfect._fiber import current_fiber
 from pyfect.effect import Effect, succeed, suspend, sync
 from pyfect.http import body as _body
 from pyfect.http import url as _url
 from pyfect.http import url_params as _url_params
 from pyfect.http.client._service import HttpClientService
-from pyfect.http.headers import Headers, current_redacted_names, is_redacted_name
+from pyfect.http.headers import CurrentRedactedNames, Headers, is_redacted_name
 from pyfect.http.request import HttpClientRequest
 from pyfect.http.response import HttpClientResponse
 from pyfect.result import Ok
@@ -24,7 +26,10 @@ def _without_credentials(headers: Headers) -> Headers:
     """``headers`` for another origin: without the credential and ``baggage``
     headers and without any header ``CurrentRedactedNames`` marks as secret
     (an API key such as ``x-api-key``). Effect drops only the first four."""
-    secret = current_redacted_names()
+    fiber = current_fiber()
+    secret = (
+        CurrentRedactedNames.default() if fiber is None else fiber.get_ref(CurrentRedactedNames)
+    )
     drop = [name for name in headers if is_redacted_name(name, secret)]
     return headers.remove_many((*_CROSS_ORIGIN, *drop))
 
@@ -55,13 +60,10 @@ def _next_request(
         )
     if _url.origin(url) != _url.origin(previous):
         request = request.update_headers(_without_credentials)
-    return HttpClientRequest(
-        request.method,
-        _url.set_hash(url, "").href,
-        _url_params.EMPTY,
-        url.hash[1:] or None,
-        request.headers,
-        request.body,
+    return request._with(
+        url=_url.set_hash(url, "").href,
+        url_params=_url_params.EMPTY,
+        hash=url.hash[1:] or None,
     )
 
 
@@ -101,7 +103,7 @@ def _follow[E, R](
             if following is None:
                 return succeed(response)
             # Abort the discarded response to release its connection unread.
-            abort = response._abort_unread  # pyright: ignore[reportPrivateUsage]
+            abort = response._abort_unread
             return sync(abort).and_then(
                 _follow(post, max_redirects, succeed(following), redirects + 1)
             )

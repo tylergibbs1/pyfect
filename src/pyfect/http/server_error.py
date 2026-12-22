@@ -8,6 +8,8 @@ went wrong: ``RequestParseError`` (400, or 413 for a body too large),
 is respondable, so a server answers with its status.
 """
 
+# pyright: reportPrivateUsage=false
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -29,7 +31,7 @@ if TYPE_CHECKING:
 
 
 def _method_and_url(request: ServerRequest) -> str:
-    return f"{request.method} {to_path(request.url)}"
+    return f"{request.method} {to_path(request._redaction().url(request.url))}"
 
 
 def _request_message(reason: str, description: str | None, info: str) -> str:

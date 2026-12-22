@@ -30,6 +30,8 @@ fx.sleep("2.5 seconds")
 fx.sleep("1 second")
 # effects.mdx
 fx.yield_now().fork()
+# http-api.mdx
+S.RedactedFromValue(S.String)
 # observability.mdx
 metric.prometheus_format()
 # observability.mdx

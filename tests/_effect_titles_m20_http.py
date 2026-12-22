@@ -8,13 +8,5 @@ Only this area's packages edit this file: each deletes the titles it ports.
 from __future__ import annotations
 
 TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/httpapi/HttpApiBuilder.test.ts": (
-        "redacts Redacted path, query and header fields in server spans and route logs without listing them",  # noqa: E501
-    ),
-    "effect/test/httpapi/HttpApiClient.test.ts": (
-        "fails closed when Redacted keys are renamed or a middleware rewrites the path prefix",
-        "redacts Redacted params, query, headers and GET payload fields without listing them",
-        "redacts Redacted path params in client error messages and JSON while keeping plain params visible",  # noqa: E501
-    ),
     "effect/test/rpc/Rpc.test.ts": ("RpcGroup supports pipe on fresh and derived groups",),
 }

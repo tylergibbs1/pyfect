@@ -5,7 +5,7 @@ interruption (Effect's ``HttpClient.make``)."""
 from __future__ import annotations
 
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any, Literal
 
 from pyfect._core import Effect, _WithFiber
@@ -24,6 +24,7 @@ from pyfect.http import headers as _headers
 from pyfect.http import trace_context
 from pyfect.http import url as _url
 from pyfect.http import url_params as _url_params
+from pyfect.http._request_redaction import RequestRedaction, redaction_of
 from pyfect.http.abort import AbortController, AbortSignal
 from pyfect.http.client._service import HttpClientService
 from pyfect.http.error import HttpClientError, InvalidUrlError, StatusCodeError
@@ -94,10 +95,10 @@ def scoped[A, E, R](sending: Effect[A, E, R]) -> Effect[A, E, R | Scope]:
 _DEFAULT_PORTS = {"http:": 80, "https:": 443, "ws:": 80, "wss:": 443}
 
 
-def _add_url_attributes(span: Span, url: _url.Url, redacted: Sequence[_headers.Pattern]) -> None:
-    query = _url_params.redact_url(url.search, redacted)[1:]
-    span.attribute("url.full", _url_params.redact_url(url.href, redacted))
-    span.attribute("url.path", url.pathname)
+def _add_url_attributes(span: Span, url: _url.Url, redaction: RequestRedaction) -> None:
+    query = _url_params.redact_url(url.search, redaction.params)[1:]
+    span.attribute("url.full", redaction.url(url.href))
+    span.attribute("url.path", redaction.pathname(url.pathname))
     if query:
         span.attribute("url.query", query)
     span.attribute("url.scheme", url.protocol[:-1])
@@ -110,11 +111,8 @@ def _add_url_attributes(span: Span, url: _url.Url, redacted: Sequence[_headers.P
             span.attribute("server.port", port)
 
 
-def _redacted_names(
-    params: _url_params.UrlParams, names: Sequence[_headers.Pattern]
-) -> Sequence[_headers.Pattern]:
-    keys = [to_well_formed(key) for key, value in params if not isinstance(value, str)]
-    return names if not keys else (*names, *keys)
+def _redacted_keys(params: _url_params.UrlParams) -> tuple[str, ...]:
+    return tuple(to_well_formed(key) for key, value in params if not isinstance(value, str))
 
 
 def _add_header_attributes(
@@ -122,11 +120,11 @@ def _add_header_attributes(
     phase: Phase,
     headers: _headers.Headers,
     accept: Callable[[str, Phase], bool],
-    redacted: Sequence[_headers.Pattern],
+    redaction: RequestRedaction,
 ) -> None:
     for name, value in headers.items():
         if accept(name, phase):
-            shown = "<redacted>" if _headers.is_redacted_name(name, redacted) else value
+            shown = "<redacted>" if _headers.is_redacted_name(name, redaction.headers) else value
             span.attribute(f"http.{phase}.header.{name}", shown)
 
 
@@ -134,14 +132,14 @@ def _track(
     response: HttpClientResponse,
     controller: AbortController,
     scoped: bool,
-    redacted_names: Sequence[_headers.Pattern],
+    redaction: RequestRedaction,
 ) -> HttpClientResponse:
     # Body readers make errors with the runner's response while callers hold the wrapper, so
-    # both carry the executing fiber's names.
-    response._add_redacted_names(redacted_names)
+    # both carry the executing fiber's redaction.
+    response._add_redaction(redaction)
     tracked = response if scoped else _interruptible(response, controller)
     if tracked is not response:
-        tracked._add_redacted_names(redacted_names)
+        tracked._add_redaction(redaction)
     # On the response, not in a table keyed by it: the controller reaches the response
     # again (through the request's span), which would keep such an entry forever.
     tracked._abort_with(controller.abort)
@@ -170,7 +168,6 @@ def _exchange(
     before its response, and owned by the enclosing ``with_scope``'s scope if any."""
     scope = fiber.get_ref(RequestScope)
     controller = AbortController()
-    redacted_names = fiber.get_ref(_url_params.CurrentRedactedNames)
     sending = _call_user(send, request, url, controller.signal, fiber)
     if scope is not None:
         # Registered before dispatch, so a scope already closed aborts the signal before the
@@ -180,14 +177,14 @@ def _exchange(
     def on_failure(cause: Cause[HttpClientError]) -> Effect[HttpClientResponse, HttpClientError]:
         if cause.has_interrupts:
             controller.abort()
-        # A transport callback outside this fiber may have made the error without its names.
+        # A transport callback outside this fiber may have made the error without its redaction.
         for reason in cause.reasons:
             if isinstance(reason, Fail):
-                reason.error.reason._add_redacted_names(redacted_names)
+                reason.error.reason._add_redaction(request._redaction)
         return fail_with_cause(cause)
 
     def on_success(response: HttpClientResponse) -> Effect[HttpClientResponse, HttpClientError]:
-        tracked = _track(response, controller, scope is not None, redacted_names)
+        tracked = _track(response, controller, scope is not None, request._redaction)
         on_response(tracked)
         return succeed(tracked)
 
@@ -201,9 +198,13 @@ def _exchange(
 def _send(
     send: Send, request: HttpClientRequest, fiber: Fiber[Any, Any]
 ) -> Effect[HttpClientResponse, HttpClientError]:
+    redaction = redaction_of(fiber)
+    request = request._hiding(redaction)
     match _url.make(request.url, request.url_params, request.hash):
-        case Err(error):
-            return fail(HttpClientError(InvalidUrlError(request, error)))
+        case Err():
+            # The error given names the URL as sent.
+            cause = _url.UrlError(ValueError(f"Invalid URL: {redaction.url(request.url)!r}"))
+            return fail(HttpClientError(InvalidUrlError(request, cause)))
         case Ok(url):
             pass
     if (
@@ -215,14 +216,9 @@ def _send(
 
     def traced(span: Span) -> Effect[HttpClientResponse, HttpClientError]:
         span.attribute("http.request.method", request.method)
-        redacted_headers = fiber.get_ref(_headers.CurrentRedactedNames)
-        _add_url_attributes(
-            span,
-            url,
-            _redacted_names(request.url_params, fiber.get_ref(_url_params.CurrentRedactedNames)),
-        )
+        _add_url_attributes(span, url, redaction.hiding(_redacted_keys(request.url_params)))
         accept = fiber.get_ref(TracerHeaderFilter)
-        _add_header_attributes(span, "request", request.headers, accept, redacted_headers)
+        _add_header_attributes(span, "request", request.headers, accept, redaction)
         sent = (
             request.set_headers(trace_context.to_headers(span))
             if fiber.get_ref(TracerPropagationEnabled)
@@ -231,7 +227,7 @@ def _send(
 
         def on_response(response: HttpClientResponse) -> None:
             span.attribute("http.response.status_code", response.status)
-            _add_header_attributes(span, "response", response.headers, accept, redacted_headers)
+            _add_header_attributes(span, "response", response.headers, accept, redaction)
             if 400 <= response.status < 600:
                 span.attribute("error.type", str(response.status))
                 now = (

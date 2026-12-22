@@ -25,9 +25,17 @@ from typing import (
 from pyfect._pipe import pipe_one
 from pyfect.context import Context, Tag, TagLike
 from pyfect.http.headers import Pattern
+from pyfect.http.method import has_body
 from pyfect.http.router._route import redacted_param_names
+from pyfect.http_api import _path
 from pyfect.http_api import schema as api_schema
-from pyfect.http_api.endpoint import AnyEndpoint, error_schemas, success_schemas
+from pyfect.http_api._redacted_keys import redacted_keys
+from pyfect.http_api.endpoint import (
+    AnyEndpoint,
+    error_schemas,
+    payload_schemas,
+    success_schemas,
+)
 from pyfect.http_api.group import AnyGroup, HttpApiGroup
 from pyfect.http_api.middleware import AnyMiddleware
 from pyfect.schema import ParseOptions as SchemaParseOptions
@@ -143,7 +151,9 @@ class ReflectedEndpoint:
     successes: Mapping[int, tuple[Top, ...]]
     errors: Mapping[int, tuple[Top, ...]]
     redacted_names: EndpointRedactedNames | None = None
-    """The ``RedactedNames`` of the API, group and endpoint combined."""
+    """What ``endpoint_redacted_names`` gives."""
+    redacted_params: tuple[str, ...] = ()
+    """What ``endpoint_redacted_params`` gives."""
 
 
 def reflect(
@@ -171,6 +181,7 @@ def reflect(
                     ),
                     _response_content(error_schemas(endpoint), api_schema.get_status_error_schema),
                     endpoint_redacted_names(api, group, endpoint),
+                    endpoint_redacted_params(api, group, endpoint),
                 )
             )
 
@@ -241,7 +252,7 @@ class RedactedNamesOptions(TypedDict, total=False):
 class RedactedNames(Tag[RedactedNamesOptions], key="effect/http-api/HttpApi/RedactedNames"):
     """Query parameters, headers and path params whose values are only sometimes secret,
     redacted in the client and server spans of an endpoint without being modelled as
-    ``Redacted``.
+    ``Redacted``. One whose schema holds a ``Redacted`` is hidden without being listed here.
 
     Names are wire names after encoding, matched as ``headers.is_redacted_name`` does: a
     string ignoring case, a ``re.Pattern`` by ``search``. A string query name also matches
@@ -256,9 +267,9 @@ class RedactedNames(Tag[RedactedNamesOptions], key="effect/http-api/HttpApi/Reda
             RedactedNames, {"query": ["buildargs"], "headers": ["x-registry-config"]}
         )
 
-    ``params`` are path param names, matched exactly. On the server they become the route's
-    ``redacted_params``, so the server span and the ``middleware.logger`` entry record the
-    path with those values replaced by ``REDACTED``; client spans record the path as sent.
+    ``params`` are path param names, matched exactly. The client's spans and errors, the
+    server span and the ``middleware.logger`` entry record the path with those values replaced
+    by ``REDACTED``. On the server they are the route's ``redacted_params``.
     ``builder.endpoint`` returns a handler without a route, so set ``redacted_params`` on the
     route it is mounted with.
     """
@@ -266,42 +277,68 @@ class RedactedNames(Tag[RedactedNamesOptions], key="effect/http-api/HttpApi/Reda
 
 @dataclass(frozen=True, slots=True)
 class EndpointRedactedNames:
-    """The ``RedactedNames`` of an API, group and endpoint combined."""
+    """The ``RedactedNames`` of an API, group and endpoint combined, and the names whose
+    schemas hold a ``Redacted``."""
 
     query: tuple[Pattern, ...]
     headers: tuple[Pattern, ...]
+    schema_headers: tuple[Pattern, ...] = ()
+    """The headers redacted for their schema alone. Unlike ``headers``, they still go with a
+    redirect to another origin."""
+
+
+_EVERY_NAME: Pattern = re.compile("")
+"""For a schema that holds a ``Redacted`` under names it does not tell."""
 
 
 def endpoint_redacted_names(
     api: AnyApi, group: AnyGroup, endpoint: AnyEndpoint
 ) -> EndpointRedactedNames | None:
-    """The names ``RedactedNames`` declares on ``api``, ``group`` and ``endpoint``."""
+    """The names ``RedactedNames`` declares on ``api``, ``group`` and ``endpoint``, and those
+    ``endpoint``'s schemas hold a ``Redacted`` under."""
     query: list[Pattern] = []
     headers: list[Pattern] = []
+
+    def add_query(name: Pattern) -> None:
+        query.append(name)
+        if isinstance(name, str):
+            query.append(re.compile(f"^{re.escape(name)}\\[", re.IGNORECASE))
+
     for annotated in (api.annotations, group.annotations, endpoint.annotations):
         found = annotated.get_option(RedactedNames)
         if found is None:
             continue
         for name in found.value.get("query", ()):
-            query.append(name)
-            if isinstance(name, str):
-                query.append(re.compile(f"^{re.escape(name)}\\[", re.IGNORECASE))
+            add_query(name)
         headers.extend(found.value.get("headers", ()))
-    if not query and not headers:
+    # Without a body, the payload is sent in the query.
+    in_query = () if has_body(endpoint.method) else payload_schemas(endpoint)
+    for schema in (endpoint.query, *in_query):
+        for name in _schema_names(schema):
+            add_query(name)
+    schema_headers = _schema_names(endpoint.headers)
+    if not query and not headers and not schema_headers:
         return None
-    return EndpointRedactedNames(tuple(query), tuple(headers))
+    return EndpointRedactedNames(tuple(query), tuple(headers), schema_headers)
+
+
+def _schema_names(schema: Top | None) -> tuple[Pattern, ...]:
+    keys = redacted_keys(schema)
+    return (_EVERY_NAME,) if keys is None else keys
 
 
 def endpoint_redacted_params(
     api: AnyApi, group: AnyGroup, endpoint: AnyEndpoint
 ) -> tuple[str, ...]:
-    """The path params ``RedactedNames`` declares on ``api``, ``group`` and ``endpoint``."""
+    """The path params ``RedactedNames`` declares on ``api``, ``group`` and ``endpoint``, and
+    those ``endpoint``'s schema holds a ``Redacted`` under."""
     params: list[str] = []
     for annotated in (api.annotations, group.annotations, endpoint.annotations):
         found = annotated.get_option(RedactedNames)
         if found is not None:
             params.extend(redacted_param_names(found.value.get("params", ())))
-    return tuple(params)
+    keys = redacted_keys(endpoint.params)
+    return (*params, *(_path.all_params(endpoint.path) if keys is None else keys))
 
 
 @dataclass(frozen=True, slots=True)

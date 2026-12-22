@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, TypedDict, Unpack, final
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Final, TypedDict, Unpack, final
 
 from pyfect import byte_size
 from pyfect._digits import parse_digits
@@ -29,6 +29,8 @@ from pyfect.http import body as _body
 from pyfect.http import url as _url
 from pyfect.http import url_params as _params
 from pyfect.http._compression import CompressionAlgorithm, compress_body
+from pyfect.http._request_redaction import DEFAULT as DEFAULT_REDACTION
+from pyfect.http._request_redaction import RequestRedaction, current_redaction
 from pyfect.http.headers import EMPTY as EMPTY_HEADERS
 from pyfect.http.headers import Headers
 from pyfect.http.headers import Input as HeadersInput
@@ -70,6 +72,14 @@ def _plain(value: str | Redacted[str]) -> str:
     return value if isinstance(value, str) else redacted_value(value)
 
 
+class _Keep:
+    __slots__ = ()
+
+
+_KEEP: Final = _Keep()
+"""The hash is left as it is (``None`` removes it)."""
+
+
 def _join_segments(first: str, second: str) -> str:
     if first.endswith("/") and second.startswith("/"):
         return first + second[1:]
@@ -91,23 +101,44 @@ class HttpClientRequest:
     hash: str | None
     headers: Headers
     body: _body.HttpBody
+    _redaction: RequestRedaction = field(
+        default=DEFAULT_REDACTION, kw_only=True, repr=False, compare=False
+    )
+    """What the fiber that sent the request hides of it, wherever it is printed afterwards."""
 
     def __repr__(self) -> str:
+        url, params, headers = self._shown()
         return (
-            f"HttpClientRequest({self.method} {_params.redact_url(self.url)}, "
-            f"url_params={self.url_params!r}, headers={self.headers!r}, body={self.body.tag})"
+            f"HttpClientRequest({self.method} {url}, "
+            f"url_params={params!r}, headers=Headers({headers!r}), body={self.body.tag})"
         )
 
     def to_json(self) -> dict[str, object]:
+        url, params, headers = self._shown()
         return {
             "_id": "HttpClientRequest",
             "method": self.method,
-            "url": _params.redact_url(self.url),
-            "url_params": self.url_params.to_json(),
+            "url": url,
+            "url_params": params.to_json(),
             "hash": self.hash,
-            "headers": self.headers.to_json(),
+            "headers": {name: str(value) for name, value in headers.items()},
             "body": self.body.to_json(),
         }
+
+    def _shown(self) -> tuple[str, _params.UrlParams, dict[str, str | Redacted[str]]]:
+        """The URL, its parameters and the headers, hidden as the fiber that sent the request
+        and the running one say."""
+        own, current = self._redaction, current_redaction()
+        params = self.url_params.redact((*own.params, *current.params))
+        return (
+            current.url(own.url(self.url)),
+            _params.UrlParams(params),
+            self.headers.redact((*own.headers, *current.headers)),
+        )
+
+    def _hiding(self, redaction: RequestRedaction) -> HttpClientRequest:
+        """This request, printed with ``redaction``."""
+        return self if redaction == self._redaction else self._with(redaction=redaction)
 
     def _with(
         self,
@@ -115,16 +146,21 @@ class HttpClientRequest:
         method: str | None = None,
         url: str | None = None,
         url_params: _params.UrlParams | None = None,
+        hash: str | _Keep | None = _KEEP,
         headers: Headers | None = None,
         body: _body.HttpBody | None = None,
+        redaction: RequestRedaction | None = None,
     ) -> HttpClientRequest:
+        """This request with these parts replaced. Every change goes through here, so the
+        rest, what it hides included, is always kept."""
         return HttpClientRequest(
             self.method if method is None else method,
             self.url if url is None else url,
             self.url_params if url_params is None else url_params,
-            self.hash,
+            self.hash if isinstance(hash, _Keep) else hash,
             self.headers if headers is None else headers,
             self.body if body is None else body,
+            _redaction=self._redaction if redaction is None else redaction,
         )
 
     def modify(self, **options: Unpack[ModifyOptions]) -> HttpClientRequest:
@@ -197,14 +233,10 @@ class HttpClientRequest:
         ``url_params`` and its fragment to ``hash``."""
         if isinstance(url, str):
             return self._with(url=url)
-        hash = url.hash[1:] or None
-        return HttpClientRequest(
-            self.method,
-            _url.set_hash(_url.set_search(url, ""), "").href,
-            _params.UrlParams(url.search_params),
-            hash,
-            self.headers,
-            self.body,
+        return self._with(
+            url=_url.set_hash(_url.set_search(url, ""), "").href,
+            url_params=_params.UrlParams(url.search_params),
+            hash=url.hash[1:] or None,
         )
 
     def prepend_url(self, path: str) -> HttpClientRequest:
@@ -229,25 +261,14 @@ class HttpClientRequest:
         return self._with(url_params=self.url_params.append_all(input))
 
     def set_hash(self, hash: str) -> HttpClientRequest:
-        return HttpClientRequest(
-            self.method, self.url, self.url_params, hash, self.headers, self.body
-        )
+        return self._with(hash=hash)
 
     def remove_hash(self) -> HttpClientRequest:
-        return HttpClientRequest(
-            self.method, self.url, self.url_params, None, self.headers, self.body
-        )
+        return self._with(hash=None)
 
     def set_body(self, body: _body.HttpBody) -> HttpClientRequest:
         """``body``, with ``content-type`` and ``content-length`` set from it."""
-        return HttpClientRequest(
-            self.method,
-            self.url,
-            self.url_params,
-            self.hash,
-            _body.update_headers(self.headers, body),
-            body,
-        )
+        return self._with(headers=_body.update_headers(self.headers, body), body=body)
 
     def compress_body(
         self, algorithm: CompressionAlgorithm, *, min_size: int = 1024
@@ -262,15 +283,11 @@ class HttpClientRequest:
                 self
                 if body is self.body
                 # The headers keep the caller's content-type; only the length changes.
-                else HttpClientRequest(
-                    self.method,
-                    self.url,
-                    self.url_params,
-                    self.hash,
-                    _body.update_content_length(self.headers, body).set(
+                else self._with(
+                    headers=_body.update_content_length(self.headers, body).set(
                         "content-encoding", algorithm
                     ),
-                    body,
+                    body=body,
                 )
             )
         )

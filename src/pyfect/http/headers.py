@@ -173,11 +173,10 @@ class CurrentRedactedNames(Reference[tuple[Pattern, ...]]):
 
 
 def current_redacted_names() -> tuple[Pattern, ...]:
-    """``CurrentRedactedNames`` of the running fiber, or the default."""
-    from pyfect._fiber import current_fiber
+    """The header names the running fiber hides, or the default."""
+    from pyfect.http._request_redaction import current_redaction
 
-    fiber = current_fiber()
-    return CurrentRedactedNames.default() if fiber is None else fiber.get_ref(CurrentRedactedNames)
+    return current_redaction().headers
 
 
 # --- header values -------------------------------------------------------------------

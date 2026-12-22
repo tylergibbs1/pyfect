@@ -51,6 +51,7 @@ from pyfect.http_api.api import (
 from pyfect.http_api.error import HttpApiSchemaError
 from pyfect.http_api.group import HttpApiGroup
 from pyfect.http_api.middleware import HttpApiMiddleware
+from pyfect.logger import CurrentLogAnnotations, CurrentLoggers, Logger
 from pyfect.persistence import rate_limiter as rl
 from pyfect.scope import scoped
 from pyfect.testing import TestClock, adjust
@@ -370,6 +371,104 @@ def test_redacted_names_redacts_declared_path_param_query_and_header_names_in_se
     error = failed.status.exit.cause.squash()
     assert isinstance(error, HttpServerError)
     assert error.request.url == "/build/REDACTED?remote=REDACTED&t=fail"
+
+
+def test_redacts_redacted_path_query_and_header_fields_in_server_spans_and_route_logs() -> None:
+    """HttpApiBuilder RedactedNames / redacts Redacted path, query and header fields in server spans and route logs without listing them"""  # noqa: E501
+    secret = S.RedactedFromValue(S.String)
+    group = HttpApiGroup.make("images").add(
+        ep.post(
+            "build",
+            "/build/:token",
+            params=struct({"token": secret}),
+            query=struct({"remote": secret, "t": S.String}),
+            headers=struct({"x-registry-config": secret}, optional=["x-registry-config"]),
+            success=S.String,
+        ),
+        ep.get(
+            "recordParam", "/record/:tok$1", params=S.Record(S.String, secret), success=S.String
+        ),
+    )
+    api = HttpApi.make("Api").add(group).annotate(RedactedNames, {"params": ["tenant"]})
+    received: list[dict[str, str]] = []
+
+    def build(ctx: Any) -> Any:
+        received.append(
+            {
+                "token": redacted.value(ctx.params["token"]),
+                "remote": redacted.value(ctx.query["remote"]),
+                "config": redacted.value(ctx.headers["x-registry-config"]),
+            }
+        )
+        return effect.succeed("ok")
+
+    def record_param(ctx: Any) -> Any:
+        received.append({"tok$1": redacted.value(ctx.params["tok$1"])})
+        return effect.succeed("ok")
+
+    live = builder.group(
+        api,
+        group,
+        lambda h: h.handle(group.endpoints["build"])(build).handle(group.endpoints["recordParam"])(
+            record_param
+        ),
+    )
+    spans: list[NativeSpan] = []
+
+    def make_span(request: SpanRequest) -> NativeSpan:
+        spans.append(NativeSpan(request))
+        return spans[-1]
+
+    logged: list[object] = []
+    recorder = Logger.make(
+        lambda options: logged.append(options.fiber.get_ref(CurrentLogAnnotations)["http.url"])
+    )
+    context = (
+        Context.make(CurrentTracer, Tracer(make_span))
+        .add(TracerHeaderFilter, lambda _name, _phase: True)
+        .add(CurrentLoggers, (recorder,))
+    )
+    prefixed = layer.effect(
+        router.HttpRouter, router.HttpRouter().map(lambda r: r.prefixed("/t/:tenant"))
+    )
+    app = builder.layer(api).pipe(layer.provide(prefixed)).pipe(layer.provide(live))
+
+    async def main() -> None:
+        made = router.to_web_handler(app.pipe(layer.provide(server.layer_services)))
+        try:
+            remote = "https%3A%2F%2Fuser%3Apass%40host%2Frepo.git"
+            built = await made.handler(
+                WebRequest(
+                    f"http://localhost/t/tenant-s3cret/build/tok?remote={remote}&t=app",
+                    method="POST",
+                    headers={"x-registry-config": "cfg-s3cret"},
+                ),
+                context,
+            )
+            assert built.status == 200
+            recorded = await made.handler(
+                WebRequest("http://localhost/t/tenant-s3cret/record/tok-s3cret"), context
+            )
+            assert recorded.status == 200
+        finally:
+            await made.dispose()
+
+    asyncio.run(main())
+    span, record_span = spans
+    assert span.attributes["url.full"] == (
+        "http://localhost/t/REDACTED/build/REDACTED?remote=REDACTED&t=app"
+    )
+    assert span.attributes["url.path"] == "/t/REDACTED/build/REDACTED"
+    assert span.attributes["url.query"] == "remote=REDACTED&t=app"
+    assert span.attributes["http.request.header.x-registry-config"] == "<redacted>"
+    assert record_span.attributes["url.full"] == "http://localhost/t/REDACTED/record/REDACTED"
+    assert record_span.attributes["url.path"] == "/t/REDACTED/record/REDACTED"
+    assert logged == ["/t/REDACTED/build/REDACTED", "/t/REDACTED/record/REDACTED"]
+    # The handler still receives the values.
+    assert received == [
+        {"token": "tok", "remote": "https://user:pass@host/repo.git", "config": "cfg-s3cret"},
+        {"tok$1": "tok-s3cret"},
+    ]
 
 
 def test_responds_413_from_content_length_before_the_handler_runs() -> None:

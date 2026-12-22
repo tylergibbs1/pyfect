@@ -5,11 +5,13 @@ whether its scope closes with the handler or with the response stream."""
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from pyfect._core import Effect
 from pyfect.context import Context, Tag
 from pyfect.effect import void
+from pyfect.http._request_redaction import RequestRedaction
 
 if TYPE_CHECKING:
     from pyfect.exit import Exit
@@ -120,3 +122,15 @@ def add_redacted_names_unsafe(
         return
     state.redacted_url_param_names = (*state.redacted_url_param_names, *url_param_names)
     state.redacted_header_names = (*state.redacted_header_names, *header_names)
+
+
+def redaction(fiber: RequestRedaction, state: RequestState | None) -> RequestRedaction:
+    """What the text of the request ``state`` is of hides: what ``fiber`` does, except the path,
+    which is of the requests it sends, and what the matched route and its endpoint do."""
+    if state is None:
+        return replace(fiber, path=None)
+    return RequestRedaction(
+        (*fiber.params, *state.redacted_url_param_names),
+        (*fiber.headers, *state.redacted_header_names),
+        state.redacted_path,
+    )

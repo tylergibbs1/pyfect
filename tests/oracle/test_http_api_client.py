@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 import pyfect as fx
-from pyfect import cause, effect, stream
+from pyfect import cause, effect, redacted, stream
 from pyfect import schema as S
 from pyfect._core import Effect
 from pyfect.encoding import sse
@@ -29,7 +29,7 @@ from pyfect.http import body as http_body
 from pyfect.http import response
 from pyfect.http.client import HttpClient, HttpClientService, TracerHeaderFilter
 from pyfect.http.client import make as make_http_client
-from pyfect.http.error import DecodeError, HttpClientError, StatusCodeError
+from pyfect.http.error import DecodeError, HttpClientError, InvalidUrlError, StatusCodeError
 from pyfect.http.request import HttpClientRequest
 from pyfect.http.response import HttpClientResponse
 from pyfect.http_api import client, get_group
@@ -52,6 +52,7 @@ from pyfect.schema import SchemaError
 from pyfect.schema import transformation as T
 from pyfect.scope import scoped
 from pyfect.stream import Stream
+from pyfect.testing import TestClock, adjust
 from pyfect.tracer import NativeSpan, SpanRequest, Tracer
 
 from ._http_api import struct
@@ -940,6 +941,211 @@ def test_redacted_names_combines_names_declared_on_the_api_group_and_endpoint() 
     attributes = _traced(program).attributes
     assert attributes["url.query"] == "a=REDACTED&b=REDACTED&c=REDACTED&sig=REDACTED&page=5"
     assert [url for _, url in sent] == ["http://test/get?a=1&b=2&c=3&sig=4&page=5"]
+
+
+_SECRET = S.RedactedFromValue(S.String)
+_VISIBLE_AND_SECRET = {"token": redacted.make("s3cret"), "id": "visible"}
+
+
+def _client_of(api: Any, http: HttpClientService[Any], base_url: str | None = "http://test") -> Any:
+    """The test group of ``api``'s client over ``http``."""
+    made = client.make_with(api, http_client=http, base_url=base_url)
+    return made.map(lambda c: get_group(c, api.groups["test"]))
+
+
+def test_redacts_redacted_params_query_headers_and_get_payload_fields_without_listing_them() -> (
+    None
+):
+    """HttpApiClient / RedactedNames / redacts Redacted params, query, headers and GET payload fields without listing them"""  # noqa: E501
+    build = ep.post(
+        "build",
+        "/build/:token/:id",
+        params=struct({"token": _SECRET, "id": S.String}),
+        query=struct({"remote": _SECRET, "filter": struct({"secret": _SECRET}), "t": S.String}),
+        headers=struct(
+            {"x-token": _SECRET, "x-optional": _SECRET, "x-page": S.String},
+            optional=["x-optional"],
+        ),
+    )
+    search = ep.get("search", "/search", payload=struct({"token": _SECRET, "q": S.String}))
+    api = HttpApi.make("Api").add(HttpApiGroup.make("test").add(build, search))
+    sent: list[tuple[HttpClientRequest, str]] = []
+    http = _responding(status=204, sent=sent)
+
+    def built() -> Any:
+        test = yield from _client_of(api, http)
+        yield from test.method("build")(
+            params={"token": redacted.make("s3cret"), "id": "s3cret"},
+            query={
+                "remote": redacted.make("https://user:pass@host/repo.git"),
+                "filter": {"secret": redacted.make("nested-s3cret")},
+                "t": "app",
+            },
+            headers={
+                "x-token": redacted.make("hdr-s3cret"),
+                "x-optional": redacted.make("opt-s3cret"),
+                "x-page": "1",
+            },
+        )
+
+    attributes = _traced(built).attributes
+    query = "remote=REDACTED&filter%5Bsecret%5D=REDACTED&t=app"
+    assert attributes["url.full"] == f"http://test/build/REDACTED/s3cret?{query}"
+    assert attributes["url.path"] == "/build/REDACTED/s3cret"
+    assert attributes["url.query"] == query
+    assert attributes["http.request.header.x-token"] == "<redacted>"
+    assert attributes["http.request.header.x-optional"] == "<redacted>"
+    assert attributes["http.request.header.x-page"] == "1"
+    # The wire is unchanged.
+    request, url = sent.pop()
+    assert url == (
+        "http://test/build/s3cret/s3cret?remote=https%3A%2F%2Fuser%3Apass%40host%2Frepo.git"
+        "&filter%5Bsecret%5D=nested-s3cret&t=app"
+    )
+    assert request.headers["x-token"] == "hdr-s3cret"
+    assert request.headers["x-optional"] == "opt-s3cret"
+
+    def searched() -> Any:
+        test = yield from _client_of(api, http)
+        yield from test.method("search")(payload={"token": redacted.make("s3cret"), "q": "app"})
+
+    attributes = _traced(searched).attributes
+    assert attributes["url.full"] == "http://test/search?token=REDACTED&q=app"
+    assert attributes["url.query"] == "token=REDACTED&q=app"
+    assert sent.pop()[1] == "http://test/search?token=s3cret&q=app"
+
+
+def test_fails_closed_when_redacted_keys_are_renamed_or_the_path_prefix_is_rewritten() -> None:
+    """HttpApiClient / RedactedNames / fails closed when Redacted keys are renamed or a middleware rewrites the path prefix"""  # noqa: E501
+    renamed_query = ep.post(
+        "renamedQuery",
+        "/renamed",
+        query=struct({"token": _SECRET, "t": S.String}).pipe(S.encode_keys({"token": "tok"})),
+    )
+    renamed_params = ep.get(
+        "renamedParams",
+        "/p/:tok/:id",
+        params=struct({"token": _SECRET, "id": S.String}).pipe(S.encode_keys({"token": "tok"})),
+    )
+    record_param = ep.get("recordParam", "/record/:tok$1", params=S.Record(S.String, _SECRET))
+    api = HttpApi.make("Api").add(
+        HttpApiGroup.make("test").add(renamed_query, renamed_params, record_param)
+    )
+    base_url = "http://test/api/v1"
+    sent: list[tuple[HttpClientRequest, str]] = []
+    http = _responding(status=204, sent=sent)
+
+    def attributes(method: str, http: HttpClientService[Any], **request: Any) -> Any:
+        def program() -> Any:
+            test = yield from _client_of(api, http, base_url)
+            yield from test.method(method)(**request)
+
+        return _traced(program).attributes
+
+    seen = attributes("renamedQuery", http, query={"token": redacted.make("s3cret"), "t": "app"})
+    assert seen["url.query"] == "tok=REDACTED&t=REDACTED"
+    assert sent.pop()[1] == "http://test/api/v1/renamed?tok=s3cret&t=app"
+
+    seen = attributes("renamedParams", http, params=_VISIBLE_AND_SECRET)
+    assert seen["url.path"] == "/api/v1/p/REDACTED/REDACTED"
+    assert sent.pop()[1] == "http://test/api/v1/p/s3cret/visible"
+
+    seen = attributes("recordParam", http, params={"tok": redacted.make("s3cret")})
+    assert seen["url.full"] == "http://test/api/v1/record/REDACTED$1"
+    assert seen["url.path"] == "/api/v1/record/REDACTED$1"
+    assert sent.pop()[1] == "http://test/api/v1/record/s3cret$1"
+
+    def failing() -> Any:
+        test = yield from _client_of(api, _responding("boom", status=500), base_url)
+        return (
+            yield from test.method("recordParam")(params={"tok": redacted.make("s3cret")}).flip()
+        )
+
+    error = _run(effect.gen(failing))
+    assert isinstance(error, HttpClientError)
+    assert "GET http://test/api/v1/record/REDACTED$1" in error.message
+    assert "s3cret" not in repr(error.to_json())
+
+    rewritten = http.map_request(lambda request: request.prepend_url("/s3cret"))
+    seen = attributes("renamedParams", rewritten, params=_VISIBLE_AND_SECRET)
+    assert seen["url.full"] == "http://test/REDACTED"
+    assert seen["url.path"] == "/REDACTED"
+
+
+def test_keeps_an_outer_endpoints_path_redaction_for_an_endpoint_called_from_its_middleware() -> (
+    None
+):
+    """HttpApiClient / RedactedNames / keeps an outer endpoint's path redaction for an endpoint called from its middleware"""  # noqa: E501
+
+    class Auth(HttpApiMiddleware, key="HttpApiClient/RedactedNames/Auth"):
+        pass
+
+    secret = ep.get("secret", "/secret/:token", params=struct({"token": _SECRET}))
+    lookup = ep.get("lookup", "/lookup/:id", params=struct({"id": S.String}))
+    api = HttpApi.make("Api").add(HttpApiGroup.make("test").add(secret).middleware(Auth))
+    inner_api = HttpApi.make("InnerApi").add(HttpApiGroup.make("test").add(lookup))
+    http = _responding(status=204)
+    spans: list[NativeSpan] = []
+
+    def make(request: SpanRequest) -> NativeSpan:
+        spans.append(NativeSpan(request))
+        return spans[-1]
+
+    def program() -> Any:
+        inner = yield from _client_of(inner_api, http)
+
+        def auth(options: ClientMiddlewareOptions) -> Any:
+            looked_up = inner.method("lookup").response_only(params={"id": "s3cret"})
+            return looked_up.and_then(options.next(options.request))
+
+        test = yield from _client_of(api, http).pipe(fx.provide(layer_client(Auth, auth)))
+        yield from test.method("secret")(params={"token": redacted.make("s3cret")})
+
+    _run(effect.gen(program).with_tracer(Tracer(make)))
+    assert [span.attributes["url.path"] for span in spans] == ["/REDACTED", "/secret/REDACTED"]
+
+
+def test_redacts_redacted_path_params_in_client_error_messages_and_json() -> None:
+    """HttpApiClient / RedactedNames / redacts Redacted path params in client error messages and JSON while keeping plain params visible"""  # noqa: E501
+    get = ep.get("get", "/p/:token/:id", params=struct({"token": _SECRET, "id": S.String}))
+    api = HttpApi.make("Api").add(HttpApiGroup.make("test").add(get))
+    boom = _responding("boom", status=500)
+
+    def failure(http: HttpClientService[Any], base_url: str | None) -> Any:
+        def program() -> Any:
+            test = yield from _client_of(api, http, base_url)
+            return (yield from test.method("get")(params=_VISIBLE_AND_SECRET).flip())
+
+        return effect.gen(program)
+
+    error = _run(failure(boom, "http://test"))
+    assert isinstance(error, HttpClientError)
+    assert "GET http://test/p/REDACTED/visible" in error.message
+    assert "s3cret" not in error.message
+    assert "/p/REDACTED/visible" in repr(error.to_json())
+    assert "s3cret" not in repr(error.to_json())
+
+    invalid_url = _run(failure(boom, None))
+    assert isinstance(invalid_url, HttpClientError)
+    assert isinstance(invalid_url.reason, InvalidUrlError)
+    assert "GET /p/REDACTED/visible" in invalid_url.message
+    assert "s3cret" not in repr(invalid_url.to_json())
+    assert "s3cret" not in repr(invalid_url.reason.to_json())
+    assert invalid_url.cause is not None
+
+    never = make_http_client(lambda *_: effect.never).timeout("10 millis")
+
+    def timed_out() -> Any:
+        fiber = yield from failure(never, "http://test").fork()
+        yield from adjust("10 millis")
+        return (yield from fiber.join())
+
+    timeout_error = _run(effect.gen(timed_out).pipe(fx.provide(TestClock.layer())))
+    assert isinstance(timeout_error, HttpClientError)
+    assert "GET http://test/p/REDACTED/visible" in timeout_error.message
+    assert "s3cret" not in timeout_error.message
+    assert "/p/REDACTED/visible" in repr(timeout_error.to_json())
+    assert "s3cret" not in repr(timeout_error.to_json())
 
 
 def test_applies_transform_client_to_endpoint_clients_exactly_once() -> None:

@@ -25,7 +25,9 @@ RENDERERS = {SRC / "logger" / "_text.py"}
 # Walks of a value's contents. ``repr`` defers to the type's own ``__repr__``,
 # which the redacting types define.
 WALKS = {"vars", "asdict", "astuple", "pformat", "pprint", "dumps"}
-REDACTS = {"current_redacted_names", "redact_url", "is_redacted_name"}
+REDACTS = {"current_redacted_names", "current_redaction", "redact_url", "is_redacted_name"}
+# What the others redact with: it holds names and paths to hide, no value to show.
+REDACTION = "RequestRedaction"
 
 
 def _name(node: ast.expr) -> str | None:
@@ -55,7 +57,7 @@ def test_a_type_that_redacts_gives_its_redacted_form_to_the_renderers() -> None:
         if not _source.mentions(path, *REDACTS):
             continue
         for node in _source.walk(path):
-            if not isinstance(node, ast.ClassDef):
+            if not isinstance(node, ast.ClassDef) or node.name == REDACTION:
                 continue
             used = {_name(n) for n in ast.walk(node) if isinstance(n, ast.Name | ast.Attribute)}
             methods = {f.name for f in node.body if isinstance(f, ast.FunctionDef)}

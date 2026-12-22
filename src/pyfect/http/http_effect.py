@@ -120,7 +120,7 @@ def to_handled[E, R, EH = Never, RH = Never](
         request = previous.get_unsafe(HttpServerRequest)
         scope = CloseableScope()
         request_scope = RequestScope(scope)
-        state = RequestState(request_scope)
+        state = request._state = RequestState(request_scope)
         failed: list[Cause[Any]] = []
 
         def on_failure(cause: Cause[Any]) -> Effect[HttpServerResponse, Any, Any]:

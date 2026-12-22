@@ -118,6 +118,7 @@ class DecompressedRequest(ServerRequest):
         self, inner: ServerRequest, codings: tuple[Coding, ...], max_decompressed_size: int | None
     ) -> None:
         super().__init__(None, inner.headers.remove_many(("content-encoding", "content-length")))
+        self._state = inner._state
         self.inner = inner
         self.codings = codings
         self.max_decompressed_size = max_decompressed_size

@@ -19,13 +19,13 @@ of an error without a description adds its cause:
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal, cast
 
 from pyfect import schema as S
 from pyfect.errors import TaggedError, with_cause
-from pyfect.http.headers import Pattern
+from pyfect.http._request_redaction import RequestRedaction, current_redaction
 from pyfect.http.url_params import redact_url
 
 if TYPE_CHECKING:
@@ -44,9 +44,9 @@ def _with_cause(message: str, description: str | None, cause: object) -> str:
 
 @dataclass(eq=False)
 class _RedactedUrl(TaggedError):
-    """The request's URL as a reason renders it: redacted with the ``CurrentRedactedNames``
-    active when the reason was made, then with those the client adds (the executing fiber's,
-    when a transport callback outside it made the reason), then with the rendering fiber's.
+    """The request's URL as a reason renders it: redacted as the fiber says that made the
+    reason, then as the client adds (the executing fiber's redaction, when a transport callback
+    outside it made the reason), then with the rendering fiber's ``CurrentRedactedNames``.
     It only ever gets more redacted. Kept outside the dataclass fields, so equality and hashing
     do not see it (Effect #10006)."""
 
@@ -54,10 +54,10 @@ class _RedactedUrl(TaggedError):
     _redacted_url: str = field(default="", init=False, repr=False, compare=False)
 
     def _redact_url_at_creation(self) -> None:
-        self._redacted_url = redact_url(self.request.url)
+        self._redacted_url = current_redaction().url(self.request.url)
 
-    def _add_redacted_names(self, names: Sequence[Pattern]) -> None:
-        self._redacted_url = redact_url(self._redacted_url, names)
+    def _add_redaction(self, redaction: RequestRedaction) -> None:
+        self._redacted_url = redaction.url(self._redacted_url)
 
     @property
     def _url(self) -> str:
@@ -122,8 +122,9 @@ class _ResponseReason(_RedactedUrl):
     def __post_init__(self) -> None:
         self._redact_url_at_creation()
         # Body readers make reasons on whichever fiber reads, so the response carries the
-        # names of every execution that returned it.
-        self._add_redacted_names(self.response._redacted_names)
+        # redaction of every execution that returned it.
+        for redaction in self.response._redactions:
+            self._add_redaction(redaction)
 
     @property
     def message(self) -> str:

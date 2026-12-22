@@ -7,8 +7,4 @@ Only this area's packages edit this file: each deletes the titles it ports.
 
 from __future__ import annotations
 
-TITLES: dict[str, tuple[str, ...]] = {
-    "effect/test/httpapi/HttpApiClient.test.ts": (
-        "keeps an outer endpoint's path redaction for an endpoint called from its middleware",
-    ),
-}
+TITLES: dict[str, tuple[str, ...]] = {}

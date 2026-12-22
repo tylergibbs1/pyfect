@@ -25,6 +25,7 @@ from pyfect._json_text import PARSE_ERRORS, Json, parse
 from pyfect.byte_size import ByteSize
 from pyfect.effect import Effect, fail, succeed, suspend, sync
 from pyfect.http import url as _url
+from pyfect.http._request_redaction import RequestRedaction
 from pyfect.http._url_text import params_from_body
 from pyfect.http.cookies import Cookies, from_set_cookie
 from pyfect.http.error import (
@@ -34,7 +35,7 @@ from pyfect.http.error import (
     StatusCodeError,
     TransportError,
 )
-from pyfect.http.headers import Headers, Link, Pattern, parse_link
+from pyfect.http.headers import Headers, Link, parse_link
 from pyfect.http.headers import Input as HeadersInput
 from pyfect.http.headers import from_input as headers_from_input
 from pyfect.http.incoming_message import (
@@ -107,15 +108,15 @@ class HttpClientResponse:
         self._upgrade = upgrade
         self._bytes: Effect[bytes, HttpClientError] | None = None
         self._abort_request: Callable[[], None] | None = None
-        self._redacted_names: tuple[Pattern, ...] = ()
+        self._redactions: tuple[RequestRedaction, ...] = ()
 
     def __repr__(self) -> str:
         return f"HttpClientResponse({self.status}, {self.request!r})"
 
-    def _add_redacted_names(self, names: Sequence[Pattern]) -> None:
+    def _add_redaction(self, redaction: RequestRedaction) -> None:
         """Set by the client for each execution that returned this response: the reasons body
-        reads fail with redact the URL with these names too."""
-        self._redacted_names = (*self._redacted_names, *names)
+        reads fail with redact the URL so too."""
+        self._redactions = (*self._redactions, redaction)
 
     def _abort_with(self, abort: Callable[[], None]) -> None:
         """Set by the client that made the response: abort its request."""
@@ -243,7 +244,7 @@ class _InterruptibleResponse(HttpClientResponse):
         self._abort = abort
         self._release = release
         self._abort_request = None
-        self._redacted_names = original._redacted_names
+        self._redactions = original._redactions
         self.request = original.request
         self.status = original.status
         self.headers = original.headers
@@ -330,7 +331,7 @@ class _LimitedResponse(HttpClientResponse):
         super().__init__(original.request, original.status, original.headers, None)
         self.original = original
         self._max_bytes = max_bytes
-        self._redacted_names = original._redacted_names
+        self._redactions = original._redactions
 
     @property
     def stream(self) -> Stream[bytes, HttpClientError]:
