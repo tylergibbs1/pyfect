@@ -198,6 +198,25 @@ def test_a_concurrent_for_each_reports_the_fibers_it_forked():
 
 
 @testing.effect
+def test_an_interrupted_for_each_reports_the_fibers_still_cleaning_up():
+    release = yield from fx.Latch.make()
+    blocks = Blocks()
+
+    def child(i: int) -> fx.Effect[None]:
+        return fx.never if i == 0 else fx.never.on_interrupt(release.wait())
+
+    each = fx.for_each(range(2), child, concurrency="unbounded")
+    fiber = yield from each.fork(start_immediately=True).pipe(
+        fx.provide_service(CurrentSupervisor, blocks)
+    )
+    [_, slow] = cast("list[object]", blocks.blocked_on[2])
+    fiber.interrupt_as_unsafe(None)
+    assert blocks.blocked_on[3:] == [release, [slow]]
+    yield from release.open()
+    yield from fiber.await_exit()
+
+
+@testing.effect
 def test_a_fiber_that_waits_for_its_children_to_stop_reports_them():
     release = yield from fx.Latch.make()
     blocks = Blocks()

@@ -59,6 +59,27 @@ def test_children_are_interrupted_by_their_parent_with_its_frame():
     assert _interruptor_frame(reason) == "outer"
 
 
+def test_a_failed_items_siblings_are_interrupted_by_the_caller_with_its_frame():
+    exits: list[fx.Exit[Any, Any]] = []
+
+    def item(i: int) -> fx.Effect[None, str]:
+        if i == 1:
+            return fx.yield_now().and_then(fx.fail("boom"))
+        return fx.never.on_exit(lambda ex: fx.sync(lambda: exits.append(ex)))
+
+    @fx.gen
+    def program():
+        yield from fx.for_each(range(2), item, concurrency=2).ignore().with_span("outer")
+        caller = fx.Fiber.get_current()
+        assert caller is not None
+        return caller.id
+
+    caller_id = fx.run_blocking(program)
+    reason = _interrupt(exits[0])
+    assert reason.fiber_id == caller_id
+    assert _interruptor_frame(reason) == "outer"
+
+
 def test_interrupt_as_names_the_given_fiber_and_adds_the_annotations():
     @fx.gen
     def program():

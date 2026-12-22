@@ -30,19 +30,21 @@ def _echo(value: str, _: object) -> fx.Effect[str]:
 
 # Each child starts at once (Effect's ``forkUnsafe`` with ``startImmediately``).
 # The second wakes the first, which runs at once, nested in the second's run, and
-# ends the parse; the second's own failure, still in that run, is not added. The
-# outcomes were recorded from Effect 4.1.2 under Node with the same schemas.
+# ends the parse; the second's own failure, still in that run, is added
+# (Effect-TS/effect#12054; before it, that failure was lost). The outcomes were
+# recorded from Effect's main (cacf76f13) under Node with the same schemas.
 
 
 @testing.effect
-def test_a_child_that_wakes_the_deciding_one_and_dies_adds_nothing():
+def test_a_child_that_wakes_the_deciding_one_and_dies_adds_its_defect():
+    boom = RuntimeError("boom")
     released = yield from Deferred[None].make()
 
     def mismatch(value: str, _: object) -> fx.Effect[str, InvalidValue]:
         return released.wait().and_then(fx.fail(InvalidValue({"message": "bad"})))
 
     def release_then_die(value: str, _: object) -> fx.Effect[str]:
-        return released.succeed(None).and_then(fx.die(RuntimeError("boom"))).uninterruptible()
+        return released.succeed(None).and_then(fx.die(boom)).uninterruptible()
 
     schema = S.Tuple(
         _decoding(G.transform_effect(mismatch)), _decoding(G.transform_effect(release_then_die))
@@ -50,12 +52,14 @@ def test_a_child_that_wakes_the_deciding_one_and_dies_adds_nothing():
     exit = yield from S.decode_unknown_effect(schema)(("a", "b"), concurrency=2).exit()
 
     assert isinstance(exit, Failure)
-    assert _messages(exit.cause) == ["bad\n  at [0]"]
-    assert not any(isinstance(r, Die) for r in exit.cause.reasons)
+    decided, late = exit.cause.reasons
+    assert isinstance(decided, Die)
+    assert isinstance(decided.defect, Composite)
+    assert late == Die(boom)
 
 
 @testing.effect
-def test_a_child_that_wakes_the_deciding_one_and_mismatches_adds_nothing():
+def test_a_child_that_wakes_the_deciding_one_and_mismatches_adds_its_mismatch():
     released = yield from Deferred[None].make()
 
     def first(value: str, _: object) -> fx.Effect[str, InvalidValue]:
@@ -72,7 +76,7 @@ def test_a_child_that_wakes_the_deciding_one_and_mismatches_adds_nothing():
     exit = yield from S.decode_unknown_effect(schema)(("a", "b"), concurrency=2).exit()
 
     assert isinstance(exit, Failure)
-    assert _messages(exit.cause) == ["first\n  at [0]"]
+    assert _messages(exit.cause) == ["first\n  at [0]", "second"]
 
 
 # Recorded from Effect 4.1.5 under Node with the same schema: the deciding mismatch first.

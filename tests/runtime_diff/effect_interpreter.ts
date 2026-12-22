@@ -18,7 +18,133 @@ const R = `${EFFECT}/packages/effect/src/`
 // in its file, so a changed source stops the interpreter before it answers anything, naming
 // every patch to update, instead of comparing against the wrong runtime.
 type Patch = { why: string; file: string; from: string; to: string }
-const PATCHES: Array<Patch> = []
+const PATCHES: Array<Patch> = [
+  {
+    // The function as the change left it, but for causeDie, which 4.2.1's effect.ts does not import. The old one
+    // stays beside it under another name.
+    why: "effect#12054 (a failure while forEach starts its items)",
+    file: "internal/effect.ts",
+    from: "const iterateConcurrentImpl = <S, A, X, E, R, E2>(options: IterateOptions<S, A, X, E, R, E2>) => {",
+    to: String.raw`const iterateConcurrentImpl = <S, A, X, E, R, E2>(options: IterateOptions<S, A, X, E, R, E2>) => {
+  const onItem = options.onItem
+  const step = options.step
+
+  // Forks the remaining items once one of them needs to run asynchronously.
+  // Fiber observers can run synchronously while pump forks a worker or
+  // calls onItem, so they only record exits during a pump and leave
+  // refilling, interrupting and resuming to the active pump.
+  const runConcurrent = (
+    state: S,
+    items: ReadonlyArray<A>,
+    index: number,
+    end: number,
+    concurrency: number,
+    first: Effect.Effect<X, E, R>
+  ): Effect.Effect<void, E | E2, R> => {
+    const fibers = new Set<Fiber.Fiber<X, E>>()
+    return callbackNoSignal((resume) => {
+      const parent = getCurrentFiber()!
+      let effect: Effect.Effect<X, E, R> | undefined = first
+      let terminal: Exit.Exit<void, E | E2> | undefined
+      let pumping = false
+      let interrupting = false
+
+      const failCause = (cause: Cause.Cause<E | E2>) => {
+        terminal = exitFailCause(
+          terminal?._tag === "Failure" ? causeElectDefects(causeCombine(terminal.cause, cause)) : cause
+        )
+      }
+
+      // After the first terminal exit, keep the failures of the remaining
+      // workers, but not the interruptions caused by stopping them.
+      const record = (item: A, exit: Exit.Exit<X, E>, i: number) => {
+        try {
+          if (!terminal) {
+            terminal = step(state, item, exit, i) ?? undefined
+          } else if (exit._tag === "Failure") {
+            const reasons = exit.cause.reasons.filter((reason) => reason._tag !== "Interrupt")
+            if (reasons.length > 0) failCause(causeFromReasons(reasons))
+          }
+        } catch (error) {
+          failCause(exitDie(error).cause)
+        }
+      }
+
+      const pump = (): void => {
+        if (pumping) return
+        pumping = true
+        try {
+          while (index < end && fibers.size < concurrency) {
+            if (terminal) break
+            const i = index++
+            const item = items[i]
+            const eff = effect ?? onItem(state, item, i)
+            effect = undefined
+            if (effectIsExit(eff)) {
+              record(item, eff, i)
+              continue
+            }
+            // The mapper may have failed a sibling before returning this effect.
+            if (terminal) break
+            const fiber = forkUnsafe(parent, eff, true, true, "inherit")
+            if (fiber._exit) {
+              record(item, fiber._exit, i)
+              continue
+            }
+            fibers.add(fiber)
+            fiber.addObserver((exit) => {
+              fibers.delete(fiber)
+              record(item, exit, i)
+              pump()
+            })
+          }
+        } catch (error) {
+          failCause(exitDie(error).cause)
+        }
+        pumping = false
+        if (fibers.size === 0) {
+          resume(terminal ?? exitVoid)
+        } else if (terminal && !interrupting) {
+          interrupting = true
+          const annotations = fiberStackAnnotations(parent)
+          fibers.forEach((fiber) => fiber.interruptUnsafe(parent.id, annotations))
+        }
+      }
+
+      pump()
+      return callbackNoSignal((onInterrupted) => {
+        // Cancellation can also arrive inside a fork during refill. Let the
+        // active pump register that worker before interrupting and joining.
+        terminal ??= exitVoid
+        resume = onInterrupted
+        pump()
+      }, fibers)
+    }, fibers)
+  }
+
+  return (
+    state: S,
+    items: ReadonlyArray<A>,
+    opts: { readonly concurrency: number; readonly end?: number | undefined }
+  ): Effect.Effect<void, E | E2, R> | undefined => {
+    const end = opts.end ?? items.length
+    // Items that complete synchronously are settled without forking.
+    for (let index = 0; index < end; index++) {
+      const item = items[index]
+      const effect = onItem(state, item, index)
+      if (!effectIsExit(effect)) {
+        // NaN would prevent the worker loop from starting any items.
+        return runConcurrent(state, items, index, end, opts.concurrency || 1, effect)
+      }
+      const terminal = step(state, item, effect, index)
+      if (terminal) return terminal._tag === "Failure" ? terminal : undefined
+    }
+  }
+}
+
+const iterateConcurrentBefore12054 = <S, A, X, E, R, E2>(options: IterateOptions<S, A, X, E, R, E2>) => {`
+  }
+]
 registerHooks({
   load(url, context, nextLoad) {
     const loaded = nextLoad(url, context)

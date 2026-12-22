@@ -70,6 +70,7 @@ _RUNTIME_TESTS = (
     "test_fiber_wait_release.py",
     "test_race_interruption.py",
     "test_for_each_interruption.py",
+    "test_for_each_startup.py",
     "test_released_handoffs.py",
     "test_user_callbacks.py",
     "test_concurrency.py",
