@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from pyfect._core import Effect, _FailCause
+from pyfect._primitives import uninterruptible_mask
 from pyfect.cause import Cause, Die, Reason, from_reasons
 from pyfect.cause import die as die_cause
 from pyfect.channel._base import AnyChannel, AnyPull, is_done
@@ -53,7 +54,13 @@ def unwrap_upstream_failure(cause: Cause[Any]) -> Cause[Any]:
 
 
 def restore_upstream_failure(pull: AnyPull) -> AnyPull:
-    return pull.catch_cause(lambda cause: _FailCause(unwrap_upstream_failure(cause)))
+    """The handler runs uninterruptibly: an interrupted fiber skips interruptible ones, and
+    the hidden defect would get out."""
+    return uninterruptible_mask(lambda restore: restore(pull).catch_cause(_fail_unwrapped))
+
+
+def _fail_unwrapped(cause: Cause[Any]) -> AnyPull:
+    return _FailCause(unwrap_upstream_failure(cause))
 
 
 def pipe_to_or_fail(
