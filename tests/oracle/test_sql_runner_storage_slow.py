@@ -127,8 +127,13 @@ def test_reply_checks_share_queries_on_a_table_of_locks(backend: Backend):
         return refreshed.pipe(fx.provide_service(LockCheck, True)).map(lambda s: s == [checked])
 
     checked = [*held, shard_id.make("default", 9)]
-    confirmed = yield from fx.for_each(checked, confirm, concurrency="unbounded")
-    assert confirmed == [*(True for _ in held), False]
+    yield from seen.sending.close()
+    checks = fx.for_each(checked, confirm, concurrency="unbounded")
+    confirming = yield from checks.fork(start_immediately=True)
+    # Every check is made: one is sending its query, the others wait to share the next.
+    assert len(seen.statements) == statements + 1
+    yield from seen.sending.open()
+    assert (yield from confirming.join()) == [*(True for _ in held), False]
     assert len(seen.statements) == statements + 2
 
 
