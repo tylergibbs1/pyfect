@@ -42,7 +42,7 @@ from pyfect.cluster.snowflake import Snowflake
 from pyfect.latch import Latch
 from pyfect.rpc import make as make_rpc
 from pyfect.scope import make as make_scope
-from pyfect.sql.error import DeadlockError, SqlError, UnknownError
+from pyfect.sql.error import ConstraintError, DeadlockError, SqlError, UnknownError
 
 
 class RetryableError(S.TaggedError):
@@ -91,6 +91,7 @@ type Override = Callable[[MessageStorageService], MessageStorageService]
 
 DEADLOCK = SqlError(reason=DeadlockError(cause="deadlock"))
 UNKNOWN = SqlError(reason=UnknownError(cause="current transaction is aborted"))
+CONSTRAINT = SqlError(reason=ConstraintError(cause="violates a deferred foreign key"))
 
 
 def record_attempt(calls: list[str], failures: float) -> Handler:
@@ -279,7 +280,7 @@ class FailedStage:
     builds: int
 
     def __str__(self) -> str:
-        error = "deadlock" if self.error is DEADLOCK else "unknown"
+        error = type(self.error.reason).__name__.removesuffix("Error").lower()
         return f"{self.stage}, {error}, disable_fatal_defects={self.disable_fatal_defects}"
 
 
@@ -290,6 +291,8 @@ FAILED_STAGES = [
     # pyfect: Effect replies with the defect, but the drivers report a connection lost during
     # COMMIT as an unknown error, and a request has always run again after a failed commit.
     FailedStage("COMMIT", UNKNOWN, True, "ok", "ok", calls=2, builds=1),
+    # Every run would fail the same way.
+    FailedStage("COMMIT", CONSTRAINT, True, "ok", "Die", calls=1, builds=1),
     # The commit lands; its acknowledgement and the first reply lookup fail.
     FailedStage("COMMIT ack", DEADLOCK, True, "ok", "ok", calls=1, builds=1),
     FailedStage("save", DEADLOCK, True, "ok", "ok", calls=2, builds=1),

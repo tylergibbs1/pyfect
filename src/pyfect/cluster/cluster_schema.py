@@ -37,11 +37,11 @@ class WithTransaction(Reference[bool], key="effect/cluster/ClusterSchema/WithTra
     A transaction that fails to begin with a retryable ``SqlError``, such as
     a lock timeout, does not rebuild the entity: only its request runs again,
     after the ``defect_retry_policy`` delay, and requests queued behind it
-    may run first. With ``disable_fatal_defects`` the same goes for a failed
-    commit, and for a handler that dies of a retryable ``SqlError`` or of a
-    lost connection. A transaction that fails to begin with any other error
-    is then the request's reply, as a defect, and a handler's own failure
-    stays its reply when only the rollback fails."""
+    may run first. With ``disable_fatal_defects`` the same goes for a commit
+    that fails with one or loses its connection, and for a handler that dies
+    of either. Any other failure to begin or commit, such as a broken
+    deferred constraint, is then the request's reply, as a defect, and a
+    handler's own failure stays its reply when only the rollback fails."""
 
     @classmethod
     def default(cls) -> bool:

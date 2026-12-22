@@ -23,7 +23,7 @@ from pyfect.cluster.snowflake import Snowflake
 from pyfect.effect import die, fail, gen, succeed, suspend, sync, with_fiber
 from pyfect.logger import log_debug
 from pyfect.scope import fork_in
-from pyfect.sql.error import SqlError, is_sql_error
+from pyfect.sql.error import SqlError, UnknownError, is_sql_error
 
 from ._core import retry_respond
 from ._state import RequestEntry
@@ -52,6 +52,15 @@ def is_transient(cause: Cause.Cause[Any]) -> bool:
     a deadlock."""
     errors = _database_errors(cause)
     return bool(errors) and all(error.is_retryable for error in errors)
+
+
+def _is_transient_or_unknown(cause: Cause.Cause[Any]) -> bool:
+    """``is_transient``, or errors of no known kind: MySQL, SQL Server and a
+    PostgreSQL shutdown report a lost connection as one."""
+    errors = _database_errors(cause)
+    return bool(errors) and all(
+        error.is_retryable or isinstance(error.reason, UnknownError) for error in errors
+    )
 
 
 def _is_exit(reply: object) -> bool:
@@ -189,11 +198,10 @@ class ExitReply:
             # the entity is rebuilt unless its defects are not fatal.
             if not self._disable_fatal_defects:
                 return self.restart_from(cause)
-            # The database ended the transaction without the writes. Effect
-            # reruns only after a retryable error, but the drivers report a
-            # connection lost during COMMIT as an unknown one.
-            if _database_errors(cause):
+            if _is_transient_or_unknown(cause):
                 return self.rerun(self.request)
+            # Writes were rolled back, so the handler's success is not the
+            # reply; a broken constraint would fail every run.
             return self._respond(Exit.die(cause.squash()))
 
         stored = self.activation.until_retired(self._read_stored_exit())
@@ -210,7 +218,7 @@ class ExitReply:
             # neither is a lost connection, on which the rollback fails too.
             # An interrupt that the transaction adds is not dropped.
             unsettled = is_transient(exit.cause) or (
-                rollback_failed and bool(_database_errors(exit.cause))
+                rollback_failed and _is_transient_or_unknown(exit.cause)
             )
             if unsettled and not outcome.cause.has_interrupts:
                 return self.rerun(self.request)

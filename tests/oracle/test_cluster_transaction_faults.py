@@ -21,6 +21,7 @@ import pytest
 from _db_names import fresh_name
 
 import pyfect as fx
+from pyfect import exit as Exit
 from pyfect import schema as S
 from pyfect import testing
 from pyfect.cluster import runner_health, runner_storage, runners, sharding, sharding_config
@@ -291,6 +292,12 @@ def losing_connection(
             return failing_once(sql, stage, lost)
 
 
+@pytest.fixture
+def deferring(request: pytest.FixtureRequest, tmp_path: Path) -> Backend:
+    """A database that checks deferred constraints at COMMIT."""
+    return make_backend(request, tmp_path)
+
+
 @pytest.fixture(params=["pg", "mysql", "mssql"])
 def remote(request: pytest.FixtureRequest, tmp_path: Path) -> Backend:
     """The databases reached over a connection that can be lost."""
@@ -337,6 +344,38 @@ def test_a_transaction_that_loses_its_connection_applies_its_writes_once(
         assert len(runs) == attempts
         assert len(builds) == 1 or not disable_fatal_defects
         assert (yield from accounts.totals()) == [-1, 1]
+
+    yield from fx.scoped(body)
+
+
+@pytest.mark.parametrize("deferring", ["pg"], indirect=True)
+@testing.live
+def test_a_constraint_that_fails_the_commit_is_the_reply(deferring: Backend):
+    """It fails every run, so running the request again would never answer its caller."""
+    runs: list[None] = []
+
+    @fx.gen
+    def body():
+        sql = yield from deferring.client()
+        table = sql.identifier(fresh_name("once"))
+        yield from sql("CREATE TABLE {} (k INT UNIQUE DEFERRABLE INITIALLY DEFERRED)", table)
+
+        def transfer():
+            runs.append(None)
+            yield from sql("INSERT INTO {} VALUES (1), (1)", table)
+            return "moved"
+
+        layer = ledger_layer(sql, deferring.prefix, transfer, [], disable_fatal_defects=True)
+
+        @fx.gen
+        def call():
+            return (yield from (yield from Ledger.client())("1").transfer().exit())
+
+        exit = yield from call.pipe(fx.provide(layer))
+        assert isinstance(exit, Exit.Failure)
+        assert "duplicate key" in str(exit.cause)
+        assert len(runs) == 1
+        assert (yield from sql("SELECT k FROM {}", table)) == []
 
     yield from fx.scoped(body)
 
