@@ -150,3 +150,28 @@ def test_a_format_spec_names_the_conversion_to_use():
     assert f"{d}" == str(d) == "2000 millis"
     with pytest.raises(TypeError, match=r"d\.to_seconds\(\)"):
         f"{d:g}"
+
+
+@pytest.mark.parametrize(
+    ("length", "by", "expected"),
+    [
+        (nanos(1), 0.5, nanos(2)),
+        (nanos(1), 1.5, nanos(1)),
+        (nanos(3), -0.5, nanos(-6)),
+        (nanos(-3), 2.5, nanos(-1)),
+        (nanos(9007199254740993), 0.5, nanos(18014398509481986)),
+        (nanos(5000000000000000), 1.5, nanos(3333333333333333)),
+    ],
+)
+def test_nanoseconds_divide_by_a_fraction(length: Duration, by: float, expected: Duration):
+    """Effect Duration.test.ts, divide and divideUnsafe on nanos (Effect-TS/effect#11601):
+    rounded to the nearest nanosecond. Effect 4.2.1 gave ``None`` and ``zero``."""
+    assert length.divide(by) == expected
+    assert length.divide_unsafe(by) == expected
+
+
+@pytest.mark.parametrize("ms", [0.0000004, -0.0000004])
+def test_a_sum_with_a_millis_rounded_to_zero_divides_by_a_fraction(ms: float):
+    """Effect Duration.test.ts: allows fractional division after adding %s ms rounded to
+    zero (Effect-TS/effect#11601)."""
+    assert (seconds(1) + millis(ms)).divide(0.5) == seconds(2)

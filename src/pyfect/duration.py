@@ -143,10 +143,18 @@ def _round_ties_away(x: float) -> int:
 
 
 def _divide_ties_away(numerator: int, denominator: int) -> int:
-    absolute = abs(numerator)
-    q, r = divmod(absolute, denominator)
-    rounded = q + 1 if r * 2 >= denominator else q
-    return -rounded if numerator < 0 else rounded
+    q, r = divmod(abs(numerator), abs(denominator))
+    rounded = q + 1 if r * 2 >= abs(denominator) else q
+    return rounded if (numerator < 0) == (denominator < 0) else -rounded
+
+
+def _divide_nanos(nanos: int, by: float) -> int:
+    """``nanos`` over a finite nonzero ``by``: a whole one truncates, a fractional one
+    rounds to the nearest nanosecond, as ``times`` does."""
+    if by.is_integer():
+        return _tdiv(nanos, int(by))
+    numerator, denominator = by.as_integer_ratio()
+    return _divide_ties_away(nanos * denominator, numerator)
 
 
 @final
@@ -269,8 +277,9 @@ class Duration:
         return _make_int(_divide_ties_away(n * numerator, denominator))
 
     def divide(self, by: float) -> Duration | None:
-        """Effect's ``Duration.divide``: ``None`` for a zero or infinite ``by``, and for a
-        fractional one on ``Nanos``; ``Nanos`` divide truncating toward zero."""
+        """Effect's ``Duration.divide``: ``None`` for a zero or infinite ``by``. ``Nanos``
+        truncate toward zero for a whole ``by`` and round to the nearest nanosecond for a
+        fractional one."""
         b = _js_float(by)
         if not math.isfinite(b) or b == 0:
             return None
@@ -279,13 +288,11 @@ class Duration:
         n = self._nanos
         if not isinstance(n, int):
             return infinity if (b > 0) == (n > 0) else negative_infinity
-        if not b.is_integer():
-            return None
-        return _make_int(_tdiv(n, int(b)))
+        return _make_int(_divide_nanos(n, b))
 
-    def divide_unsafe(self, by: float) -> Duration:  # noqa: PLR0911
+    def divide_unsafe(self, by: float) -> Duration:
         """Effect's ``Duration.divideUnsafe``: dividing by zero follows IEEE 754's signs,
-        an infinite ``by`` (or a fractional one on ``Nanos``) gives ``zero``."""
+        an infinite ``by`` gives ``zero``; rounded as ``divide`` rounds."""
         b = _js_float(by)
         if not math.isfinite(b):
             return zero
@@ -298,9 +305,7 @@ class Duration:
             if n == 0:
                 return zero
             return infinity if (n > 0) == (math.copysign(1.0, b) > 0) else negative_infinity
-        if not b.is_integer():
-            return zero
-        return _make_int(_tdiv(n, int(b)))
+        return _make_int(_divide_nanos(n, b))
 
     def abs(self) -> Duration:
         if not self.is_finite():

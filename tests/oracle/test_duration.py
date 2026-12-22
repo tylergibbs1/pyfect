@@ -311,8 +311,9 @@ def test_divide() -> None:
 
     same(nanos(2).divide(2), nanos(1))
     same(nanos(1).divide(3), zero)
-    assert nanos(1).divide(0.5) is None
-    assert nanos(1).divide(1.5) is None
+    # Effect-TS/effect#11601, not yet in 4.2.1, which gives None.
+    same(nanos(1).divide(0.5), nanos(2))
+    same(nanos(1).divide(1.5), nanos(1))
 
     same(infinity.divide(2), infinity)
     same(infinity.divide(-2), negative_infinity)
@@ -335,8 +336,9 @@ def test_divide_unsafe() -> None:
 
     same(nanos(2).divide_unsafe(2), nanos(1))
     same(nanos(1).divide_unsafe(3), zero)
-    same(nanos(1).divide_unsafe(0.5), zero)
-    same(nanos(1).divide_unsafe(1.5), zero)
+    # Effect-TS/effect#11601, not yet in 4.2.1, which gives zero.
+    same(nanos(1).divide_unsafe(0.5), nanos(2))
+    same(nanos(1).divide_unsafe(1.5), nanos(1))
 
     same(infinity.divide_unsafe(2), infinity)
 
