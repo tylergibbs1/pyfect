@@ -114,12 +114,29 @@ def test_a_scan_of_a_module_mutmut_rewrote_is_skipped(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The mutation run's copy of a module holds every mutant, so a scan of it finds code the
-    module does not have, fails with no mutant active and stops the run."""
+    module does not have, fails with no mutant active and stops the run. A file that lists its
+    cases from source reads it while pytest imports it, where a skip would stop the run too."""
     monkeypatch.setattr(_source, "SRC", tmp_path)
+    monkeypatch.setattr(_source, "_TREE_BUDGET", 0)  # reading ``untouched`` drops ``rewritten``
     rewritten, untouched = tmp_path / "rewritten.py", tmp_path / "untouched.py"
     rewritten.write_text(f"from {_source.MUTMUT} import wrap_in_trampoline\n")
     untouched.write_text("x = 1\n")
-    with pytest.raises(pytest.skip.Exception):
-        _source.tree(rewritten)
-    assert _source.text(untouched) == "x = 1\n"
+
+    def skipped(path: Path) -> list[bool]:
+        """For each way to read ``path``. A skip let through would skip this test, not fail it."""
+        found: list[bool] = []
+        for read in (_source.text, _source.tree, _source.walk):
+            try:
+                read(path)
+            except pytest.skip.Exception:
+                found.append(True)
+            else:
+                found.append(False)
+        return found
+
+    with monkeypatch.context() as importing:
+        importing.delenv("PYTEST_CURRENT_TEST")
+        assert skipped(rewritten) == [False] * 3
+    assert skipped(rewritten) == [True] * 3
+    assert skipped(untouched) == [False] * 3
     assert find_spec(_source.MUTMUT), "the module mutmut's rewritten code imports"

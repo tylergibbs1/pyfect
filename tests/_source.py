@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import functools
 import gc
+import os
 import re
 import sysconfig
 import unicodedata
@@ -39,9 +40,15 @@ def files(root: Path, pattern: str = "*.py", *, recursive: bool = True) -> tuple
 
 
 @functools.cache
-def text(path: Path) -> str:
+def _read(path: Path) -> tuple[str, bool]:
+    """``path``'s text, and whether mutmut rewrote it."""
     source = path.read_text(encoding="utf-8")
-    if MUTMUT in source and path.is_relative_to(SRC):
+    return source, MUTMUT in source and path.is_relative_to(SRC)
+
+
+def text(path: Path) -> str:
+    source, rewritten = _read(path)
+    if rewritten and "PYTEST_CURRENT_TEST" in os.environ:
         pytest.skip(f"{path.name} is mutmut's rewrite, which holds every mutant")
     return source
 
@@ -82,6 +89,7 @@ _alive: weakref.WeakValueDictionary[Path, ast.Module] = weakref.WeakValueDiction
 
 def _entry(path: Path) -> tuple[ast.Module, tuple[ast.AST, ...] | None]:
     global _kept_bytes  # noqa: PLW0603
+    size = len(text(path))
     entry = _kept.get(path)
     if entry is not None:
         _kept.move_to_end(path)
@@ -91,10 +99,10 @@ def _entry(path: Path) -> tuple[ast.Module, tuple[ast.AST, ...] | None]:
         module = _alive[path] = _parsed(path)
     entry = (module, None)
     _kept[path] = entry
-    _kept_bytes += len(text(path))
+    _kept_bytes += size
     while _kept_bytes > _TREE_BUDGET and len(_kept) > 1:
         old, _ = _kept.popitem(last=False)
-        _kept_bytes -= len(text(old))
+        _kept_bytes -= len(_read(old)[0])
     return entry
 
 
