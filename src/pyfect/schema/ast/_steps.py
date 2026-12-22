@@ -25,6 +25,7 @@ from typing import Any, Never
 from pyfect._cause_election import late_sibling_cause
 from pyfect._concurrency import Concurrency, for_each
 from pyfect._core import Effect
+from pyfect._primitives import uninterruptible_mask
 from pyfect.cause import Cause, Die, Fail, Interrupt, Reason
 from pyfect.effect import fail, fail_cause, gen
 from pyfect.effect import suspend as _suspend
@@ -201,10 +202,14 @@ def _resume_concurrently[S: Steps[Any]](
                 return to_effect(_ended(steps, exit.cause))
             return to_effect(steps.finish())
 
-        return (
-            for_each(range(workers), lambda _: gen(worker), concurrency="unbounded")
-            .exit()
-            .flat_map(outcome)
+        # Uninterruptibly: an interrupted fiber would skip ``outcome``, and an ``_End`` elected
+        # to a defect beside a child's own would get out.
+        return uninterruptible_mask(
+            lambda restore: (
+                restore(for_each(range(workers), lambda _: gen(worker), concurrency="unbounded"))
+                .exit()
+                .flat_map(outcome)
+            )
         )
 
     return _suspend(run)

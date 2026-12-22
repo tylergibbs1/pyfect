@@ -108,3 +108,33 @@ def test_synchronous_children_after_the_last_effectful_one_are_parsed_once():
         exit = S.decode_unknown_exit(schema)(("a", 1, 2), concurrency=concurrency, errors="all")
         assert isinstance(exit, Failure)
         assert _messages(exit.cause) == ["Expected string\n  at [1]\nExpected string\n  at [2]"]
+
+
+@testing.effect
+def test_a_parse_interrupted_while_it_ends_reports_the_childs_mismatch():
+    """The mismatch, a defect beside the cleanup's, is what the interrupted fiber reports,
+    not the exception the workers end the parse with. As in Effect, whose workers fail with
+    the outcome itself."""
+    started, finish = Deferred[None](), Deferred[None]()
+    boom = RuntimeError("cleanup")
+
+    def mismatch(value: str, _: object) -> fx.Effect[str, InvalidValue]:
+        return fx.yield_now().and_then(fx.fail(InvalidValue({"message": "bad"})))
+
+    def dies_cleaning_up(value: str, _: object) -> fx.Effect[str]:
+        cleanup = started.succeed(None).and_then(finish.wait()).and_then(fx.die(boom))
+        return fx.never.on_interrupt(cleanup)
+
+    schema = S.Tuple(
+        _decoding(G.transform_effect(mismatch)), _decoding(G.transform_effect(dies_cleaning_up))
+    )
+    parse = S.decode_unknown_effect(schema)(("a", "b"), concurrency=2)
+    fiber = yield from parse.fork()
+    yield from started.wait()
+    fiber.interrupt_as_unsafe(None)
+    yield from finish.succeed(None)
+    exit = yield from fiber.await_exit()
+
+    assert isinstance(exit, Failure)
+    assert [type(defect) for defect in exit.cause.defects] == [Composite, RuntimeError]
+    assert exit.cause.has_interrupts
