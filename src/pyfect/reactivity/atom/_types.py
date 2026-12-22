@@ -111,7 +111,9 @@ class Atom(Generic[A_co]):
 
     def with_equality(self, equals: Callable[[A_co, A_co], bool]) -> Self:
         """Values ``equals`` calls equal are not a change: no notification,
-        no rebuild of dependents."""
+        no rebuild of dependents. If it raises, the new value is not stored:
+        a write is rejected, and a rebuild is tried again on the next read,
+        as when the read itself raises."""
         return self._with(equals=equals)
 
     def with_label(self, name: str) -> Self:

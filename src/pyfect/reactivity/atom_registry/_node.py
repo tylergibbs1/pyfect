@@ -251,12 +251,20 @@ class Node[A]:
         self.invalidate()
 
     def set_value(self, value: A) -> None:
+        initialized = bool(self.state & INITIALIZED)
+        try:
+            unchanged = initialized and self.atom.equals(self._value, value)
+        except Exception:
+            # Nothing is stored: a node waiting for this value fails as when its read
+            # raises, so the next read tries again.
+            if self.state & WAITING_FOR_VALUE:
+                self.fail()
+            raise
         # dependents that failed along with this node get another try
         recovered = self.failed
         self.failed = False
-        initialized = bool(self.state & INITIALIZED)
         self.state = VALID
-        if initialized and self.atom.equals(self._value, value):
+        if unchanged:
             if recovered:
                 self.invalidate_children()
             return
