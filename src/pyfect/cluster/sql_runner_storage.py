@@ -888,7 +888,9 @@ def _acquire_lock_conn(
     that). PostgreSQL before 14 has no ``idle_session_timeout`` and keeps the
     session open; Vitess accepts but ignores MySQL's ``wait_timeout``. The
     connection goes back to the shared pool, so its settings are restored
-    along with releasing its locks, even when the setup fails."""
+    along with releasing its locks, even when the setup fails. On PostgreSQL
+    the lock and pid functions run apart from the ``pg_settings`` queries, as
+    PlanetScale Neki rejects them next to a subquery."""
     deadline = effective_interval(config)
     idle_session_timeout = min(
         math.ceil(config.shard_lock_expiration.to_millis()), _PG_MAX_IDLE_SESSION_TIMEOUT
@@ -913,20 +915,20 @@ def _acquire_lock_conn(
                 return (conn, _LockSession(0))
             yield from on_close(
                 scope,
-                conn.execute_raw(
-                    "SELECT pg_advisory_unlock_all(), (SELECT set_config(name, reset_val, false) "
-                    "FROM pg_settings WHERE name = 'idle_session_timeout')",
-                    [],
+                conn.execute_raw("SELECT pg_advisory_unlock_all()", []).and_then(
+                    conn.execute_raw(
+                        "SELECT set_config(name, reset_val, false) FROM pg_settings "
+                        "WHERE name = 'idle_session_timeout'",
+                        [],
+                    )
                 ),
             )
-            pid = (
-                yield from conn.execute_values(
-                    "SELECT pg_backend_pid(), (SELECT set_config(name, "
-                    f"'{idle_session_timeout}', false) FROM pg_settings "
-                    "WHERE name = 'idle_session_timeout')",
-                    [],
-                )
-            )[0][0]
+            yield from conn.execute_raw(
+                f"SELECT set_config(name, '{idle_session_timeout}', false) FROM pg_settings "
+                "WHERE name = 'idle_session_timeout'",
+                [],
+            )
+            pid = (yield from conn.execute_values("SELECT pg_backend_pid()", []))[0][0]
             return (conn, _LockSession(int(str(pid))))
 
         return gen(body).or_die()

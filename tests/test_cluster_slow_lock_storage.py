@@ -167,8 +167,8 @@ class LockConnection:
                     for number, name in wanted
                 }
             ]
-        if "pg_backend_pid(), " in sql:
-            return [(self.session, None)]
+        if sql == "SELECT pg_backend_pid()":
+            return [(self.session,)]
         if "FROM pg_locks" in sql:
             return [(number,) for number, holder in locks.items() if holder == self.session]
         return []

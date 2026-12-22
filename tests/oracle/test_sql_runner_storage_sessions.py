@@ -8,6 +8,7 @@ restored."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Generator
 from dataclasses import replace
 from typing import Any
@@ -24,6 +25,8 @@ from pyfect.cluster.sharding_config import DEFAULTS
 from pyfect.duration import millis
 from pyfect.exit import Success
 from pyfect.sql.client import SqlClient, SqlClientService
+
+from ._lock_connections import LockConnections
 
 address1 = runner_address.make("localhost", 1234)
 address2 = runner_address.make("localhost", 1235)
@@ -174,8 +177,8 @@ def test_the_lock_connection_goes_back_to_the_pool_with_its_idle_timeout_restore
     backend: tuple[str, ClientMaker],
 ):
     """pyfect: the lock connection comes from the shared pool (of one
-    connection here), so closing the storage restores the idle timeout it
-    changed."""
+    connection here), so closing the storage releases its locks and restores
+    the idle timeout it changed."""
     dialect, make_client = backend
     show = (
         "SELECT current_setting('idle_session_timeout') AS value"
@@ -185,12 +188,32 @@ def test_the_lock_connection_goes_back_to_the_pool_with_its_idle_timeout_restore
 
     def body() -> Generator[fx.Effect[Any, Any, Any], Any]:
         client = yield from make_client()
+        prefix = _prefix()
         before = yield from client.unsafe(show)
         yield from fx.scoped(
-            _storage(client, _prefix(), shard_lock_expiration=millis(1000)).flat_map(
+            _storage(client, prefix, shard_lock_expiration=millis(1000)).flat_map(
                 lambda storage: storage.acquire(address1, [shard1])
             )
         )
         assert (yield from client.unsafe(show)) == before
+        other = yield from _storage((yield from make_client()), prefix)
+        assert (yield from other.acquire(address2, [shard1])) == [shard1]
 
     yield from fx.gen(body)
+
+
+@testing.live
+def test_opens_and_closes_the_advisory_lock_session_with_neki_compatible_sql(pg_server: Any):
+    """opens and closes the advisory lock session with Neki-compatible SQL
+    (Effect-TS/effect#12074)"""
+    pytest.importorskip("psycopg")
+    seen = LockConnections()
+    client = seen.observed((yield from _pg(pg_server)))
+    yield from fx.scoped(_storage(client, _prefix()))
+
+    # Neki rejects a SELECT-list subquery next to one of these functions (NK013, 130).
+    subquery = re.compile(r"(?:\bSELECT|,)\s*\(\s*SELECT\b", re.IGNORECASE)
+    for function in ("pg_backend_pid", "pg_advisory_unlock_all"):
+        calls = [sql for sql in seen.statements if function in sql.lower()]
+        assert calls, f"expected {function} on the lock connection"
+        assert not [sql for sql in calls if subquery.search(sql)]
