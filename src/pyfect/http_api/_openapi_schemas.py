@@ -8,7 +8,7 @@ function once compiled.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
@@ -19,6 +19,7 @@ from pyfect.json_schema import MultiDocument, to_multi_document_open_api_3_1
 from pyfect.schema import ast
 from pyfect.schema._jsonschema._annotations import Options, ReferencePolicy
 from pyfect.schema._jsonschema._compile import Compiler
+from pyfect.schema._jsonschema._merge import compact_enums
 from pyfect.schema._jsonschema._references import References, encoded_node
 from pyfect.schema._to_codec_json import to_codec_json_asts
 from pyfect.schema.transformation import Transformation, passthrough
@@ -39,7 +40,8 @@ class _Schema:
 
 @dataclass(frozen=True, slots=True)
 class _Properties:
-    node: ast.Objects
+    members: tuple[ast.Objects, ...]
+    """The members of a union, or the one struct."""
     apply: ApplyProperty
 
 
@@ -63,14 +65,15 @@ class SchemaOps:
         select: Callable[[str], bool] | None = None,
     ) -> None:
         """Each property of ``node``'s encoded object (those ``select``
-        keeps) to ``apply(name, optional, schema)``."""
-        objects = _resolve_objects(node)
-        kept = tuple(
-            p
-            for p in (objects.properties if objects is not None else ())
-            if select is None or select(str(p.name))
+        keeps) to ``apply(name, optional, schema)``. A union of objects has every property
+        some member accepts, optional unless all of them require it."""
+        members = tuple(
+            ast.Objects(
+                tuple(p for p in member.properties if select is None or select(str(p.name)))
+            )
+            for member in _resolve_members(node)
         )
-        self._ops.append(_Properties(ast.Objects(kept), apply))
+        self._ops.append(_Properties(members, apply))
 
     def compile(
         self,
@@ -82,21 +85,24 @@ class SchemaOps:
             return
         schema_ops = [op for op in self._ops if isinstance(op, _Schema)]
         derived = iter(to_codec_json_asts([op.node for op in schema_ops]))
-        nodes = [next(derived) if isinstance(op, _Schema) else op.node for op in self._ops]
+        nodes = [
+            node
+            for op in self._ops
+            for node in ((next(derived),) if isinstance(op, _Schema) else op.members)
+        ]
         compiler = Compiler(References(nodes, policy), Options("error", False, include))
         roots = [compiler.recur(node, []) for node in nodes]
         out, definitions = compiler.finish(roots)
         document = to_multi_document_open_api_3_1(
             MultiDocument("draft-2020-12", tuple(out), definitions)
         )
-        for op, schema in zip(self._ops, document.schemas, strict=True):
+        schemas = iter(document.schemas)
+        for op in self._ops:
             if isinstance(op, _Schema):
-                op.target.update(schema)
+                op.target.update(next(schemas))
                 continue
-            properties = cast("Json", schema.get("properties", {}))
-            for p in op.node.properties:
-                name = str(p.name)
-                op.apply(name, _encoded_optional(p), properties[name])
+            for name, optional, schema in _joined([_Member(m, next(schemas)) for m in op.members]):
+                op.apply(name, optional, schema)
         components.update(document.definitions)
 
 
@@ -106,11 +112,60 @@ def _encoded_optional(p: ast.PropertySignature) -> bool:
     return p.optional or p.default is not None or p.type.flip().optional_key
 
 
-def _resolve_objects(node: ast.AST) -> ast.Objects | None:
+@dataclass(frozen=True, slots=True)
+class _Member:
+    node: ast.Objects
+    schema: Json
+
+    def properties(self) -> Iterator[tuple[ast.PropertySignature, Json]]:
+        compiled = cast("Json", self.schema.get("properties", {}))
+        return ((p, compiled[str(p.name)]) for p in self.node.properties)
+
+
+def _joined(members: Sequence[_Member]) -> Iterator[tuple[str, bool, Json]]:
+    """The name of each property of ``members``, whether it is optional, and its schema."""
+    if len(members) == 1:
+        yield from ((str(p.name), _encoded_optional(p), s) for p, s in members[0].properties())
+        return
+    found: dict[str, list[tuple[bool, Json]]] = {}
+    for member in members:
+        for p, schema in member.properties():
+            accepted = found.setdefault(str(p.name), [])
+            # A member that forbids the property is like one without it.
+            if not isinstance(_resolve(p.type), ast.Never):
+                accepted.append((_encoded_optional(p), schema))
+    for name, accepted in found.items():
+        if accepted:
+            required = len(accepted) == len(members) and not any(o for o, _ in accepted)
+            yield name, not required, _any_of([schema for _, schema in accepted])
+
+
+def _any_of(schemas: Sequence[Json]) -> Json:
+    """The union of ``schemas``, as the compiler writes a union of what they are of."""
+    unique: list[Json] = []
+    for schema in schemas:
+        if schema not in unique:
+            unique.append(schema)
+    if len(unique) == 1:
+        return unique[0]
+    return compact_enums(unique) or {
+        "anyOf": [m for s in unique for m in (s["anyOf"] if s.keys() == {"anyOf"} else [s])]
+    }
+
+
+def _resolve(node: ast.AST) -> ast.AST:
     node = encoded_node(node)
     while isinstance(node, ast.Suspend):
         node = encoded_node(node.target)
-    return node if isinstance(node, ast.Objects) else None
+    return node
+
+
+def _resolve_members(node: ast.AST) -> tuple[ast.Objects, ...]:
+    """The objects of a union, or the one object; none when a member is something else."""
+    node = _resolve(node)
+    members = [_resolve(t) for t in node.types] if isinstance(node, ast.Union) else [node]
+    objects = tuple(m for m in members if isinstance(m, ast.Objects))
+    return objects if len(objects) == len(members) else ()
 
 
 def _encoding_node(node: ast.AST, encoding: str) -> ast.AST:
