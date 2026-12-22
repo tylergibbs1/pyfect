@@ -21,6 +21,8 @@ thread, ticking for the whole session and recording while a test runs, tells the
   process (``_Continues``): on a loaded machine a dump comes seconds late with the process running,
   so a late dump proves nothing; one written a threshold before the watchdog woke still shows the
   process running, however late. Anything else counts as running time.
+  A busy thread that computed for less than the threshold and spent most of the stall waiting
+  for a CPU (Linux's ``schedstat``) is the host's: "host: starved of CPU in <frame>".
 - Each tick also samples every thread's stack, through ``sys._current_frames()``
   (``pyfect._frames``) under the GIL (text: holding frames would keep what a finished step handled
   alive; not on a free-threaded build, below). A thread inside ``Fiber._run`` whose stack has
@@ -185,16 +187,31 @@ def _current_threads() -> list[DumpedThread] | None:
         ]
 
 
-def _cpu_wanted(ident: int) -> float | None:
-    """Seconds the thread ran or waited runnable for a CPU (Linux's ``schedstat``), ``None``
-    where it can't be read. A step that blocks does neither; a busy one the host starves of
-    CPU waits in the run queue."""
-    native = next((t.native_id for t in live_threads("") if t.ident == ident), None)
-    try:
-        ran, waited = Path(f"/proc/self/task/{native}/schedstat").read_text().split()[:2]
-    except (OSError, ValueError):
-        return None
-    return (int(ran) + int(waited)) / 1e9
+@dataclass(frozen=True, slots=True)
+class _CpuTime:
+    """Seconds a thread ran, and waited runnable for a CPU, since it started. A call that
+    blocks does neither; a busy thread the host starves of CPU waits in the run queue."""
+
+    ran: float
+    waited: float
+
+    @property
+    def wanted(self) -> float:
+        return self.ran + self.waited
+
+
+def _cpu_times() -> dict[int, _CpuTime]:
+    """Each live thread's, by ident, where it can be read (Linux's ``schedstat``)."""
+    times: dict[int, _CpuTime] = {}
+    for thread in live_threads(""):
+        try:
+            stat = Path(f"/proc/self/task/{thread.native_id}/schedstat").read_text()
+        except OSError:
+            continue
+        if thread.ident is not None:
+            ran, waited = stat.split()[:2]
+            times[thread.ident] = _CpuTime(int(ran) / 1e9, int(waited) / 1e9)
+    return times
 
 
 def _samples(text: str) -> list[tuple[Frame, ...]]:
@@ -704,6 +721,7 @@ class Watchdog:
         """Ticks for the whole session, so a stall at the very start of a test is seen too;
         only an armed watchdog records what it sees."""
         last_wall, last, cpu = time.time(), time.monotonic(), time.process_time()
+        times = _cpu_times()
         generation = -1
         # A dump read at a tick that saw no stall: one starved between its tick and the read
         # belongs to the next tick's stall.
@@ -718,6 +736,7 @@ class Watchdog:
             continued = self._continues.drained()
             # Wall time first: a dump written between the two reads still counts as in the gap.
             now_wall, now, now_cpu = time.time(), time.monotonic(), time.process_time()
+            now_times = _cpu_times()
             if generation != self._generation:
                 # A new test: the sampled stall's index points into the last one's stalls.
                 self._cpu.stop()
@@ -733,16 +752,25 @@ class Watchdog:
                 if dump is None and unclaimed is not None and unclaimed.at >= last_wall:
                     dump = unclaimed
                 stall = self._process_stall(
-                    now - last, now_cpu - cpu, dump, collected, continued=continued, woke=now_wall
+                    now - last,
+                    now_cpu - cpu,
+                    dump,
+                    collected,
+                    waited={
+                        ident: now_times[ident].waited - times[ident].waited
+                        for ident in now_times.keys() & times.keys()
+                    },
+                    continued=continued,
+                    woke=now_wall,
                 )
                 self._record(stall)
                 unclaimed = None
             else:
                 self._steal.mark()
                 unclaimed = dump
-            last_wall, last, cpu = now_wall, now, now_cpu
+            last_wall, last, cpu, times = now_wall, now, now_cpu, now_times
             if self._armed.is_set():
-                self._sample_fibers(now)
+                self._sample_fibers(now, times)
             with self._ticked:
                 self._last = now
                 self._ticks += 1
@@ -755,12 +783,14 @@ class Watchdog:
         dump: _Dump | None,
         collection: tuple[float, int],
         *,
+        waited: dict[int, float],
         continued: bool,
         woke: float,
     ) -> str:
         """Names a stall of the whole process: no Python thread ran for ``gap`` seconds, in
-        which ``collection`` was the longest garbage collection (seconds of CPU, generation),
-        and that ended when the watchdog woke at ``woke`` (wall time)."""
+        which ``collection`` was the longest garbage collection (seconds of CPU, generation)
+        and each thread ``waited`` that long for a CPU, and that ended when the watchdog woke at
+        ``woke`` (wall time)."""
         head = f"process stalled {gap:.1f} s"
         collected, generation = collection
         steal, load = self._steal.since_last(), _load()
@@ -772,10 +802,13 @@ class Watchdog:
             return f"{head}: pyfect blocked in garbage collection ({took})"
         threads = [] if dump is None else dump.threads
         busy = [t for t in threads if not t.current and not t.frames[0].idle]
-        fibers = [t for t in busy if t.in_fiber_step]
+        named = _to_name(busy)
+        # A C call that blocks holding the GIL uses as little CPU, but waits for none.
+        queued = 0.0 if named is None else waited.get(int(named.ident, 16), 0.0)
+        starved = queued if cpu < self.threshold and queued >= gap / 2 else None
         on_time = dump is not None and dump.timing is _Timing.ON_TIME
-        if busy and (on_time or cpu >= gap / 2):
-            return f"{head}: {_busy_in(fibers or busy, numbers)}"
+        if named is not None and (on_time or cpu >= gap / 2):
+            return f"{head}: {_busy_in(named, numbers, starved)}"
         if continued or self._continues.came(wait=2 * self.tick if idle else 0.0):
             with self._lock:
                 self._frozen += gap - self.tick
@@ -783,8 +816,8 @@ class Watchdog:
         # Late, but written a threshold before the watchdog could tick: the threads ran while
         # it stayed starved, so the process was running and the GIL held (a loaded host
         # delivers the dump's signal late). A freeze wakes both together.
-        if busy and dump is not None and dump.at <= woke - self.threshold:
-            return f"{head}: {_busy_in(fibers or busy, numbers)}"
+        if named is not None and dump is not None and dump.at <= woke - self.threshold:
+            return f"{head}: {_busy_in(named, numbers, starved)}"
         return f"{head}: {_not_frozen(gap, cpu, dump, dumps=self.dump)} ({numbers})"
 
     def frozen_seconds(self) -> float:
@@ -801,7 +834,7 @@ class Watchdog:
             total = self._frozen
         return HostFreezes(seconds(total), seconds(2 * self.tick) if overdue else None)
 
-    def _sample_fibers(self, now: float) -> None:
+    def _sample_fibers(self, now: float, times: dict[int, _CpuTime]) -> None:
         """Reports a fiber step whose stack has not moved for the threshold."""
         current = _current_threads()
         if current is None:
@@ -826,14 +859,14 @@ class Watchdog:
                 self._seen.pop(ident, None)
                 continue
             seen = self._seen.get(ident)
+            of_thread = times.get(int(ident, 16))
+            wanted = None if of_thread is None else of_thread.wanted
             if seen is None or seen[0] != thread.frames:
-                wanted = _cpu_wanted(int(ident, 16))
                 self._seen[ident] = (thread.frames, now, time.process_time(), wanted)
                 continue
             stuck, cpu = now - seen[1], time.process_time() - seen[2]
-            wanted_now = _cpu_wanted(int(ident, 16))
             # The thread's own demand where Linux tells it, else the process's CPU.
-            demand = cpu if seen[3] is None or wanted_now is None else wanted_now - seen[3]
+            demand = cpu if seen[3] is None or wanted is None else wanted - seen[3]
             key = (ident, seen[1])
             if stuck < self.threshold:
                 continue
@@ -913,14 +946,28 @@ def _sampled_head(
     return head, _stack(stack)
 
 
-def _busy_in(threads: list[DumpedThread], numbers: str) -> str:
-    """Names the stall after the first busy thread with a frame outside the runner (pytest,
-    pluggy, the standard library): pyfect's, or the code under test. With none, the test runner
-    itself was busy, as while it builds a failure's report."""
-    ours = [t for t in threads if not all(frame.runner for frame in t.frames)]
-    frames = (ours or threads)[0].frames
-    who = "pyfect blocked" if ours else "the test runner busy"
-    return f"{who} in {frames[0]} ({numbers})\n" + _stack(frames)
+def _in_the_runner(thread: DumpedThread) -> bool:
+    return all(frame.runner for frame in thread.frames)
+
+
+def _to_name(busy: list[DumpedThread]) -> DumpedThread | None:
+    """The busy thread a stall is named after: the first in a fiber step, if any is, and with a
+    frame outside the runner (pytest, pluggy, the standard library), if any has one."""
+    among = [t for t in busy if t.in_fiber_step] or busy
+    return next((t for t in among if not _in_the_runner(t)), among[0] if among else None)
+
+
+def _busy_in(thread: DumpedThread, numbers: str, starved: float | None) -> str:
+    """Names a stall ``thread`` was busy in: the host's, where it waited ``starved`` seconds for
+    a CPU; pyfect's, or the code under test's; or with frames of the runner only, the test
+    runner's own, as while it builds a failure's report."""
+    where = thread.frames[0]
+    if starved is not None:
+        head = f"host: starved of CPU in {where} (waited {starved:.1f} s for one, {numbers})"
+    else:
+        who = "the test runner busy" if _in_the_runner(thread) else "pyfect blocked"
+        head = f"{who} in {where} ({numbers})"
+    return f"{head}\n" + _stack(thread.frames)
 
 
 def _not_frozen(gap: float, cpu: float, dump: _Dump | None, *, dumps: bool) -> str:

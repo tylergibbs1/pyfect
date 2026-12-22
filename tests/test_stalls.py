@@ -624,10 +624,11 @@ def test_a_fiber_running_the_same_stack_on_the_cpu_is_busy_not_blocked(
     assert "pyfect blocked" not in out
 
 
-STARVED_BUSY_FIBER = """
+_STARVED_STEPS = """
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import pyfect as fx
@@ -644,7 +645,7 @@ def steps():
         yield from fx.sync(spin_on_purpose)
 
 
-def test_spins_in_steps_starved():
+def spin_starved(watchdog_niceness=0):
     cpu = min(os.sched_getaffinity(0))
     for task in os.listdir("/proc/self/task"):  # the watchdog's thread too
         os.sched_setaffinity(int(task), {cpu})
@@ -652,18 +653,43 @@ def test_spins_in_steps_starved():
     spinners = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(20)]
     try:
         time.sleep(0.5)
+        [watchdog] = [t for t in threading.enumerate() if t.name == "stall-watchdog"]
+        os.setpriority(os.PRIO_PROCESS, watchdog.native_id, watchdog_niceness)
         fx.run_blocking(steps())
     finally:
-        for spinner in spinners:
+        for spinner in spinners:  # all, before waiting: a wait is no longer busy
             spinner.kill()
+        for spinner in spinners:
             spinner.wait()
-    assert False
 """
 
+STARVED_BUSY_FIBER = (
+    _STARVED_STEPS
+    + """
 
-@pytest.mark.skipif(
+def test_spins_in_steps_starved():
+    spin_starved()
+    assert False
+"""
+)
+
+STARVED_WATCHDOG = (
+    _STARVED_STEPS
+    + """
+
+def test_spins_in_steps_with_the_watchdog_starved_more():
+    spin_starved(watchdog_niceness=19)
+    assert False
+"""
+)
+
+
+_needs_run_queue_time = pytest.mark.skipif(
     not Path("/proc/self/schedstat").exists(), reason="run-queue time is Linux's schedstat"
 )
+
+
+@_needs_run_queue_time
 def test_a_busy_fiber_the_host_starves_of_cpu_is_busy_not_blocked(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -671,6 +697,17 @@ def test_a_busy_fiber_the_host_starves_of_cpu_is_busy_not_blocked(
     it waits in the run queue for the rest: still busy, not blocked."""
     out = _run(pytester, monkeypatch, STARVED_BUSY_FIBER)
     assert "pyfect busy " in out, out
+    assert "pyfect blocked" not in out, out
+
+
+@_needs_run_queue_time
+def test_a_process_the_host_starves_of_cpu_is_starved_not_blocked(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The watchdog gets no turn for a threshold while the busy thread gets a few: no CPU used
+    and a dump on time, as for a blocking call that holds the GIL."""
+    out = _run(pytester, monkeypatch, STARVED_WATCHDOG)
+    assert re.search(r"process stalled \S+ s: host: starved of CPU in ", out), out
     assert "pyfect blocked" not in out, out
 
 
@@ -1123,10 +1160,10 @@ starve, parked, holding = threading.Event(), threading.Event(), threading.Event(
 sample_fibers = _stalls.Watchdog._sample_fibers
 
 
-def park_after_sampling(watchdog, now):
+def park_after_sampling(*args):
     \"\"\"The watchdog's sample of the fibers, after which, once asked, it waits for the test
     thread to take the GIL: starved after this tick's dump was read, before its re-arm.\"\"\"
-    sample_fibers(watchdog, now)
+    sample_fibers(*args)
     if starve.is_set():
         starve.clear()
         parked.set()
@@ -1164,10 +1201,10 @@ sample_fibers = _stalls.Watchdog._sample_fibers
 freeze = threading.Event()
 
 
-def freeze_after_sampling(watchdog, now):
+def freeze_after_sampling(*args):
     \"\"\"The watchdog's sample of the fibers, after which, once, the host freezes the process:
     where ``STARVED_BEFORE_REARMING`` starves it.\"\"\"
-    sample_fibers(watchdog, now)
+    sample_fibers(*args)
     if freeze.is_set():
         freeze.clear()
         script = f"kill -STOP {os.getpid()}; sleep 1; kill -CONT {os.getpid()}"
