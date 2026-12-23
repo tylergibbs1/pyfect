@@ -1,5 +1,211 @@
 # Changelog
 
+## 0.7.11 (2026-12-23)
+
+### Fixed
+
+- `ai.anthropic`: a 402 billing error is a `QuotaExhaustedError`, not an `UnknownError`, and an
+  error's metadata has Anthropic's `error.details.error_code` as `errorCode`. A 429 for a reached
+  monthly spend limit looked like any rate limit: it is still a `RateLimitError`, as a program may
+  handle it as one, and has `metadata["anthropic"]["errorCode"] == "enforced_spend_limit_reached"`
+  ([Effect-TS/effect#11800](https://github.com/Effect-TS/effect/pull/11800)).
+- An atom whose `with_equality` function raises while it is rebuilt is rebuilt again on the next
+  read, which raises again or gives the new value: every read after the first returned the old
+  value as if nothing had changed. A write whose comparison raises changes nothing
+  ([Effect-TS/effect#12058](https://github.com/Effect-TS/effect/pull/12058)).
+- `ai.amazon_bedrock`: dynamic tools, such as those of `mcp_client.toolkit`, are sent to the model
+  with their JSON Schema. Any toolkit with one failed with `InvalidUserInputError` before a request
+  was made ([Effect-TS/effect#11981](https://github.com/Effect-TS/effect/pull/11981)).
+- `cli.completions`: the bash and zsh scripts work for an executable that is not named like its root
+  command. They registered a function named after the executable and defined one named after the
+  command, so completing printed `command not found`. An autoloaded zsh script for an executable
+  with a dash in its name (`my-tool`) also completes after the first request; it offered nothing
+  from the second one on
+  ([Effect-TS/effect#11599](https://github.com/Effect-TS/effect/pull/11599)).
+- `cluster`: runners no longer keep memory for each persisted request sent with `.discard` that
+  duplicates a request still in progress. The runner remembered under which id the first request
+  was stored, and forgot it only when a reply arrived, which a discarded call never gets
+  (Effect-TS/effect#11876).
+- `cluster`: a message over the size limit (`serialization_max_buffer_size`, 16 MiB by default)
+  fails its call with the error that names the limit. The sender took it for an unavailable runner
+  and sent the request again, so the call failed with `AlreadyProcessingMessage` or never ended.
+  A stored (`Persisted`) request that is too large to send to its runner no longer fails a
+  `discard` call: the runner reads it from storage.
+- `cluster`: SQL runner storage no longer combines functions like `pg_backend_pid()` with a subquery
+  when it sets up and cleans up its PostgreSQL lock connection. PlanetScale's Neki is reported to
+  reject that, so that runners using advisory locks fail to start there. The new statements do the
+  same on PostgreSQL; they were not tested on Neki (Effect-TS/effect#12074).
+- `cluster`: cancelling a persisted request works while another runner in the same process shuts
+  down. An entity or singleton that interrupted a persisted request it had made did not cancel it
+  if another `Sharding` instance in the process was tearing down the same entity type, entity or
+  shard: no interrupt was stored, and the request ran on. Each instance now tracks its own
+  teardowns (Effect-TS/effect#11968).
+- `cluster`: runners keep their shards when the database is slow. On PostgreSQL and MySQL, the
+  shard-lock statements of a busy runner queued on its one lock connection, those at the back passed
+  their deadline while they waited, and the runner replaced the connection, which gave up locks it
+  still held. The statements now take turns, and each has its deadline from the start of its own
+  turn. The check of a shard's lock before a persisted reply is stored no longer writes the runner's
+  heartbeat, and checks that wait together share one query. After a failed lock statement, a runner
+  counts lock storage as recovered once its lock connection answers; it asked on another connection,
+  so a runner without shards could go on using a lost lock connection and never take any. And shards
+  locked just as lock storage fails are released together, not one by one
+  (Effect-TS/effect#11756).
+- `cluster`: a persisted streaming RPC no longer hangs when the runner saves the first chunk before
+  it listens for the request's replies. A fast database could answer that quickly; the chunk was
+  then never sent to the caller, nor acknowledged, and the stream waited for good.
+- `cluster`: a persisted `WithTransaction` request survives a database that fails while its
+  transaction begins or commits, and a persisted reply survives a storage outage. A failed `BEGIN`
+  was saved as the request's reply, an interrupt, for good, though its handler had not run; after a
+  retryable error (a locked SQLite file, a lost connection) the request now runs again, and after
+  any other the entity is rebuilt first or, with `disable_fatal_defects=True`, the error is the
+  reply. A reply that storage refused for about a second was dropped, so its caller waited for good;
+  it is now saved once storage is back. And with `disable_fatal_defects=True`, a failed commit or
+  rollback no longer rebuilds the whole entity: after a commit that found the database busy or lost
+  its connection only its own request runs again, one that broke a deferred constraint is the reply
+  (it ran again for good), and a handler's typed failure is the reply even when the rollback fails
+  (Effect-TS/effect#11708).
+- `cluster`: a persisted `WithTransaction` request whose handler dies of a deadlock, a serialization
+  failure or a lost connection runs again after a backoff, on an entity with
+  `disable_fatal_defects=True`. The defect was saved as the request's reply for good, though its
+  transaction had rolled back and a second try would have worked (Effect-TS/effect#11691).
+- `cluster`: an interrupted request of an RPC annotated both `WithTransaction` and `Uninterruptible`
+  runs again, as one without a transaction does. It was sent to its entity again while its first
+  run was still rolling back, when the entity drops it, so it was never answered.
+- `date_time.make_zoned_from_string` gives `None`, and `S.DateTimeZonedFromString` a parse error,
+  for a string whose time in its zone falls before year 1 or after year 9999, where both raised
+  `OverflowError`.
+- `date_time.make_zoned_from_string` and `S.DateTimeZonedFromString` read back exactly what
+  `format_iso_zoned` writes when a named zone's old offset has seconds:
+  `1900-01-01T05:21:10.000+05:21[Asia/Kolkata]` came back 10 seconds off, others up to 30, or on
+  the other side of a zone change
+  ([Effect-TS/effect#12006](https://github.com/Effect-TS/effect/pull/12006)).
+- `config_provider.from_dot_env` with `expand_variables` keeps a `}` that follows an unbraced
+  reference: `{"port":$PORT}` lost its closing brace, as if the reference were `${PORT}`
+  ([Effect-TS/effect#11598](https://github.com/Effect-TS/effect/pull/11598)).
+- `Duration.divide` and `divide_unsafe` divide a duration with nanosecond precision by a fraction,
+  rounded to the nearest nanosecond: `nanos(3).divide(1.5)` was `None` and `divide_unsafe` gave
+  `zero`, though the same length in whole milliseconds divided
+  ([Effect-TS/effect#11601](https://github.com/Effect-TS/effect/pull/11601)).
+- `process`: once a child has been reaped and its process group found empty, neither the group
+  nor the child is signalled again, by `kill` or when the scope closes: their numeric ids can be
+  another process's by then. The group is signalled (a failed leader's) or probed as soon as its
+  leader is reaped
+  ([Effect-TS/effect#11984](https://github.com/Effect-TS/effect/pull/11984)).
+- `format_logfmt`, `format_simple` and schema messages write a fiber as `Fiber(#1)`, as `repr` and
+  the JSON loggers do, and any other object whose attributes they cannot see (one with `__slots__`,
+  a compiled pattern) by its own `repr`: each was `Fiber({})`, whichever fiber it was
+  ([Effect-TS/effect#12015](https://github.com/Effect-TS/effect/pull/12015)).
+- Concurrent `for_each` and `all` when a child ends while its siblings are still being started (a
+  later item's first step, or the function mapping it, settles what the child waits for). A
+  failure then starts no further item, is reported with the failure of the item being started,
+  and ends the call only once the interrupted children have finished cleaning up; before, a later
+  item still ran, the second failure was lost and the call returned with a finalizer still
+  running. A child that ends this way without failing no longer makes the item being started run
+  twice and leave `None` in another one's place in the results. Schema parses with `concurrency`
+  report the second failure too
+  ([Effect-TS/effect#12054](https://github.com/Effect-TS/effect/pull/12054)).
+- Logged values and schema messages show `-0.0` as `-0`: it was written as `0`, so `Expected a value
+  greater than 0, got 0` hid which zero it was
+  ([Effect-TS/effect#11948](https://github.com/Effect-TS/effect/pull/11948)).
+- A `HashRing` with a `base_weight` below 5 places inputs and shards on its lightest nodes: a node
+  whose `weight * base_weight` rounded to zero was on the ring and got nothing, and a ring of only
+  such nodes answered `None`. Rings of the default `base_weight`, a cluster's among them, are
+  unchanged ([Effect-TS/effect#11900](https://github.com/Effect-TS/effect/pull/11900)).
+- `http.client`: `retry_transient` no longer makes more retries than `times` or its schedule allow
+  when a call sees both transient responses and transient errors. Each had a budget of its own, so
+  `times=2` could send a request 9 times; one budget now covers the call, and the last attempt's
+  response or error is returned
+  ([Effect-TS/effect#11999](https://github.com/Effect-TS/effect/pull/11999)).
+- `http_api`: a path param, query parameter, header or `GET` payload field whose schema holds a
+  `Redacted` no longer shows in clear text in client and server spans (`url.full`, `url.path`,
+  `url.query` and `http.request.header.*`), the request log, client and server error messages, or
+  the URL and headers of a printed or logged request, response or error. Its name had to be listed
+  in `RedactedNames` for that, and a path param showed in client spans and errors even then. The
+  names now come from the schema; when it renames its keys, is a union or takes any key, every
+  value of that part is hidden. What is sent and decoded is unchanged
+  ([Effect-TS/effect#10850](https://github.com/Effect-TS/effect/pull/10850)).
+- `http.httpx_client`: interrupting a request while the client closes connections the server ended
+  (or that expired) no longer leaves the others open, nor the request's own unused connection in
+  the pool, where each took one of the pool's places for good.
+- `ai.mcp_server`: a request always gets an answer with its own id, or an `Invalid Request` error
+  (-32600) with a null one. A numeric id that a float rounds to another whole number
+  (`4503599627370496.5`, `1e-400`) was answered with that number. Over HTTP a request with a null id
+  and a `result` member, or with the id `1e400`, got an empty 202. In a 2025-03-26 batch an entry
+  that was no object was dropped, so `[1, 2]` was never answered; each now has its error in the
+  batch's response. Ids such as `1.5` are accepted as before
+  ([Effect-TS/effect#11991](https://github.com/Effect-TS/effect/pull/11991)).
+- `ai.mcp_server`: the span of a `tools/call` whose result has `isError` ends as failed. It ended as
+  successful, so failed tool calls were missing from the error rate of a trace backend. Its error
+  names the tag of the tool's declared failure; `error.type` stays `tool_error`, and the client
+  gets the same result as before
+  ([Effect-TS/effect#11985](https://github.com/Effect-TS/effect/pull/11985)).
+- WebSocket servers drop a peer that does not answer the server's close frame. `live_server` waited
+  for as long as the handler read, so a half-open connection kept its handler for good and held up
+  shutdown for the whole `graceful_shutdown_timeout`, and a peer that had stopped reading kept its
+  connection after the handler was done. `hypercorn_server` had the same hang and used
+  `websocket_close_timeout` only after a too-large message; it now covers every close.
+  `live_server` has the option too. Both wait 30 seconds by default; a shorter one lets a shutdown
+  end sooner ([Effect-TS/effect#11697](https://github.com/Effect-TS/effect/pull/11697)).
+- `ai.openai`: a response that calls `ApplyPatch`, `Shell` or `LocalShell`, which your program
+  runs, finishes with `"tool-calls"`. It finished with `"stop"`, so `Chat.stream_text` with
+  `max_steps` ran the call and never sent its result to the model
+  ([Effect-TS/effect#11887](https://github.com/Effect-TS/effect/pull/11887)).
+- `http_api.openapi`: the document of an endpoint whose `query`, `params`, `headers` or `GET`
+  payload is a union of structs lists its parameters. It listed none. Each property that some
+  member accepts is one, required when every member requires it, with the schemas of the members
+  joined ([Effect-TS/effect#11982](https://github.com/Effect-TS/effect/pull/11982)).
+- `ai.openrouter.decision_model`: when OpenRouter refuses one question, `decide_settled` reports it
+  as `"Refused"` and keeps the others' answers, and `decide` fails with a `ContentPolicyError`
+  naming it. One refusal failed the whole request with `InvalidResponseError`, as the client's
+  `create_decisions` still does: its answer types have no refusal before the next minor release
+  ([Effect-TS/effect#11966](https://github.com/Effect-TS/effect/pull/11966)).
+- `ai.openrouter`: `generate_object` decodes the response with the schema it was asked for. Models
+  other than OpenAI's were sent their own family's schema but read with OpenAI's, so a correct
+  answer failed with `StructuredOutputError` for tuples (Gemini) and `UnsupportedSchemaError` for
+  unions at the root (Claude)
+  ([Effect-TS/effect#11973](https://github.com/Effect-TS/effect/pull/11973)).
+- `sql.pg`: a statement fails at once with PostgreSQL's own error, and its connection closes, when
+  the server ends the session with `FATAL` or `PANIC` (a transaction timeout, a shutdown) but the
+  socket stays open, as behind some proxies. It waited for the socket to close, so it hung; a
+  `listen` on an idle session never heard that the session had ended
+  ([Effect-TS/effect#11936](https://github.com/Effect-TS/effect/pull/11936)).
+- `Channel.pipe_to_or_fail` and `Stream.run`, interrupted while the sink cleans up after the
+  stream failed, report the stream's own failure (or its defect) beside the interruption, no
+  longer the internal defect that carries it past the sink, `Die(Done(Cause(...)))`
+  ([Effect-TS/effect#11964](https://github.com/Effect-TS/effect/pull/11964)).
+- `rpc`: `RpcClientError` has the `cause` its reason holds, also as `__cause__`, so a printed failure
+  shows it. A worker whose script was missing printed `WorkerSpawnError: spawn failed` and nothing
+  of why ([Effect-TS/effect#11934](https://github.com/Effect-TS/effect/pull/11934)).
+- `rpc`: a message over the size limit (16 MiB by default) fails only the call it belongs to. One
+  such request, reply or stream chunk made a `layer_schema_binary()` connection unusable: every
+  other call on it failed, and so did every later one until the client's ping timed out, or for
+  good when it was the server that refused the frame. With `layer_ndjson` it failed every call of
+  the connection, over HTTP every call of the batch. Now the call fails with
+  `MaxBufferSizeExceeded` as its defect (a request) or as the cause of its `RpcClientError` (a
+  reply or a chunk, whose stream the server stops), and the others go on, also when the peer runs
+  an earlier release. A connection of which nothing more can be read is closed and made again
+  ([Effect-TS/effect#11685](https://github.com/Effect-TS/effect/pull/11685)).
+- `schema`: a parse with `concurrency`, interrupted while it stops its other children after a
+  mismatch, reports that mismatch when a child's cleanup dies as well, no longer an internal
+  exception (`_End`) as a defect.
+- `schema.getter.collect_bracket_path_entries` raises `TypeError: Circular reference at user[self]`
+  for a tree that contains itself, where it ran into a `RecursionError`
+  ([Effect-TS/effect#11765](https://github.com/Effect-TS/effect/pull/11765)).
+- `sql`: a transaction gives its connection back when the driver's `begin` raises instead of
+  returning an effect. The connection stayed out of the pool for good, so a few such transactions
+  left every later one waiting
+  ([Effect-TS/effect#12053](https://github.com/Effect-TS/effect/pull/12053)).
+- `sql.resolver.grouped` and `void`: a request whose payload does not encode keeps its `SchemaError`
+  and no longer touches the rest of its batch. `grouped` asked `request_group_key` about the
+  invalid payload, and a key function that raised on it failed every valid request too; a
+  `with_cache` resolver cached "no such element" (or, for `void`, success) for the invalid one
+  ([Effect-TS/effect#11595](https://github.com/Effect-TS/effect/pull/11595)).
+
+### Performance
+
+- `ai.durable` and `ai.tool_ledger`: the codecs that store a tool call's outcome are derived once
+  per tool, no longer on every turn of a durable agent.
+
 ## 0.7.10 (2026-12-13)
 
 ### Added

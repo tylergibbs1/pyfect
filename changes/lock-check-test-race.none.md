@@ -1,1 +1,0 @@
-- Tests only: the shared lock check test holds the first query until every check is made.
