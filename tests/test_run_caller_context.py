@@ -411,6 +411,8 @@ def _calls(attribute: str) -> list[str]:
     with a method of their own by that name aside)."""
     found: list[str] = []
     for path in _source.files(SRC):
+        if not _source.mentions(path, attribute):
+            continue
         nodes = _source.walk(path)
         defines = any(
             isinstance(node, ast.FunctionDef) and node.name == attribute for node in nodes
@@ -436,6 +438,7 @@ def test_a_fibers_first_run_is_scheduled_only_through_start() -> None:
     skipping = [
         f"{path.relative_to(SRC)}:{node.lineno}"
         for path in _source.files(SRC)
+        if _source.mentions(path, "caller_drives")
         for node in _source.walk(path)
         if isinstance(node, ast.keyword) and node.arg == "caller_drives"
     ]
