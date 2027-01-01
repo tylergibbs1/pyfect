@@ -247,3 +247,15 @@ def test_unwrap_reason_preserves_other_errors():
     error = OtherError("test")
     ex = yield from _ai_or_other(error).pipe(fx.unwrap_reason(AiError)).exit()
     testing.assert_exit_failure(ex, cause.fail(error))
+
+
+@testing.effect
+def test_unwrap_reason_keeps_the_other_errors_in_the_cause():
+    """keeps the other errors in the cause"""
+    reason = RateLimitError(60)
+    other = cause.Fail(OtherError("test"))
+    failed: cause.Cause[AiError | OtherError] = cause.from_reasons(
+        [cause.Fail(AiError(reason)), other]
+    )
+    ex = yield from fx.fail_cause(failed).pipe(fx.unwrap_reason(AiError)).exit()
+    testing.assert_exit_failure(ex, cause.from_reasons([cause.Fail(reason), other]))

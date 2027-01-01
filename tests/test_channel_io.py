@@ -102,6 +102,20 @@ def test_run_into_pubsub_publishes_and_succeeds_with_the_end_value():
 
 
 @testing.effect
+def test_run_into_pubsub_keeps_the_messages_of_an_ended_pubsub_and_reaches_the_end_value():
+    pubsub = yield from PubSub[int].unbounded()
+    subscription = yield from pubsub.subscribe()
+
+    def end_at_2(n: int) -> fx.Effect[int]:
+        return pubsub.end(0).as_(n) if n == 2 else fx.succeed(n)
+
+    source = channel.from_iterable([1, 2, 3]).concat(channel.end("D")).map_effect(end_at_2)
+    assert (yield from source.run_into_pubsub(pubsub, shutdown_on_end=True)) == "D"
+    assert (yield from subscription.take().exit()) == fx.exit.succeed(1)
+    assert (yield from subscription.take().exit()) == fx.exit.succeed(0)
+
+
+@testing.effect
 def test_to_pubsub_take_replays_through_from_pubsub_take():
     pubsub = yield from channel.from_iterable([(1, 2), (3,)]).to_pubsub_take(capacity="unbounded")
     assert (yield from channel.from_pubsub_take(pubsub).run_collect()) == [(1, 2), (3,)]

@@ -11,7 +11,7 @@ from pyfect import testing
 from pyfect.http import headers as h
 from pyfect.http import trace_context
 from pyfect.http.trace_context import BaggageEntry
-from pyfect.tracer import ExternalSpan
+from pyfect.tracer import DisablePropagation, ExternalSpan
 
 TRACE_ID = "80f198ee56343ba864fe8b2a57d3eff7"
 SPAN_ID = "e457b5a2e4d86bd1"
@@ -127,6 +127,35 @@ def test_pads_64_bit_trace_id():
     assert headers["traceparent"] == f"00-0000000000000000463ac35c9f6413ad-{span.span_id}-01"
     assert headers["b3"] == f"463ac35c9f6413ad-{span.span_id}-1-{SPAN_ID}"
     assert span.trace_id == "463ac35c9f6413ad"
+
+
+@testing.effect
+def test_disabled_span_is_encoded_as_its_propagating_ancestor():
+    """encodes a DisablePropagation span as its nearest propagating ancestor"""
+    disabled = fx.Context.make(DisablePropagation, True)
+    external = ExternalSpan(trace_id=TRACE_ID, span_id=SPAN_ID)
+    child = yield from fx.make_span("child", parent=external, annotations=disabled)
+    assert dict(trace_context.to_headers(child)) == {
+        "b3": f"{TRACE_ID}-{SPAN_ID}-1",
+        "traceparent": f"00-{TRACE_ID}-{SPAN_ID}-01",
+    }
+    server = yield from fx.make_span("server", parent=external)
+    grandchild = yield from fx.make_span(
+        "grandchild",
+        parent=(yield from fx.make_span("child", parent=server, annotations=disabled)),
+        annotations=disabled,
+    )
+    assert trace_context.to_headers(grandchild) == trace_context.to_headers(server)
+
+
+@testing.effect
+def test_disabled_span_without_a_propagating_ancestor():
+    """(pyfect) A disabled root span still has both headers, with ids that are none, where
+    Effect gives no headers: ``to_headers(span)["traceparent"]`` works in 0.7.x with tracing off."""
+    root = yield from fx.current_span().with_span("root").with_tracer_enabled(False)
+    headers = trace_context.to_headers(root)
+    assert set(headers) == {"b3", "traceparent"}
+    assert trace_context.from_headers(headers) is None
 
 
 # --- baggage ------------------------------------------------------------------------

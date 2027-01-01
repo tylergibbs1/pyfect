@@ -385,6 +385,54 @@ def test_interrupts_beside_a_typed_error_do_not_block_recovery():
         assert isinstance(ex, fx.Success), name
 
 
+@dataclass
+class OtherReason(fx.TaggedError):
+    pass
+
+
+@dataclass
+class ReasonError(fx.TaggedError):
+    reason: MixedError | OtherReason
+
+
+@testing.effect
+def test_unmatched_handlers_keep_the_original_cause():
+    """(pyfect) unmatched handlers keep the original cause, as Channel's do"""
+    failed = cause.from_reasons([cause.Fail(ReasonError(_mixed)), cause.Interrupt(1)])
+    failing = stream.make("a").concat(stream.fail_cause(failed))
+    unmatched: dict[str, Stream[Any, Any]] = {
+        "catchIf": failing.catch_if(lambda _: False, lambda _: _recovered),
+        "catchTag": failing.pipe(stream.catch_tag(MixedError, lambda _: _recovered)),
+        "catchReason": failing.pipe(
+            stream.catch_reason(ReasonError, OtherReason, lambda _r, _e: _recovered)
+        ),
+        "catchReasons": failing.pipe(
+            stream.catch_reasons(ReasonError, (OtherReason, lambda _r, _e: _recovered))
+        ),
+    }
+    for name, handled in unmatched.items():
+        ex = yield from handled.run_collect().exit()
+        assert ex == fx.exit.fail_cause(failed), name
+
+
+def _only_strings(error: str | int) -> Result[str, str]:
+    return Ok(error) if isinstance(error, str) else Err(f"rejected: {error}")
+
+
+@testing.effect
+def test_catch_filter_refails_with_only_the_filter_failures():
+    """(pyfect) catchFilter re-fails with only the filter failures, as Effect.catchFilter does"""
+    reasons: list[cause.Reason[str | int]] = [
+        cause.Fail(1),
+        cause.Interrupt(1),
+        cause.Fail("accepted"),
+        cause.Fail(2),
+    ]
+    failing = stream.fail_cause(cause.from_reasons(reasons))
+    ex = yield from failing.catch_filter(_only_strings, lambda _: _recovered).run_collect().exit()
+    assert _reasons_of(ex) == [("Fail", "rejected: 1"), ("Interrupt", 1), ("Fail", "rejected: 2")]
+
+
 @testing.effect
 def test_error_mapping_keeps_defects_and_interrupts():
     """error mapping keeps defects and interrupts"""
@@ -398,6 +446,18 @@ def test_error_mapping_keeps_defects_and_interrupts():
         assert _reasons_of(ex) == [("Fail", "mapped"), ("Interrupt", 1), ("Die", _mixed_defect)], (
             name
         )
+
+
+@testing.effect
+def test_unwrap_reason_keeps_the_other_errors():
+    """unwrapReason keeps the other errors"""
+    failed: Cause[ReasonError | str] = cause.from_reasons(
+        [cause.Fail(ReasonError(_mixed)), cause.Fail("other")]
+    )
+    ex = yield from (
+        stream.fail_cause(failed).pipe(stream.unwrap_reason(ReasonError)).run_collect().exit()
+    )
+    assert _reasons_of(ex) == [("Fail", _mixed), ("Fail", "other")]
 
 
 # --- retry ----------------------------------------------------------------------

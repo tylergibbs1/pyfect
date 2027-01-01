@@ -20,13 +20,14 @@ Not ported:
   ``for_each`` are how a sink writes elsewhere.
 """
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from typing import Any
 
 import pyfect as fx
 from pyfect import cause, sink, stream, testing
 from pyfect.duration import seconds, to_millis
 from pyfect.option import Option, Some
+from pyfect.queue import Queue
 from pyfect.result import Err, Ok, Result
 from pyfect.stream import Stream
 
@@ -42,6 +43,55 @@ def test_make_uses_the_pipeline_success_value_as_the_sink_result():
 
     ex = yield from stream.make(1, 2, 3).run(sink.make(pipeline)).exit()
     testing.assert_exit_success(ex, 6)
+
+
+def _one_by_one(pull: Callable[[int], fx.Effect[object]], finalized: list[bool]) -> Stream[int]:
+    return (
+        stream.make(1, 2, 3).rechunk(1).tap(pull).ensuring(fx.sync(lambda: finalized.append(True)))
+    )
+
+
+@testing.effect
+def test_from_queue_stops_pulling_when_the_queue_is_closed():
+    """fromQueue - stops pulling when the queue is closed"""
+    queue: Queue[int, fx.Done] = yield from Queue[int, fx.Done].unbounded()
+    pulled: list[int] = []
+    finalized: list[bool] = []
+
+    def pull(n: int) -> fx.Effect[object]:
+        pulled.append(n)
+        return queue.shutdown() if n == 1 else fx.void
+
+    yield from _one_by_one(pull, finalized).run(sink.from_queue(queue))
+    assert pulled == [1]
+    assert finalized == [True]
+
+
+@testing.effect
+def test_from_queue_keeps_pulling_when_a_dropping_queue_is_full():
+    """fromQueue - keeps pulling when a dropping queue is full"""
+    queue: Queue[int, fx.Done] = yield from Queue[int, fx.Done].dropping(1)
+    pulled: list[int] = []
+    counted = stream.range(1, 3).rechunk(1).tap(lambda n: fx.sync(lambda: pulled.append(n)))
+    yield from counted.run(sink.from_queue(queue))
+    assert pulled == [1, 2, 3]
+    assert (yield from queue.collect()) == [1]
+
+
+@testing.effect
+def test_from_pubsub_stops_pulling_when_the_pubsub_is_closed():
+    """fromPubSub - stops pulling when the PubSub is closed"""
+    pubsub = yield from fx.PubSub[int].unbounded()
+    pulled: list[int] = []
+    finalized: list[bool] = []
+
+    def pull(n: int) -> fx.Effect[object]:
+        pulled.append(n)
+        return pubsub.shutdown() if n == 1 else fx.void
+
+    yield from _one_by_one(pull, finalized).run(sink.from_pubsub(pubsub))
+    assert pulled == [1]
+    assert finalized == [True]
 
 
 # --- reduceWhile -------------------------------------------------------------------
@@ -389,3 +439,14 @@ def test_flat_map_with_leftovers():
     flat = [n for chunk in chunks for n in chunk]
     assert option == Some(flat[0])
     assert count + (0 if option is None else 1) == len(flat)
+
+
+# --- finalizers -----------------------------------------------------------------------
+
+
+@testing.effect
+def test_catch_cause_does_not_catch_the_defect_of_an_upstream_finalizer():
+    """catchCause does not catch the defect of an upstream finalizer"""
+    dying = stream.make(1).ensuring(fx.die("finalizer"))
+    ex = yield from dying.run(sink.drain.catch_cause(lambda _: fx.void)).exit()
+    assert ex == fx.exit.die("finalizer")

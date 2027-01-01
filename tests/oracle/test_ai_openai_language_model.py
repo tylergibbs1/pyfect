@@ -1535,6 +1535,7 @@ def test_refusal():
     text = _first(result.content, R.TextPart)
     assert text.text == ""
     assert P.obj(text.metadata["openai"])["refusal"] == "I cannot do that"
+    assert result.finish_reason == "content-filter"
 
 
 @testing.effect
@@ -1919,6 +1920,22 @@ def test_tool_calls_finish_reason():
 
 
 @testing.effect
+def test_refusal_with_tool_call():
+    """generateText / response handling / keeps tool-calls and resolves tool calls when the response also contains a refusal"""  # noqa: E501
+    result = yield from _respond(
+        TestToolkitLayer,
+        prompt="Use the tool",
+        toolkit=TestToolkit,
+        output=[
+            text_output("", content=[{"type": "refusal", "refusal": "I cannot do that"}]),
+            function_call("TestTool", {"input": "test"}),
+        ],
+    )
+    assert result.finish_reason == "tool-calls"
+    assert [part.is_failure for part in result.tool_results] == [False]
+
+
+@testing.effect
 def test_length_interrupts_tool_calls():
     """generateText / response handling / reports length and interrupts tool calls when max_output_tokens truncates the response"""  # noqa: E501
     result = yield from _respond(
@@ -2052,9 +2069,11 @@ def test_stream_refusal_metadata():
                 "output_index": 0,
                 "item": item,
             },
+            _completed(3, output=[item]),
         ],
         prompt="Do something bad",
     )
+    assert _first(parts, R.FinishPart).reason == "content-filter"
     assert not _of(parts, R.TextDeltaPart)
     assert _first(parts, R.TextEndPart).metadata["openai"] == {
         "itemId": item["id"],
@@ -2228,6 +2247,58 @@ def test_stream_undeclared_tool_calls():
         TestToolkitLayer,
     )
     assert [(c.name, c.params) for c in _of(parts, R.ToolCallPart)] == [("Write", {"path": "a"})]
+
+
+@testing.effect
+def test_stream_malformed_arguments_deferred():
+    """streamText / keeps stream open on malformed tool arguments when tool call validation is deferred"""  # noqa: E501
+    malformed = '{input: "a"}'
+    started = {"arguments": "", "status": "in_progress"}
+    first = {"id": "fc_1", "call_id": "call_1"}
+    second = {"id": "fc_2", "call_id": "call_2"}
+    events = [
+        _created(),
+        _item_event("added", 2, function_call("TestTool", {}, **first, **started)),
+        {
+            "type": "response.function_call_arguments.delta",
+            "sequence_number": 3,
+            "item_id": "fc_1",
+            "output_index": 0,
+            "delta": malformed,
+        },
+        {
+            "type": "response.function_call_arguments.done",
+            "sequence_number": 4,
+            "item_id": "fc_1",
+            "output_index": 0,
+            "arguments": malformed,
+        },
+        _item_event("done", 5, function_call("TestTool", {}, **first, arguments=malformed)),
+        _item_event("added", 6, function_call("TestTool", {}, **second, **started), 1),
+        _item_event("done", 7, function_call("TestTool", {"input": "b"}, **second), 1),
+        _completed(8, usage=usage(input_tokens=10, output_tokens=5, total_tokens=15)),
+    ]
+    parts = yield from _stream_parts(
+        events,
+        prompt="Use the tools",
+        toolkit=TestToolkit,
+        disable_tool_call_resolution=True,
+        tool_call_validation="deferred",
+    )
+    assert [(c.id, c.name, c.params) for c in _of(parts, R.ToolCallPart)] == [
+        ("call_1", "TestTool", malformed),
+        ("call_2", "TestTool", {"input": "b"}),
+    ]
+    end = _first(parts, R.FinishPart)
+    assert end.reason == "tool-calls"
+    assert (end.usage.input_tokens.total, end.usage.output_tokens.total) == (10, 5)
+
+    # The malformed call can be sent back to the model
+    body = yield from _generate(Pr.from_response_parts(parts))
+    assert [json.loads(item["arguments"]) for item in body["input"]] == [
+        {"INVALID_JSON": malformed},
+        {"input": "b"},
+    ]
 
 
 @testing.effect

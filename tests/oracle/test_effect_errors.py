@@ -12,7 +12,7 @@ Each test's docstring is the Effect test title. Omitted, with the reason:
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Never, TypeIs
 
@@ -844,6 +844,24 @@ def test_returns_the_first_success_and_does_not_run_later_effects() -> None:
     )
     assert testing.run_test(eff.or_die()) == "success"
     assert executed == ["first", "second"]
+
+
+def test_reads_no_effect_after_the_first_success() -> None:
+    """(pyfect) firstSuccessOf of "accesses the source iterator as for...of does": an
+    effect is read from the iterable once the one before it has failed."""
+    log: list[str] = []
+
+    def read(name: str, outcome: fx.Effect[str, str]) -> fx.Effect[str, str]:
+        log.append(f"read {name}")
+        return fx.sync(lambda: log.append(f"run {name}")).and_then(outcome)
+
+    def source() -> Iterator[fx.Effect[str, str]]:
+        yield read("first", fx.fail("e1"))
+        yield read("second", fx.succeed("value"))
+        yield read("third", fx.succeed("unreachable"))
+
+    assert testing.run_test(fx.first_success_of(source()).or_die()) == "value"
+    assert log == ["read first", "run first", "read second", "run second"]
 
 
 def test_fails_with_the_last_failure_when_all_effects_fail() -> None:

@@ -7,7 +7,7 @@ from __future__ import annotations
 # pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
 # pyright: reportUnknownMemberType=false, reportUnknownLambdaType=false
 import json
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from typing import Any, TypedDict
 
 import pytest
@@ -428,6 +428,60 @@ def test_encodes_files():
 
 
 @testing.effect
+def test_document_names_are_distinct_valid_and_stable():
+    """AmazonBedrockLanguageModel / generateText / assigns distinct, valid, stable document names
+    across a conversation"""
+    long_name = "a" * 195 + " bcdef"
+
+    def document(name: str | None = None, media_type: str = "application/pdf") -> Pr.FilePart:
+        return Pr.FilePart(media_type, b"%PDF", name)
+
+    def names(*messages: Pr.Message) -> Generator[Any, Any, list[str]]:
+        http = _replying(converse_response([{"text": "Hi"}]))
+        yield from _provided(lm.generate_text(Pr.make(messages)), http)
+        return [
+            block["document"]["name"]
+            for message in body_json(http.requests[0])["messages"]
+            for block in message["content"]
+            if "document" in block
+        ]
+
+    first = Pr.UserMessage(
+        [
+            Pr.TextPart("Compare these"),
+            document("report.pdf"),
+            document("report.csv", "text/csv"),
+            document("report (2).pdf"),
+            document("a_b.pdf"),
+            document("a+b.pdf"),
+        ]
+    )
+    answer = Pr.AssistantMessage([Pr.TextPart("Hi")])
+    second = Pr.UserMessage(
+        [
+            Pr.TextPart("And these"),
+            document("report.pdf"),
+            document("document 8.pdf"),
+            document(),
+            document(long_name),
+            document(long_name),
+        ]
+    )
+    first_turn = yield from names(first)
+    assert first_turn == ["report", "report (2)", "report (2) (2)", "a b", "a b (2)"]
+    second_turn = yield from names(first, answer, second)
+    assert second_turn == [
+        *first_turn,
+        "report (3)",
+        "document 8",
+        "document 8 (2)",
+        "a" * 195 + " bcde",
+        "a" * 195 + " (2)",
+    ]
+    assert max(map(len, second_turn)) == 200
+
+
+@testing.effect
 def test_rejects_unsupported_media_types():
     """AmazonBedrockLanguageModel / generateText / rejects unsupported file media types"""
     http = _replying(converse_response([{"text": "Hi"}]))
@@ -581,6 +635,60 @@ def test_streams_text_tool_calls_and_usage():
         uncached=10, total=14, cache_read=4, cache_write=None
     )
     assert finish.usage.output_tokens.total == 5
+
+
+@testing.effect
+def test_streams_malformed_arguments_deferred():
+    """AmazonBedrockLanguageModel / streamText / keeps stream open on malformed tool arguments when
+    tool call validation is deferred"""
+    malformed = '{city: "SF"}'
+
+    def call(index: int, arguments: str) -> list[bytes]:
+        start = {"toolUse": {"toolUseId": f"tooluse_{index + 1}", "name": "Weather"}}
+        delta = {"toolUse": {"input": arguments}}
+        return [
+            event_frame("contentBlockStart", {"contentBlockIndex": index, "start": start}),
+            event_frame("contentBlockDelta", {"contentBlockIndex": index, "delta": delta}),
+            event_frame("contentBlockStop", {"contentBlockIndex": index}),
+        ]
+
+    http = _streaming(
+        [
+            event_frame("messageStart", {"role": "assistant"}),
+            *call(0, malformed),
+            *call(1, '{"city":"LA"}'),
+            event_frame("messageStop", {"stopReason": "tool_use"}),
+            _usage_frame(),
+        ]
+    )
+    parts = yield from _provided(
+        lm.stream_text(
+            "What is the weather in SF and LA?",
+            toolkit=toolkit,
+            disable_tool_call_resolution=True,
+            tool_call_validation="deferred",
+        ).run_collect(),
+        http,
+    )
+    assert [(part.id, part.params) for part in parts if isinstance(part, R.ToolCallPart)] == [
+        ("tooluse_1", malformed),
+        ("tooluse_2", {"city": "LA"}),
+    ]
+    finish = next(part for part in parts if isinstance(part, R.FinishPart))
+    assert finish.reason == "tool-calls"
+    assert finish.usage.output_tokens.total == 5
+
+    # The malformed call can be sent back to the model
+    replay = _replying(converse_response([{"text": "Hi"}]))
+    prompt = Pr.from_response_parts(parts)
+    yield from _provided(
+        lm.generate_text(prompt, toolkit=toolkit, disable_tool_call_resolution=True), replay
+    )
+    content = body_json(replay.requests[0])["messages"][0]["content"]
+    assert [block["toolUse"]["input"] for block in content] == [
+        {"INVALID_JSON": malformed},
+        {"city": "LA"},
+    ]
 
 
 @testing.effect
