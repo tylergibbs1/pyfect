@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
-from typing import Any, Never, Unpack
+from typing import Any, Never, Unpack, cast
 
 from pyfect._core import Effect
 from pyfect._effect_args import require_effect
@@ -58,6 +58,15 @@ def _begin(conn: Connection, statement: str | None) -> Effect[None, SqlError]:
         return begin
     run = conn.execute_unprepared(statement, (), None).as_void()
     return run.and_then(begin) if _SET_TRANSACTION.match(statement) else run
+
+
+def _roll_back(conn: Connection) -> Effect[None, SqlError]:
+    return cast("MysqlConnection", conn).roll_back()
+
+
+def _is_transaction(conn: Connection) -> bool:
+    """A connection closed to stop its statement has nothing left to roll back."""
+    return not cast("MysqlConnection", conn).session.destroyed
 
 
 class MysqlClientService(SqlClientService):
@@ -209,6 +218,13 @@ def make(config: MysqlClientConfig) -> Effect[MysqlClientService, SqlError, Scop
             borrower=borrow,
             transaction_acquirer=acquirer,
             begin=_begin,
+            # An interrupted statement is killed, or its connection closed,
+            # before the interrupt completes.
+            interruptible_begin=True,
+            rollback=_roll_back,
+            is_transaction=_is_transaction,
+            # A closed connection's statements fail with its own error.
+            reject_ended_transactions=False,
             release_savepoint=lambda name: f"RELEASE SAVEPOINT {name}",
             compiler=make_compiler(config.transform_query_names),
             span_attributes=_span_attributes(config),

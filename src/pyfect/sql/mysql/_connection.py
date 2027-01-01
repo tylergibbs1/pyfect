@@ -69,6 +69,13 @@ class MysqlConnection:
         self.session = session
         self._prepare = prepare
 
+    def roll_back(self) -> Effect[None, SqlError]:
+        """``ROLLBACK``. After one that failed the transaction may still be open, so
+        the connection is closed, which ends it, and the pool replaces it."""
+        closed = call(self.session.close, _EXECUTE_UNPREPARED, waits_for="work").ignore()
+        rolled_back = self.execute_unprepared("ROLLBACK", (), None).as_void()
+        return rolled_back.on_error(lambda _: closed)
+
     def _call[A](
         self,
         run: Callable[[], Coroutine[Any, Any, A]],

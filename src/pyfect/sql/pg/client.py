@@ -370,6 +370,9 @@ def _make_impl(
                 acquirer=acquire,
                 borrower=borrow,
                 prepare_transaction_controls=True,
+                # An interrupted statement is cancelled, or its session closed or
+                # retired, before the interrupt completes.
+                interruptible_begin=True,
                 commit=_commit,
                 on_commit_failure=_on_commit_failure,
                 is_transaction=_is_transaction,

@@ -74,6 +74,7 @@ class Session:
         "_stream",
         "_writes",
         "broken",
+        "destroyed",
         "raw",
     )
 
@@ -90,6 +91,8 @@ class Session:
         self._stream: Cursor | None = None
         """The open stream holding the turn, until its statement settles."""
         self.broken = False
+        self.destroyed = False
+        """Closed to stop a statement, which ends its transaction too."""
 
     @staticmethod
     async def open(options: Mapping[str, Any]) -> Session:
@@ -103,6 +106,11 @@ class Session:
         # A read cut short leaves the protocol out of step.
         self.broken = True
         self.raw.close()
+
+    def _destroy(self) -> None:
+        """Cut short a statement that was told to stop."""
+        self.destroyed = True
+        self._cut_short()
 
     def _failed(self, error: Exception) -> None:
         """A command failed. Before it was sent, or with the server's own error packet, the
@@ -190,7 +198,7 @@ class Session:
                     return await self._execute(sql, params, as_tuples)
                 return await self._query(sql, params, as_tuples)
             except asyncio.CancelledError:
-                self._cut_short()
+                self._destroy()
                 raise
             except Exception as error:
                 self._failed(error)
@@ -220,7 +228,7 @@ class Session:
             self._writes.begin()
             await cursor.execute(text)
         except asyncio.CancelledError:
-            self._cut_short()
+            self._destroy()
             await self._settled()
             self._lock.release()
             raise
@@ -250,7 +258,7 @@ class Session:
         try:
             rows = list(await cursor.fetchmany(_STREAM_CHUNK))
         except asyncio.CancelledError:
-            self._cut_short()
+            self._destroy()
             raise
         except Exception as error:
             if _asyncmy.is_server_error(error):
@@ -286,7 +294,7 @@ class Session:
             if not done:
                 reading.cancel()
                 await asyncio.wait([reading])
-                self._cut_short()
+                self._destroy()
                 await self.kill()
             elif (error := reading.exception()) is not None:
                 if _asyncmy.is_server_error(error):
@@ -296,7 +304,7 @@ class Session:
         except asyncio.CancelledError:
             reading.cancel()
             await asyncio.wait([reading])
-            self._cut_short()
+            self._destroy()
             raise
 
     # --- ending ---------------------------------------------------------------
@@ -347,7 +355,7 @@ class Session:
             killing.set()
             task.cancel()
             await asyncio.wait([task])
-            self._cut_short()
+            self._destroy()
             await self.kill()
         finally:
             killing.set()

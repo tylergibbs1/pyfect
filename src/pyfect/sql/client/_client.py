@@ -251,7 +251,8 @@ def make(
     prepare_transaction_controls: bool = False,
     begin_transaction: str = "BEGIN",
     begin: Callable[[Connection, str | None], Effect[None, SqlError]] | None = None,
-    rollback: str = "ROLLBACK",
+    interruptible_begin: bool = False,
+    rollback: str | Callable[[Connection], Effect[None, SqlError]] = "ROLLBACK",
     commit: str | Callable[[Connection], Effect[None, SqlError]] = "COMMIT",
     on_commit_failure: Callable[[Connection], Effect[None, SqlError]] | None = None,
     is_transaction: Callable[[Connection], bool] | None = None,
@@ -274,6 +275,11 @@ def make(
       the ``BeginTransaction`` provided, if any, in place of
       ``begin_transaction``, for databases that need more than one
       statement to start one
+    - ``interruptible_begin``: an interrupt (a timeout, say) ends a begin the
+      server has not answered, and ``rollback`` runs. Only for a driver whose
+      interrupted statement returns once the connection can run another one
+      or is closed, with ``is_transaction`` false for a closed one
+    - ``rollback``: its SQL, or an effect rolling back on the connection
     - ``commit``: its SQL, or an effect committing on the connection;
       ``on_commit_failure`` cleans up when it fails
     - ``is_transaction``: whether a transaction is open; when it says no,
@@ -293,12 +299,18 @@ def make(
             return conn.execute(sql, (), None).as_void()
         return unprepared(conn, sql)
 
+    def has_ended(conn: Connection) -> bool:
+        return is_transaction is not None and not is_transaction(conn)
+
     def cleanup(conn: Connection, sql: str) -> Effect[None, SqlError]:
         # Always unprepared, so a prepared statement the backend has dropped
         # cannot stop a rollback or a savepoint release.
-        if is_transaction is not None and not is_transaction(conn):
-            return _Succeed(None)
-        return unprepared(conn, sql)
+        return _Succeed(None) if has_ended(conn) else unprepared(conn, sql)
+
+    def roll_back(conn: Connection) -> Effect[None, SqlError]:
+        if isinstance(rollback, str):
+            return cleanup(conn, rollback)
+        return _Succeed(None) if has_ended(conn) else rollback(conn)
 
     def default_begin(conn: Connection, statement: str | None) -> Effect[None, SqlError]:
         # Unlike the client's own, a provided statement isn't fixed, so it
@@ -311,7 +323,7 @@ def make(
         return f"effect_sql_{depth}"
 
     def ended_by_database(conn: Connection) -> bool:
-        return reject_ended_transactions and is_transaction is not None and not is_transaction(conn)
+        return reject_ended_transactions and has_ended(conn)
 
     def open_connection(conn: Connection) -> Effect[Connection, SqlError]:
         # The database may have ended the transaction itself (SQLite's
@@ -337,13 +349,14 @@ def make(
             span_attributes=tuple(span_attributes),
             acquire_connection=lambda restore: restore(tx_acquirer),
             begin=default_begin if begin is None else begin,
+            interruptible_begin=interruptible_begin,
             savepoint=begin_savepoint,
             release_savepoint=None
             if release is None
             else lambda conn, depth: cleanup(conn, release(name(depth))),
             commit=(lambda conn: control(conn, commit)) if isinstance(commit, str) else commit,
             on_commit_failure=on_commit_failure,
-            rollback=lambda conn: cleanup(conn, rollback),
+            rollback=roll_back,
             rollback_savepoint=lambda conn, depth: cleanup(conn, rollback_savepoint(name(depth))),
         )
     )

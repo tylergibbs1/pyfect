@@ -273,6 +273,10 @@ class TransactionOptions:
       scope closes with the transaction.
     - ``begin(conn, statement)``: start one (``statement`` is the
       ``BeginTransaction`` provided, if any)
+    - ``interruptible_begin``: an interrupt ends ``begin``, even before it
+      starts, and ``rollback`` runs. Only for a driver whose interrupted
+      statement returns once the connection can run another one or is
+      closed, with a ``rollback`` that takes both
     - ``savepoint`` / ``rollback_savepoint`` / ``release_savepoint``:
       nested levels (``release_savepoint`` is optional)
     - ``commit``, ``rollback``; ``on_commit_failure`` cleans up the
@@ -289,6 +293,7 @@ class TransactionOptions:
     rollback_savepoint: LevelControl
     release_savepoint: LevelControl | None = None
     on_commit_failure: Control | None = None
+    interruptible_begin: bool = False
 
 
 def _entering(
@@ -400,7 +405,7 @@ class WithTransaction:
 
         def run_on(conn: Connection) -> Effect[A, E | SqlError, R]:
             started = (
-                self._control("BEGIN", opts.begin(conn, fiber.get_ref(BeginTransaction)), span)
+                self._begin(conn, fiber.get_ref(BeginTransaction), restore, span)
                 if depth == 0
                 else self._control("SAVEPOINT", opts.savepoint(conn, depth), span)
             )
@@ -445,6 +450,18 @@ class WithTransaction:
         # The savepoint wait is interruptible; the savepoint and its cleanup are not.
         return restore(semaphore.with_permits(settled.uninterruptible()))
 
+    def _begin(
+        self, conn: Connection, statement: str | None, restore: Restore, span: Span
+    ) -> Effect[None, SqlError]:
+        opts = self._options
+        begin = opts.begin(conn, statement)
+        if not opts.interruptible_begin:
+            return self._control("BEGIN", begin, span)
+        # The server may have begun the transaction all the same.
+        return self._control("BEGIN", restore(begin), span).on_interrupt(
+            _Suspend(lambda: self._rollback(conn, span))
+        )
+
     def _end(
         self,
         conn: Connection,
@@ -463,7 +480,7 @@ class WithTransaction:
                 "ROLLBACK TO SAVEPOINT", opts.rollback_savepoint(conn, depth), span
             ).or_die()
         else:
-            end = control("ROLLBACK", opts.rollback(conn), span).or_die()
+            end = self._rollback(conn, span)
         release = opts.release_savepoint
         if depth > 0 and release is not None:
             release_effect = control("RELEASE SAVEPOINT", release(conn, depth), span).or_die()
@@ -472,6 +489,9 @@ class WithTransaction:
                 lambda _: _Succeed(None) if _has_ended(buffer.parent) else release_effect
             )
         return end
+
+    def _rollback(self, conn: Connection, span: Span) -> Effect[None]:
+        return self._control("ROLLBACK", self._options.rollback(conn), span).or_die()
 
     def _commit(self, conn: Connection, span: Span) -> Effect[None, SqlError]:
         commit = self._control("COMMIT", self._options.commit(conn), span)

@@ -43,6 +43,8 @@ import pytest
 pytest.importorskip("psycopg")
 
 from _gc_census import tracked_of
+from _pg_fake import FakePg, Reply, Then, respond
+from _pg_fake import error as error_response
 
 import pyfect as fx
 from pyfect import redacted, schedule, scope, testing
@@ -608,6 +610,58 @@ def test_preserves_a_completed_query_result_and_blocks_an_immediate_follow_up_af
     yield from fx.gen(body).ensuring(
         _released(cancel_gate).and_then(blocker.query("ROLLBACK")).ignore()
     )
+
+
+_CANCELED = error_response((("S", "ERROR"), ("V", "ERROR"), ("C", "57014"), ("M", "canceled")))
+
+
+@pytest.mark.parametrize(
+    ("ending", "cleanup", "sessions"),
+    [(respond("BEGIN"), [], 2), (Then(_CANCELED, seconds=0), ["ROLLBACK"], 1)],
+    ids=["succeeds despite the cancel", "cancelled"],
+)
+@testing.live
+def test_an_interrupt_ends_a_begin_the_server_has_not_answered(
+    ending: Reply, cleanup: list[str], sessions: int
+):
+    """PgPool unconfirmed cancellation / retires a session when BEGIN succeeds despite
+    cancellation
+
+    Adapted: the backend is ``FakePg``. (pyfect) A confirmed cancel keeps the session."""
+    begun, cancelled = threading.Event(), threading.Event()
+    statements: list[str] = []
+
+    def answer(sql: str) -> Reply:
+        statements.append(sql)
+        if sql != "BEGIN":
+            return respond(sql)
+        begun.set()
+        # Answers in the end without a cancel too, so a BEGIN no interrupt reaches fails the
+        # test instead of hanging it.
+        return ending if cancelled.wait(3) else respond(sql)
+
+    with FakePg(answer, on_cancel=cancelled.set) as server:
+        config = pg.PgPoolConfig(
+            host="127.0.0.1",
+            port=server.port,
+            username="test",
+            database="test",
+            ssl=False,
+            max_connections=1,
+        )
+        sql = yield from pg.make(config).pipe(fx.provide(fx.reactivity.layer))
+        transaction = yield from sql.with_transaction(
+            fx.sync(lambda: statements.append("body"))
+        ).fork()
+        yield from _wait_for(begun)
+        yield from transaction.interrupt()
+        ex = yield from transaction.await_exit()
+        assert cancelled.is_set()
+        assert isinstance(ex, Failure)
+        assert ex.cause.has_interrupts_only
+        assert statements == ["BEGIN", *cleanup]
+        assert (yield from sql("SELECT 1")) == [{"value": "1"}]
+        assert server.connections == sessions
 
 
 @testing.live
