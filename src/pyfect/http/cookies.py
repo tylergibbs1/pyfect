@@ -25,12 +25,13 @@ from typing import Literal, TypedDict, Unpack, final
 from urllib.parse import quote, unquote
 
 from pyfect import _js_date as js_date
-from pyfect._digits import parse_signed_digits
+from pyfect._digits import is_digits, parse_digits
 from pyfect._js import text_encode, trim
 from pyfect.date_time._epoch import to_epoch_millis
+from pyfect.duration import Duration, from_input_unsafe
 from pyfect.duration import Input as DurationInput
-from pyfect.duration import from_input_unsafe
 from pyfect.duration import seconds as duration_seconds
+from pyfect.duration import zero as duration_zero
 from pyfect.errors import TaggedError
 from pyfect.http import url as _url
 from pyfect.http.headers import format_http_date
@@ -229,6 +230,20 @@ def serialize_cookie(cookie: Cookie) -> str:
     return out
 
 
+def _parse_max_age(value: str) -> Duration | None:
+    """RFC 6265 section 5.2.2: an optional ``-``, then digits. Past what a float
+    holds, a cookie that outlives every date has no ``Max-Age``, and one that
+    has expired has ``0``."""
+    negative = value.startswith("-")
+    digits = value[1:] if negative else value
+    if not is_digits(digits):
+        return None
+    seconds = parse_digits(digits)
+    if seconds is None or seconds > _MAX_SECONDS:
+        return duration_zero if negative else None
+    return duration_seconds(-seconds if negative else seconds)
+
+
 def _parse_set_cookie(header: str) -> Cookie | None:  # noqa: PLR0912
     parts = [trimmed for p in header.split(";") if (trimmed := trim(p))]
     if not parts:
@@ -253,12 +268,9 @@ def _parse_set_cookie(header: str) -> Cookie | None:  # noqa: PLR0912
                 if date is not None:
                     options["expires"] = date
             case "max-age" if attribute is not None:
-                # RFC 6265 section 5.2.2: an optional "-", then digits.
-                plus = attribute.startswith("+")
-                seconds = None if plus else parse_signed_digits(attribute)
-                # Past what a float holds the attribute is ignored.
-                if seconds is not None and abs(seconds) <= _MAX_SECONDS:
-                    options["max_age"] = duration_seconds(seconds)
+                max_age = _parse_max_age(attribute)
+                if max_age is not None:
+                    options["max_age"] = max_age
             case "path" if attribute is not None and attribute.startswith("/"):
                 options["path"] = attribute
             case "priority" if attribute is not None and attribute.lower() in (
@@ -589,17 +601,10 @@ def _default_path(pathname: str) -> str:
     return "/" if index <= 0 else pathname[:index]
 
 
-_MAX_DATE_MILLIS = 8_640_000_000_000_000
-"""JavaScript's ``Date`` range; past it ``new Date(...)`` is invalid."""
-
-
 def _expiry(now: float, max_age: DurationInput) -> datetime:
-    """``now`` plus ``max_age`` as an ``expires``: clamped to what ``datetime``
-    holds, and expired outright past JavaScript's ``Date`` range (Effect
-    stores an invalid ``Date`` there, which is never sent)."""
+    """``now`` plus ``max_age`` as an ``expires``: past what ``datetime`` holds,
+    the latest time or an expired one."""
     at = now + from_input_unsafe(max_age).to_millis()
-    if abs(at) > _MAX_DATE_MILLIS:
-        return _EPOCH
     try:
         return _EPOCH + timedelta(milliseconds=at)
     except OverflowError:
