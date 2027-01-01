@@ -1708,4 +1708,79 @@ def test_refresh_over_a_cached_value_keeps_it_readable_and_does_not_lose_invalid
 
     assert (yield from first.join()) == 1
     assert (yield from second.join()) == 2
+    assert (yield from cache.get("k")) == 2
     assert lookup.count == 2
+
+
+def _forget(cache: fx.Cache[str, int, str]) -> fx.Effect[object]:
+    return cache.invalidate("k")
+
+
+def _forget_when(cache: fx.Cache[str, int, str]) -> fx.Effect[object]:
+    return cache.invalidate_when("k", lambda _: True)
+
+
+def _forget_all(cache: fx.Cache[str, int, str]) -> fx.Effect[object]:
+    return cache.invalidate_all()
+
+
+@pytest.mark.parametrize(
+    "invalidate",
+    [
+        pytest.param(_forget, id="invalidate"),
+        pytest.param(_forget_when, id="invalidate_when"),
+        pytest.param(_forget_all, id="invalidate_all"),
+    ],
+)
+@testing.effect
+def test_invalidating_stops_only_earlier_refreshes_from_updating_the_cache(
+    invalidate: Callable[[fx.Cache[str, int, str]], fx.Effect[object]],
+):
+    """%s stops only earlier refreshes from updating the cache"""
+    lookups: list[fx.Deferred[int, str]] = []
+
+    def lookup(_key: str) -> fx.Effect[int, str]:
+        result = fx.Deferred[int, str]()
+        lookups.append(result)
+        return result.wait()
+
+    def ttl(ex: fx.Exit[int, str], _key: str) -> Duration:
+        return zero if isinstance(ex, fx.Failure) else _HOUR
+
+    cache = yield from fx.Cache.make(lookup, capacity=1, time_to_live=ttl)
+    refresh = cache.refresh("k").fork(start_immediately=True)
+
+    yield from cache.set("k", 0)
+    first = yield from refresh
+    second = yield from refresh
+    yield from invalidate(cache)
+    yield from lookups[0].succeed(1)
+    assert (yield from first.join()) == 1
+    assert not (yield from cache.has("k"))
+
+    yield from cache.set("k", 2)
+    third = yield from refresh
+    yield from lookups[1].fail("zero TTL")
+    assert (yield from second.await_exit()) == exit.fail("zero TTL")
+    assert (yield from cache.get_success("k")) == fx.Some(2)
+
+    yield from lookups[2].succeed(3)
+    yield from third.join()
+    assert (yield from cache.get("k")) == 3
+
+
+@testing.effect
+def test_invalidate_stops_a_refresh_from_restoring_an_evicted_key():
+    """invalidate stops a refresh from restoring an evicted key"""
+    lookup = yield from _gated_lookup()
+    cache = yield from fx.Cache[str, int].make(lookup, capacity=1)
+
+    yield from cache.set("a", 0)
+    refresh = yield from cache.refresh("a").fork()
+    yield from lookup.started.wait()
+    yield from cache.set("b", 99)
+    yield from cache.invalidate("a")
+    yield from lookup.gate.succeed(None)
+
+    yield from refresh.join()
+    assert (yield from cache.keys()) == ["b"]

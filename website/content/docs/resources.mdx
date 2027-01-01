@@ -57,8 +57,9 @@ so a lookup may resume fibers that read the cache.
 <include meta='title="cache.py"'>../../snippets/resources/cache.py</include>
 
 A `refresh` keeps serving the cached value while the new lookup runs, then replaces it with
-the outcome, a failure too. A refresh of a key the cache doesn't hold is cached before its
-lookup starts, so a `get` made meanwhile joins it instead of looking up again.
+the outcome, a failure too. If the key is invalidated meanwhile, whoever called `refresh` still
+gets the outcome but the cache doesn't keep it. A refresh of a key the cache doesn't hold is
+cached before its lookup starts, so a `get` made meanwhile joins it instead of looking up again.
 
 `ScopedCache` is the same for lookups that hold resources: each entry's resources are
 released when it leaves the cache. As in Effect, a few things follow from that:

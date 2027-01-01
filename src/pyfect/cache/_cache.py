@@ -45,7 +45,15 @@ _VOID: Final[Effect[None]] = _Succeed(None)
 class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never]:
     """Make one with ``Cache.make(lookup, capacity=...)``."""
 
-    __slots__ = ("_capacity", "_context", "_entries", "_lock", "_lookup", "_time_to_live")
+    __slots__ = (
+        "_capacity",
+        "_context",
+        "_entries",
+        "_lock",
+        "_lookup",
+        "_refreshing",
+        "_time_to_live",
+    )
 
     def __init__(
         self,
@@ -60,6 +68,10 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
         self._time_to_live = time_to_live
         # Least recently used first.
         self._entries: dict[K, _Entry[A, E]] = {}
+        # The running refreshes of keys that were cached when they started.
+        # Kept apart from the entries: a refresh still caches its value after
+        # its key was evicted, but not after it was invalidated.
+        self._refreshing: dict[K, set[_Entry[A, E]]] = {}
         # Runs on other threads share a cache: the entries and their waiter
         # counts change holding this; no lookup starts while it is held.
         self._lock = threading.Lock()
@@ -187,13 +199,20 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
         return _WithFiber(body)
 
     def invalidate(self, key: K) -> Effect[None]:
-        """Forget ``key``. A lookup in progress goes on for its waiters."""
-        return _Sync(lambda: self._discard(key))
+        """Forget ``key``. A lookup or refresh in progress goes on for its
+        waiters and leaves the cache as it is."""
+
+        def forget() -> None:
+            with self._lock:
+                self._entries.pop(key, None)
+                self._refreshing.pop(key, None)
+
+        return _Sync(forget)
 
     def invalidate_when(self, key: K, predicate: Callable[[A], bool]) -> Effect[bool]:
-        """Forget ``key`` if its value (waited for if still being looked up)
-        passes ``predicate``. ``False`` if it did not, if the lookup failed,
-        or if the entry was replaced meanwhile."""
+        """Forget ``key``, as ``invalidate`` does, if its value (waited for if
+        still being looked up) passes ``predicate``. ``False`` if it did not,
+        if the lookup failed, or if the entry was replaced meanwhile."""
 
         def body(fiber: Fiber[Any, Any]) -> Effect[bool]:
             with self._lock:
@@ -208,6 +227,7 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
                     if self._entries.get(key) is not entry:
                         return False
                     del self._entries[key]
+                    self._refreshing.pop(key, None)
                     return True
 
             return entry.await_joined(fiber).map(check).catch_cause(lambda _: _Succeed(False))
@@ -217,15 +237,17 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
     def refresh(self, key: K) -> Effect[A, E, R]:
         """Look ``key`` up again. A cached value keeps serving ``get`` until
         the new lookup succeeds or fails, and then its outcome replaces it,
-        a failure too; a missing key is cached at once, as ``get`` would."""
+        a failure too, unless the key was invalidated meanwhile; a missing
+        key is cached at once, as ``get`` would."""
         return _WithFiber(lambda fiber: self._refresh(fiber, key))
 
     def invalidate_all(self) -> Effect[None]:
-        """Forget every key."""
+        """Forget every key, as ``invalidate`` does."""
 
         def clear() -> None:
             with self._lock:
                 self._entries.clear()
+                self._refreshing.clear()
 
         return _Sync(clear)
 
@@ -285,7 +307,9 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
         with self._lock:
             existing = self._find(fiber, key, touch=False) is not None
             entry = self._entry(fiber, key)
-            if not existing:
+            if existing:
+                self._refreshing.setdefault(key, set()).add(entry)
+            else:
                 self._entries[key] = entry
                 self._evict_overflow()
         return self._run_lookup(fiber, key, entry, existing=existing)
@@ -318,6 +342,8 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
         def observe(_ex: Exit[A, E]) -> None:
             with self._lock:
                 entry.release = None  # no longer abandoned by its waiters leaving
+                if existing and not self._finish_refresh(key, entry):
+                    return
                 ttl = entry.time_to_live
                 if ttl is None:
                     self._remove(key, entry)
@@ -388,6 +414,17 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
                 else:
                     live.append((key, entry))
         return live
+
+    def _finish_refresh(self, key: K, entry: _Entry[A, E]) -> bool:
+        """``False`` when ``key`` was invalidated after the refresh started.
+        Call holding the lock."""
+        refreshing = self._refreshing.get(key)
+        if refreshing is None or entry not in refreshing:
+            return False
+        refreshing.remove(entry)
+        if not refreshing:
+            del self._refreshing[key]
+        return True
 
     def _discard(self, key: K) -> None:
         with self._lock:
