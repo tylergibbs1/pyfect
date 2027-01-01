@@ -7,13 +7,15 @@ silent, and its retry finds the connection's error rather than a fresh connectio
 the pinger starts a few milliseconds after the request's timer through scheduling; pyfect
 makes the client in the same millisecond, so the two tied.)
 
-Reconnects leave the ticks where they are, as in Effect, whose pinger ticks on from when it
-started: two clients made together are declared silent together however long each takes to
-reconnect, so a health check pinging two unreachable runners marks both in one round.
+Reconnects leave the ticks where they are, as Effect's did until Effect-TS/effect#12202: two
+clients made together are declared silent together however long each takes to reconnect, so a
+health check pinging two unreachable runners marks both in one round. (Effect's ticks now start
+with each connection attempt.)
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from pyfect import clock, effect, testing
@@ -135,3 +137,38 @@ def test_a_slow_reconnect_leaves_the_ping_ticks_where_they_were():
     assert (yield from received.size()) == 1
     second = yield from received.take()
     assert second["_tag"] == "ClientProtocolError"
+
+
+def _stalled_then_answering_socket(frames: Queue[str]) -> Any:
+    """A socket whose first connection takes no write, like one whose peer stopped reading, and
+    whose later ones answer every write with a ``Pong``."""
+    connections: list[None] = []
+
+    def open_reader() -> Reader:
+        connections.append(None)
+        return Reader(frames.take().map(lambda frame: (frame,)))
+
+    def write(_data: Any) -> Effect[None]:
+        if len(connections) == 1:
+            return effect.never
+        return frames.offer(json.dumps({"_tag": "Pong"})).as_void()
+
+    return socket_make(
+        effect.sync(open_reader), effect.succeed(Writer(write, lambda chunks: write(chunks[0])))
+    )
+
+
+@testing.effect
+def test_a_ping_stalled_on_a_lost_connection_does_not_hold_up_the_next_ones_pings():
+    frames = yield from Queue[str].unbounded()
+    _protocol_service, received = yield from _protocol(_stalled_then_answering_socket(frames))
+    yield from _settle()
+    yield from testing.adjust("10 seconds")
+    yield from _settle()
+    assert (yield from received.size()) == 1
+    # Reconnects 500 ms later. That connection's pings are written and answered.
+    yield from testing.adjust("500 millis")
+    yield from _settle()
+    yield from testing.adjust("30 seconds")
+    yield from _settle()
+    assert (yield from received.size()) == 1

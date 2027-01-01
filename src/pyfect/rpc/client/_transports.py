@@ -8,6 +8,7 @@ from typing import Any, Never, Self, cast
 
 from pyfect import schedule
 from pyfect._core import Effect
+from pyfect._fiber import Fiber
 from pyfect._service_copy import replaced
 from pyfect.cause import Cause
 from pyfect.clock import Clock
@@ -111,16 +112,28 @@ def default_retry_policy() -> Schedule[Any, Any, Never, Never]:
 class _Pinger:
     """Ticks from when the protocol is made (a socket that never opens is dropped as silent)
     and again from the first open, so a connection is silent no sooner than two intervals
-    after it opened. Reconnects leave the ticks where they are, as in Effect, so clients made
-    together are declared silent together however long each takes to reconnect."""
+    after it opened. Reconnects leave the ticks where they are, so clients made together are
+    declared silent together however long each takes to reconnect."""
 
-    __slots__ = ("_awaiting", "_clock", "_first_open", "_last_seen", "_timeout", "latch")
+    __slots__ = (
+        "_awaiting",
+        "_clock",
+        "_first_open",
+        "_last_seen",
+        "_open",
+        "_ping",
+        "_timeout",
+        "latch",
+    )
 
     def __init__(self, clock: Any, timeout: Duration) -> None:
         self._clock = clock
         self._timeout = nanos_or_infinite(timeout)
         self._last_seen = clock.monotonic_nanos_unsafe()
         self._awaiting = False
+        self._open = False
+        self._ping: Fiber[None, Never] | None = None
+        """The last ping's write."""
         self._first_open = Latch(False)
         self.latch = Latch(False)
 
@@ -130,6 +143,7 @@ class _Pinger:
 
         def restart() -> Effect[None]:
             self.on_frame()
+            self._open = True
             return self._first_open.open().as_void()
 
         return suspend(restart)
@@ -142,17 +156,33 @@ class _Pinger:
         self._last_seen = self._clock.monotonic_nanos_unsafe()
         self._awaiting = False
 
-    def reset(self) -> None:
-        self.on_frame()
-        self.latch.close_unsafe()
+    def reset(self) -> Effect[None]:
+        """A new connection attempt: a ping still being written to the last one ends."""
 
-    def tick(self, write_ping: Effect[None, Any]) -> Effect[None, Any]:
-        def body() -> Effect[None, Any]:
+        def restart() -> Effect[None]:
+            self.on_frame()
+            self._open = False
+            self.latch.close_unsafe()
+            ping, self._ping = self._ping, None
+            return _VOID if ping is None else ping.interrupt()
+
+        return suspend(restart)
+
+    def tick(self, write_ping: Effect[None, Any]) -> Effect[None]:
+        def written(ping: Fiber[None, Never]) -> None:
+            self._ping = ping
+
+        def body() -> Effect[None]:
+            writing = self._ping is not None and self._ping.poll_unsafe() is None
             elapsed = self._clock.monotonic_nanos_unsafe() - self._last_seen
-            if self._awaiting and elapsed > self._timeout:
+            # A write still waiting for the socket to open is not silence.
+            if self._awaiting and (self._open or not writing) and elapsed > self._timeout:
                 return self.latch.open().as_void()
             self._awaiting = True
-            return write_ping
+            if writing:
+                return _VOID
+            # Forked, as a stalled peer can block the write and must still time out.
+            return write_ping.ignore().fork(start_immediately=True).map(written)
 
         return suspend(body)
 
@@ -309,7 +339,6 @@ class _SocketClient:
 
         def body() -> Effect[Never, SocketError, Any]:
             self._parser = Receiver(self._serialization)
-            self._pinger.reset()
             connected: list[bool] = []
 
             @gen
@@ -338,7 +367,7 @@ class _SocketClient:
                     )
                 )
 
-            return timed_out
+            return self._pinger.reset().and_then(timed_out)
 
         connection = suspend(body)
         return connection if hooks is None else connection.ensuring(hooks.on_disconnect)
@@ -405,7 +434,7 @@ def make_protocol_socket(
             )
             # A peer without control messages answers no ping, so none is sent.
             if serialization.supports_control_messages:
-                ticks = pinger.tick(client.write_ping()).delay(interval).ignore().forever()
+                ticks = pinger.tick(client.write_ping()).delay(interval).forever()
                 yield from fork_scoped(pinger.ticking(ticks).interruptible())
             policy = resolved.retry_policy or default_retry_policy()
             connection = client.connection(socket, hooks).tap_cause(client.on_cause)

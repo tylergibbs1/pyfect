@@ -925,6 +925,33 @@ def test_runs_on_ping_timeout_only_when_a_ping_timeout_drops_the_socket():
 
 
 @testing.effect
+def test_times_out_a_stalled_ping_write_only_once_the_socket_is_open():
+    """RpcClient / times out a stalled ping write only once the socket is open"""
+    ping_timeouts: list[None] = []
+    socket = _socket(
+        effect.never,
+        lambda _data: effect.never,
+        reader=effect.succeed(Reader(effect.never)).delay("20 seconds"),
+    )
+    options = rpc_client.SocketOptions(
+        retry_policy=schedule.spaced("1 hour"),
+        on_ping_timeout=effect.sync(lambda: ping_timeouts.append(None)),
+    )
+    yield from (
+        rpc_client.make_protocol_socket(options)
+        .pipe(effect.provide_service(Socket, socket))
+        .pipe(fx.provide(rs.layer_ndjson))
+    )
+    yield from _settle()
+    yield from testing.adjust("29 seconds")
+    yield from _settle()
+    assert len(ping_timeouts) == 0
+    yield from testing.adjust("1 second")
+    yield from _settle()
+    assert len(ping_timeouts) == 1
+
+
+@testing.effect
 def test_does_not_run_on_ping_timeout_when_the_ping_timeout_fires_before_the_socket_opens():
     """RpcClient / does not run onPingTimeout when the ping timeout fires before the socket opens"""
     events: list[str] = []
