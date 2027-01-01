@@ -9,7 +9,14 @@ from typing import override
 
 from pyfect._core import Effect
 from pyfect.case import config_case
-from pyfect.config_provider._node import Node, Path, PathInput, SourceError, to_path
+from pyfect.config_provider._node import (
+    Node,
+    Path,
+    PathInput,
+    SourceError,
+    is_inferred,
+    to_path,
+)
 from pyfect.context import Reference
 from pyfect.effect import succeed
 
@@ -97,10 +104,16 @@ class _OrElse(ConfigProvider):
 
     @override
     def load(self, path: PathInput) -> Effect[Node | None, SourceError]:
-        second = self._second
-        return self._first.load(path).flat_map(
-            lambda node: second.load(path) if node is None else succeed(node)
-        )
+        def fall_back(node: Node | None) -> Effect[Node | None, SourceError]:
+            if node is None:
+                return self._second.load(path)
+            if not is_inferred(node):
+                return succeed(node)
+            return self._second.load(path).map(
+                lambda other: node if other is None or is_inferred(other) else other
+            )
+
+        return self._first.load(path).flat_map(fall_back)
 
     @override
     def map_input(self, f: Callable[[Path], PathInput]) -> ConfigProvider:

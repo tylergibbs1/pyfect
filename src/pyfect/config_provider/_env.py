@@ -26,12 +26,18 @@ def from_env_record(
     """A provider over ``env``; ``None`` values are skipped. A name is split
     on every ``_`` (``A__B`` has an empty middle segment), and a path also
     matches the name its segments join to, so ``("NODE_ENV",)`` and
-    ``("NODE", "ENV")`` both find ``NODE_ENV``. A path whose children are
-    all array indices (``A_0``, ``A_1``) is an ``Array``; one with other
-    children a ``Record``, holding the path's own value if it has one. An
-    empty value is absent unless ``preserve_empty_strings``. As in Effect,
-    the names are read when the provider is made and the values at each
-    lookup."""
+    ``("NODE", "ENV")`` both find ``NODE_ENV``, and ``("MY_APP",)`` and
+    ``("MY", "APP")`` both find the child ``HOST`` of ``MY_APP_HOST`` (the
+    first only while ``MY_APP`` has no value of its own). A path whose
+    children are all array indices (``A_0``, ``A_1``) is an ``Array``; one
+    with other children a ``Record``, holding the path's own value if it has
+    one. An empty value is absent unless ``preserve_empty_strings``. As in
+    Effect, the names are read when the provider is made and the values at
+    each lookup.
+
+    A child key found this way never holds a ``_``: a record schema at
+    ``("MY_APP",)`` sees the key ``API`` for ``MY_APP_API_KEY``. Declare
+    ``API_KEY`` in a struct to read it."""
     trie = _trie(env)
     return make(lambda path: succeed(_node_at(trie, env, path, preserve_empty_strings)))
 
@@ -88,19 +94,26 @@ def _trie(env: Mapping[str, str | None]) -> _Trie:
 def _node_at(
     trie: _Trie, env: Mapping[str, str | None], path: Path, preserve_empty_strings: bool
 ) -> Node | None:
-    leaf = env.get("_".join(str(seg) for seg in path))
+    segments = [str(seg) for seg in path]
+    name = "_".join(segments)
+    leaf = env.get(name)
     if leaf == "" and not preserve_empty_strings:
         leaf = None
-    node: _Trie | None = trie
-    for seg in path:
-        node = node.get(str(seg))
-        if node is None:
-            break
-    if not node:
+    children = _children(trie, segments)
+    inferred = not children and leaf is None
+    if inferred:
+        children = _children(trie, name.split("_"))
+    if not children:
         return None if leaf is None else Value(leaf)
-    if all(_is_index(child) for child in node):
-        return Array(max(int(child) for child in node) + 1, leaf)
-    return Record(Keys(node), leaf)
+    if all(_is_index(child) for child in children):
+        return Array(max(int(child) for child in children) + 1, leaf, inferred)
+    return Record(Keys(children), leaf, inferred)
+
+
+def _children(trie: _Trie, segments: list[str]) -> _Trie:
+    for segment in segments:
+        trie = trie.get(segment, {})
+    return trie
 
 
 def _is_index(key: str) -> bool:

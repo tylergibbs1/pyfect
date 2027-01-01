@@ -23,6 +23,13 @@ later is not seen unless you install a fresh `config_provider.from_env()`. Insta
 `config_provider.layer`. `nested` reads a config under a prefix, and `config.redacted` keeps a
 secret out of logs and error messages.
 
+In the environment, a nested key is joined to its parents with `_`:
+`config.schema(S.Struct(App), "MY_APP")` reads `MY_APP_HOST` and `MY_APP_API_KEY` for the keys
+`HOST` and `API_KEY`, and a list reads `MY_LIST_0`, `MY_LIST_1`. If only some of a struct's required
+variables are set, it fails naming the first missing one, even if it has a default. A record schema
+finds its keys by splitting names on `_`, so it sees `API`, not `API_KEY`: declare such a key in a
+struct.
+
 <include meta='title="sources.py"'>../../snippets/config/sources.py</include>
 
 Constructors: `string`, `integer`, `number`, `boolean`, `port`, `url`, `duration`, `literal`,

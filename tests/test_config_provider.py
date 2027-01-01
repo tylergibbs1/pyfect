@@ -5,13 +5,15 @@ Effect under Node where Effect has the same case)."""
 import math
 import os
 from pathlib import Path
-from typing import Never
+from typing import Never, NotRequired, TypedDict
 
 import pytest
 
 import pyfect as fx
+from pyfect import config, layer
 from pyfect import config_provider as cp
-from pyfect import layer
+from pyfect import schema as S
+from pyfect.config import Config
 from pyfect.config_provider import Array, Record, SourceError, Value
 from pyfect.platform_error import BadResource, NotFound
 
@@ -288,6 +290,64 @@ def test_from_env_record_reads_its_names_when_made_and_its_values_at_each_lookup
     assert _load(provider, ["A", "C"]) == fx.Ok(Value("2"))
     assert _load(provider, ["X"]) == fx.Ok(Value("3"))
     assert _load(provider, ["X", "Y"]) == fx.Ok(Value("4"))
+
+
+# --- variables whose names only continue the one a config reads ---------------------
+
+
+class _Pool(TypedDict):
+    MAX: float
+
+
+class _Service(TypedDict):
+    PORT: float
+    DATABASE_URL: NotRequired[str]
+    DB_POOL: NotRequired[_Pool]
+
+
+def _read(cfg: Config[object], provider: cp.ConfigProvider) -> object:
+    return fx.run_blocking(cfg.parse(provider).result())
+
+
+def test_an_optional_struct_under_a_name_with_an_underscore_is_read():
+    provider = cp.from_env(env={"PORT": "1", "DB_POOL_MAX": "5"})
+
+    assert _read(config.schema(S.Struct(_Service)), provider) == fx.Ok(
+        {"PORT": 1, "DB_POOL": {"MAX": 5}}
+    )
+
+
+def test_an_optional_key_stays_absent_when_only_longer_unrelated_names_are_set():
+    provider = cp.from_env(
+        env={"PORT": "1", "DATABASE_URL_REPLICA": "replica", "DB_POOL_DOCS": "a page"}
+    )
+
+    assert _read(config.schema(S.Struct(_Service)), provider) == fx.Ok({"PORT": 1})
+
+
+def test_a_struct_takes_its_default_when_only_unrelated_names_are_set():
+    cfg = config.schema(S.Struct(_Pool), "DB_POOL").with_default({"MAX": 10})
+
+    assert _read(cfg, cp.from_env(env={"DB_POOL_DOCS": "a page"})) == fx.Ok({"MAX": 10})
+
+
+def test_dict_of_reads_its_string_or_default_next_to_a_longer_name():
+    no_flags: dict[str, str] = {}
+    cfg = config.dict_of(S.String, "FEATURE_FLAGS").with_default(no_flags)
+
+    unset = cp.from_env(env={"FEATURE_FLAGS_URL": "flags.test"})
+    assert _read(cfg, unset) == fx.Ok(no_flags)
+    both = cp.from_env(env={"FEATURE_FLAGS": "a=1", "FEATURE_FLAGS_URL": "flags.test"})
+    assert _read(cfg, both) == fx.Ok({"a": "1"})
+
+
+def test_or_else_prefers_a_record_of_the_fallback_to_names_that_only_continue_the_path():
+    file = cp.from_unknown({"MY_APP": {"HOST": "file", "PORT": "80"}})
+    provider = cp.from_env(env={"MY_APP_HOST": "env"}).or_else(file)
+
+    assert _read(config.schema(S.Record(S.String, S.String), "MY_APP"), provider) == fx.Ok(
+        {"HOST": "env", "PORT": "80"}
+    )
 
 
 @pytest.mark.parametrize(

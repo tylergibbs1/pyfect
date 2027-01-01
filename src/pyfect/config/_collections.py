@@ -24,6 +24,7 @@ from pyfect.config._error import ConfigError
 from pyfect.config._leaf import EXPECTED_STRING, at, composite, expected, load
 from pyfect.config._schema import schema
 from pyfect.config_provider import Array, ConfigProvider, Node, Path, Record, Value, make
+from pyfect.config_provider._node import is_inferred
 from pyfect.effect import fail, fail_cause, succeed
 from pyfect.result import Err, Ok, Result
 from pyfect.schema import Codec, SchemaError, is_schema
@@ -79,11 +80,16 @@ def dict_of[A](
     read as ``schema(value)``): from a record node (its keys that hold
     something), else from a separated string (``"a=1,b=2"``; a pair with
     no separator or an empty key is skipped, and one with an empty value
-    unless ``keep_empty_values``; ``trim`` trims keys and values first)."""
+    unless ``keep_empty_values``; ``trim`` trims keys and values first).
+
+    In the environment, ``dict_of(S.String, "MY_FLAGS")`` reads only the
+    string: ``MY_FLAGS_URL`` need not be one of its entries. Use
+    ``schema(S.Record(S.String, S.String), "MY_FLAGS")`` to read each
+    ``MY_FLAGS_*`` as an entry."""
     value = _as_config(value, "value")
 
     def from_record(provider: ConfigProvider, path: Path, node: Node | None) -> Effect[Any, Any]:
-        if not isinstance(node, Record):
+        if not isinstance(node, Record) or is_inferred(node):
             return succeed(Err(at(path, expected("object"))))
         children = _load_children(provider, [(*path, k) for k in node.keys])
         return children.flat_map(lambda items: _read_present(value, provider, items))
@@ -99,7 +105,9 @@ def dict_of[A](
         return _read_pieces(value, [((*path, k), pairs[k]) for k in keys]).map(_keyed(keys))
 
     def has_input(node: Node | None) -> bool:
-        return isinstance(node, Record) or (node is not None and node.value is not None)
+        if isinstance(node, Record) and not is_inferred(node):
+            return True
+        return node is not None and node.value is not None
 
     return _container(name, (from_record, from_string), has_input, _as_dict)
 
