@@ -10,12 +10,11 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Never, Protocol, cast
 
 from pyfect._all import all as all_effects
 from pyfect._core import Effect
-from pyfect._fiber import Fiber
 from pyfect.ai._mcp import skills
 from pyfect.ai._mcp.invoke import (
     HIDDEN,
@@ -211,14 +210,21 @@ class _Completion:
 
 
 @dataclass(slots=True)
-class _PendingChange:
-    """A list change waiting for its window to end; later changes of the kind
-    join it, so its revision is the newest one."""
+class _Notification:
+    """A server notification. Later list changes of its kind join one still
+    waiting for its window to end, so its revision is the newest one's."""
 
+    method: str
     body: JsonObject
-    revision: int
-    origin: int | None
-    delivered: Deferred[None]
+    revision: int | None = None
+    origins: dict[int, Deferred[None]] = field(default_factory=dict[int, Deferred[None]])
+    """The clients whose requests made it, each with its copy's delivery."""
+
+    def delivery_to(self, origin: int | None) -> Effect[None]:
+        """What a request of client ``origin`` waits for (nothing outside one)."""
+        if origin is None:
+            return _VOID
+        return self.origins.setdefault(origin, Deferred[None]()).wait()
 
 
 @dataclass(slots=True)
@@ -305,7 +311,7 @@ class McpServerService:
         self._events = PubSub[Event](Atomic(None, None), "dropping")
         self._sources: list[_Source] = []
         self._revision = _Revision()
-        self._pending_changes: dict[str, _PendingChange] = {}
+        self._pending_changes: dict[str, _Notification] = {}
 
     # --- registrations -----------------------------------------------------------------
 
@@ -763,51 +769,63 @@ class McpServerService:
             request = yield from service_option(McpRequestContext)
             origin = None if request is None else request.value.client_id
             if method in _LIST_CHANGES:
-                return (yield from self._list_changed(method, body, origin))
-            return (yield from self._publish(method, body, None, origin))
+                # Whole once begun: later changes join it, so it must go out.
+                changed = suspend(lambda: self._list_changed(method, body, origin))
+                delivered = yield from changed.uninterruptible()
+            else:
+                notification = _Notification(method, body)
+                delivered = notification.delivery_to(origin)
+                yield from self._publish(notification)
+            return (yield from delivered)
 
         return run
 
-    def _list_changed(self, method: str, body: JsonObject, origin: int | None) -> Effect[None]:
+    def _list_changed(
+        self, method: str, body: JsonObject, origin: int | None
+    ) -> Effect[Effect[None]]:
+        """Queue a list change, giving its delivery to ``origin``."""
         self._revision.value += 1
-        revision = self._revision.value
-        joined = self._pending_changes.get(method)
-        if joined is not None:
-            joined.revision = revision
-            return _VOID
-        # Queued even with no client yet: one that initializes before it goes
-        # out has a newer revision, so it drops it.
-        change = _PendingChange(body, revision, origin, Deferred[None]())
-        self._pending_changes[method] = change
+        change = self._pending_changes.get(method)
+        queued: Effect[object] = _VOID
+        if change is None:
+            # Queued even with no client yet: one that initializes before it goes
+            # out has a newer revision, so it drops it.
+            change = self._pending_changes[method] = _Notification(method, body)
+            queued = self._flush(change).fork_daemon()
+        change.revision = self._revision.value
+        return queued.as_(change.delivery_to(origin))
 
-        @gen
-        def flush():
-            del self._pending_changes[method]
-            yield from self._publish(method, change.body, change.revision, change.origin)
-            yield from change.delivered.succeed(None)
+    def _flush(self, change: _Notification) -> Effect[None]:
+        def run() -> Effect[None]:
+            del self._pending_changes[change.method]
+            return self._publish(change)
 
-        forked = flush.fork_daemon().as_void()
-        return forked if origin is None else forked.and_then(change.delivered.wait())
+        return suspend(run)
 
-    def _publish(
-        self, method: str, body: JsonObject, revision: int | None, origin: int | None
-    ) -> Effect[None]:
+    def _publish(self, notification: _Notification) -> Effect[None]:
+        """Send it to every client that wants it. Each origin is released once
+        its client has its copy, or gets none."""
+        method, body = notification.method, notification.body
+        revision, origins = notification.revision, notification.origins
+
         @gen
         def run():
             if method in _SUBSCRIPTION_EVENTS:
                 yield from self._events.publish(Event(method, body, revision))
-            own: Fiber[None, Never] | None = None
             for peer in list(self._peers.values()):
+                delivery = peer.deliver(method, body, revision)
+                delivered = origins.pop(peer.client_id, None)
+                if delivered is not None:
+                    delivery = delivery.ensuring(delivered.succeed(None))
                 # On its own fiber, so one client that stopped reading holds up no other.
-                delivery = yield from peer.deliver(method, body, revision).fork_daemon(
-                    start_immediately=True
-                )
-                if peer.client_id == origin:
-                    own = delivery
-            if own is not None:
-                yield from own.await_exit()
+                yield from delivery.fork_daemon(start_immediately=True)
 
-        return run
+        @gen
+        def release():
+            for delivered in origins.values():
+                yield from delivered.succeed(None)
+
+        return run.ensuring(release)
 
     def notify_elicitation_complete(self, client_id: int, elicitation_id: str) -> Effect[None]:
         """Tell one client that its URL elicitation finished (a no-op when
