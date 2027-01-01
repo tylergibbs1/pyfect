@@ -11,7 +11,14 @@ from pyfect import exit as Exit
 from pyfect import testing
 from pyfect.latch import Latch
 
-from ._cluster_harness import WITHIN_TIMEOUT, ClusterDatabase, make
+from ._cluster_harness import (
+    WITHIN_TIMEOUT,
+    Cluster,
+    ClusterDatabase,
+    ClusterRunner,
+    address_key,
+    make,
+)
 from .test_cluster_integration_entity import (
     EntityRequest,
     StateEntity,
@@ -170,6 +177,55 @@ _SLOW_SQLITE = (
     "SELECT count(*) AS n FROM n"
 )
 _SLOW_PG = "SELECT pg_sleep(1.5)"
+
+
+@testing.live(timeout="1 minute")
+def test_assignments_are_stable_only_once_every_runner_gave_up_its_surplus(
+    cluster_db: ClusterDatabase,
+):
+    """A runner that has not yet heard of a new one holds its old, larger
+    share, and every shard has one owner all the while: a map that will
+    still change (the flake of "a slow statement ... costs no runner its
+    shards"). Each older runner has a shard group to itself, so the new one
+    is the only other owner a shard can move to."""
+
+    def body() -> Body:
+        cluster = yield from make(
+            cluster_db,
+            entities=standard_entities,
+            config={"available_shard_groups": ("default", "special"), "shards_per_group": 30},
+        )
+        [unaware] = yield from cluster.start(1, assigned_shard_groups=("default",))
+        [aware] = yield from cluster.start(1, assigned_shard_groups=("special",))
+        yield from cluster.wait_for_stable_assignments()
+        unaware.controller.reads.close_unsafe()
+        [joined] = yield from cluster.start(1, assigned_shard_groups=("default", "special"))
+        waiting = yield from cluster.wait_for_stable_assignments().fork(start_immediately=True)
+
+        def each_shard_has_one_owner() -> bool:
+            return all(_shards(cluster, runner) for runner in (unaware, aware, joined)) and all(
+                len(owners) == 1 for owners in cluster.assignment_map().values()
+            )
+
+        yield from cluster.wait_until(
+            "The new runner took no shard", fx.sync(each_shard_has_one_owner)
+        )
+        between = cluster.assignment_map()
+        yield from fx.sleep("600 millis")
+        assert cluster.assignment_map() == between
+        assert waiting.poll_unsafe() is None
+
+        unaware.controller.reads.open_unsafe()
+        stable = yield from waiting.join()
+        assert stable == cluster.assignment_map()
+        assert len(_shards(cluster, unaware)) < 30
+
+    yield from fx.scoped(fx.gen(body))
+
+
+def _shards(cluster: Cluster, runner: ClusterRunner) -> frozenset[str]:
+    owner = [address_key(runner.address)]
+    return frozenset(shard for shard, owners in cluster.assignment_map().items() if owners == owner)
 
 
 @testing.live

@@ -73,6 +73,7 @@ from pyfect.cluster.sharding import Sharding, ShardingService
 from pyfect.cluster.sharding_config import DEFAULTS, ShardingConfigService
 from pyfect.context import Context
 from pyfect.exit import Exit
+from pyfect.hash_ring import HashRing
 from pyfect.latch import Latch
 from pyfect.layer import Layer
 from pyfect.net.net_address import InetAddressV4
@@ -125,6 +126,7 @@ class ClusterRunner:
     address: RunnerAddress
     index: int
     shard_groups: tuple[str, ...]
+    shard_weight: int
     sharding: ShardingService
     scope: CloseableScope
     controller: _RunnerStorageController
@@ -353,7 +355,9 @@ class _RunnerStorageController:
     returns (Effect's ``holdShardLockCheck``).
 
     ``events`` (pyfect-only) records the shards each acquisition takes.
-    While ``failing_refreshes`` (pyfect-only), lock refreshes fail.
+    While ``failing_refreshes`` (pyfect-only), lock refreshes fail. While
+    ``reads`` (pyfect-only) is closed, reads of the runners wait, and the
+    runner works on with the ones it knows.
     ``after_heartbeat`` (pyfect-only) runs after each refresh that
     succeeds; ``probes`` counts the empty ones (liveness probes) that did."""
 
@@ -361,6 +365,7 @@ class _RunnerStorageController:
         self.gate = Latch(True)
         self.refresh_paused = Latch(False)
         self.sync_paused = Latch(False)
+        self.reads = Latch(True)
         self.mode: Literal["frozen", "killed", "running"] = "running"
         self.failing_refreshes = False
         self.held_shard: ShardId | None = None
@@ -411,7 +416,9 @@ class _RunnerStorageController:
 
         self.controlled = copy.replace(
             storage,
-            get_runners=fx.sync(read_started).and_then(
+            get_runners=fx.sync(read_started)
+            .and_then(self.reads.wait())
+            .and_then(
                 self._while_frozen(
                     self.sync_paused,
                     storage.get_runners.tap(lambda r: fx.sync(lambda: remember(r))),
@@ -874,6 +881,7 @@ class Cluster:
                 address=address,
                 index=index,
                 shard_groups=config.assigned_shard_groups,
+                shard_weight=config.runner_shard_weight,
                 sharding=built.get_unsafe(Sharding),
                 scope=scope,
                 controller=controller,
@@ -1120,6 +1128,22 @@ class Cluster:
                 ]
         return assignments
 
+    def settled_map(self) -> dict[str, list[str]]:
+        """The ``assignment_map`` the running runners move to: the share of
+        each that they all work out from the hash ring (pyfect-only)."""
+        settled: dict[str, list[str]] = {}
+        for group in self.config.available_shard_groups:
+            ring = HashRing[RunnerAddress]()
+            for r in self.runners:
+                if r.state() == "running" and group in r.shard_groups:
+                    ring.add(r.address, weight=r.shard_weight)
+            owners = ring.get_shards(self.config.shards_per_group)
+            for shard in range(1, self.config.shards_per_group + 1):
+                settled[str(ShardId(group=group, id=shard))] = (
+                    [] if owners is None else [address_key(owners[shard - 1])]
+                )
+        return settled
+
     def owners_of_shard(
         self, shard: ShardId, include_inactive: bool = False
     ) -> list[ClusterRunner]:
@@ -1192,20 +1216,24 @@ class Cluster:
         self, timeout: float = 15
     ) -> fx.Effect[dict[str, list[str]], Exception]:
         """Waits until every shard has one running owner, every running
-        runner owns one, and that held for three polls."""
-        previous = [""]
-        stable = [0]
+        runner owns one, and that held for three polls; and, unlike Effect's,
+        until each owns its share of the ``settled_map``. Between a runner's
+        join and the last older one giving up its surplus, each shard can have
+        one owner for longer than three polls."""
+        held = [0]
 
         def check() -> bool:
             current = self.assignment_map()
             owners = {owner for value in current.values() for owner in value}
-            complete = all(len(value) == 1 for value in current.values()) and all(
-                r.state() != "running" or address_key(r.address) in owners for r in self.runners
+            complete = (
+                all(len(value) == 1 for value in current.values())
+                and all(
+                    r.state() != "running" or address_key(r.address) in owners for r in self.runners
+                )
+                and current == self.settled_map()
             )
-            encoded = json.dumps(current, sort_keys=True) if complete else ""
-            stable[0] = stable[0] + 1 if encoded != "" and encoded == previous[0] else 0
-            previous[0] = encoded
-            return stable[0] >= 3
+            held[0] = held[0] + 1 if complete else 0
+            return held[0] > 3
 
         return self.wait_until(
             "Shard assignments did not stabilize before the deadline", fx.sync(check), timeout
