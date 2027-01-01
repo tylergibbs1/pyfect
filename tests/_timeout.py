@@ -4,6 +4,10 @@ A fiber parked forever (a lost wake-up, an uninterruptible wait) blocks
 ``run_blocking`` with no error. The alarm turns that into a failure with a
 traceback that shows where the test was stuck.
 
+The limit leaves out the time the test's thread waited for a CPU (Linux says how long): a
+stuck test waits for something else, or spins, while one that only computes on a busy machine
+may need twice the limit.
+
 An event loop running when the alarm fires would swallow ``pytest.fail``:
 asyncio runs callbacks catching every exception but ``KeyboardInterrupt`` and
 ``SystemExit``, and reports the rest to its exception handler, so a test
@@ -26,10 +30,12 @@ import threading
 import traceback
 from collections.abc import Generator
 from contextlib import contextmanager
+from time import monotonic  # the real one, whatever a test puts in its place
 from types import FrameType
 from typing import Any
 
 import pytest
+from _cpu_times import cpu_times
 from _native_stacks import capture, captured
 
 _AGAIN = 1.0
@@ -51,6 +57,20 @@ class _Hung(KeyboardInterrupt):
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addini("test_timeout", "Seconds a test may run before it fails as hung.", default="60")
+
+
+def _waited_for_a_cpu() -> float:
+    """Seconds this thread was ready to run with no CPU free (0 where nothing says)."""
+    thread = cpu_times([threading.current_thread()]).get(threading.get_ident())
+    return 0.0 if thread is None else thread.waited
+
+
+_suspended_for = 0.0
+
+
+def _own_time() -> float:
+    """A clock that stands still while this thread waits for a CPU or is ``suspended``."""
+    return monotonic() - _waited_for_a_cpu() - _suspended_for
 
 
 def _running_loop() -> asyncio.AbstractEventLoop | None:
@@ -95,11 +115,20 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, object, object]:
     stuck: str | None = None
     """Where the first ``_Hung`` found the test; a later one may land in its cleanup."""
     looks_left: int | None = None
+    began, waited_before = _own_time(), _waited_for_a_cpu()
 
     def on_alarm(signum: int, frame: FrameType | None) -> None:
         nonlocal fired, stuck, looks_left
         loop = _running_loop()
         if looks_left is None:
+            left = began + seconds - _own_time()
+            if left > seconds / 100:
+                signal.setitimer(signal.ITIMER_REAL, left)
+                return
+            waited = _waited_for_a_cpu() - waited_before
+            if waited > seconds / 100:
+                note = f"the test also waited {waited:.1f} s for a CPU, which its limit leaves out"
+                item.add_report_section("call", "time limit", note)
             capture(item)  # while the test is still stuck: the failure unwinds it
             looks_left = _LOOKS
         if loop is not None and stuck is None and looks_left and not _in_a_callback(frame):
@@ -133,13 +162,16 @@ def suspended() -> Generator[None]:
     with its own cause instead of as the first test that happened to ask for it. Off the main
     thread it does nothing: the alarm interrupts only the test on the main thread, which a
     start elsewhere is not part of (the docs snippets wait for one with ``_snippet_runs.Run``)."""
+    global _suspended_for  # noqa: PLW0603
     if threading.current_thread() is not threading.main_thread():
         yield
         return
     remaining, _ = signal.setitimer(signal.ITIMER_REAL, 0)
+    began = _own_time()
     try:
         yield
     finally:
+        _suspended_for += _own_time() - began
         if remaining:
             signal.setitimer(signal.ITIMER_REAL, remaining)
 
