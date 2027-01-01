@@ -7,7 +7,7 @@ structured-output codec transformer (``to_codec_anthropic``, ...)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,7 +17,12 @@ from pyfect._core import Effect
 from pyfect.ai import _provider as P
 from pyfect.ai import language_model as lm
 from pyfect.ai import tool as T
-from pyfect.ai.ai_error import AiError, ToolNotFoundError, UnsupportedSchemaError
+from pyfect.ai.ai_error import (
+    AiError,
+    ToolNotFoundError,
+    ToolParameterValidationError,
+    UnsupportedSchemaError,
+)
 from pyfect.json_schema import JsonSchema
 
 
@@ -91,6 +96,36 @@ def tool_json_schema(
     if require_object and schema.get("type") != "object" and not raw:
         raise error(f'expected a JSON Schema with type "object", received {P.dumps(schema)}')
     return schema
+
+
+def parse_params(
+    module: str,
+    method: str,
+    tool_name: str,
+    text: str,
+    *,
+    validation: lm.ToolCallValidation,
+    decode: Callable[[object], Effect[object, AiError, Any]],
+) -> Effect[object, AiError, Any]:
+    """The arguments a model wrote for a tool call, parsed and then decoded
+    with ``decode``. A call the provider runs is always checked: its
+    ``validation`` is ``"strict"``."""
+    try:
+        params = T.unsafe_secure_json_parse(text)
+    except ValueError as cause:
+        description = f"Failed to securely JSON parse tool parameters: {cause}"
+        reason = ToolParameterValidationError(tool_name=tool_name, description=description)
+        error = AiError(module=module, method=method, reason=reason)
+        return malformed_params(text, error, validation)
+    return decode(params)
+
+
+def malformed_params(
+    text: str, error: AiError, validation: lm.ToolCallValidation
+) -> Effect[object, AiError]:
+    """The parameters of a call whose arguments, ``text``, are not valid JSON:
+    with deferred validation the text as it is, for the caller to handle."""
+    return fx.succeed(text) if validation == "deferred" else fx.fail(error)
 
 
 def transform_params(
@@ -168,3 +203,16 @@ class StrictTools:
         if tool is not None and not self.is_strict(tool):
             return fx.succeed(params)
         return transform_params(module, options, tool_name, params, transformer=self.transformer)
+
+    def call_params(
+        self, module: str, method: str, options: lm.ProviderOptions, tool_name: str, text: str
+    ) -> Effect[object, AiError, Any]:
+        """A function call's arguments, parsed and then decoded by ``transform_params``."""
+        return parse_params(
+            module,
+            method,
+            tool_name,
+            text,
+            validation=options.tool_call_validation,
+            decode=lambda params: self.transform_params(module, options, tool_name, params),
+        )

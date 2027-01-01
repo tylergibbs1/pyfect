@@ -102,8 +102,9 @@ type ToolChoice = Literal["auto", "none", "required"] | ToolChoiceTool | ToolCho
 type ToolCallValidation = Literal["strict", "deferred"]
 """How tool calls are checked with ``disable_tool_call_resolution``:
 ``"strict"`` decodes each against its tool; ``"deferred"`` returns them as
-the provider sent them, calls to tools outside the toolkit included (a
-provider-executed call is still checked)."""
+the provider sent them, calls to tools outside the toolkit included and
+arguments that are not valid JSON as their text (a provider-executed call is
+still checked)."""
 
 
 @dataclass(frozen=True)

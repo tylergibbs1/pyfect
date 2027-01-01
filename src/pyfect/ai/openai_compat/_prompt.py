@@ -162,7 +162,7 @@ def _assistant(message: Pr.AssistantMessage, names: NameMapper) -> Block | None:
                 "type": "function",
                 "function": {
                     "name": names.get_provider_name(part.name),
-                    "arguments": P.dumps(part.params),
+                    "arguments": P.dumps(P.tool_call_input(part.params)),
                 },
             }
             extra = compat_options(part.options).get("extraContent")

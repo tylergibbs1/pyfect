@@ -22,7 +22,7 @@ from pyfect.ai import language_model as lm
 from pyfect.ai.ai_error import AiError
 from pyfect.ai.id_generator import Service as IdService
 from pyfect.ai.openai import _schema as W
-from pyfect.ai.openai._prompt import KEY
+from pyfect.ai.openai._prompt import KEY, MODULE
 from pyfect.ai.openai._response import (
     Gen,
     Part,
@@ -30,7 +30,6 @@ from pyfect.ai.openai._response import (
     encrypted_metadata,
     escape_json_delta,
     finish,
-    function_params,
     has_application_call,
     item_metadata,
     mcp_call,
@@ -215,8 +214,8 @@ class _Stream:
         call = self.tool_calls.get(event["output_index"])
         if call is None or call.function_emitted is not False:
             return []
-        params = yield from function_params(
-            self.options, self.strict, call.name, event["arguments"], "makeStreamResponse"
+        params = yield from self.strict.call_params(
+            MODULE, "makeStreamResponse", self.options, call.name, event["arguments"]
         )
         call.function_emitted = True
         return [
@@ -580,8 +579,8 @@ def _done_function(state: _Stream, index: int, item: Any) -> Gen[list[Part]]:
     if call is not None and call.function_emitted:
         return []
     name = item["name"]
-    params = yield from function_params(
-        state.options, state.strict, name, item["arguments"], "makeStreamResponse"
+    params = yield from state.strict.call_params(
+        MODULE, "makeStreamResponse", state.options, name, item["arguments"]
     )
     return [
         {"type": "tool-params-end", "id": item["call_id"]},

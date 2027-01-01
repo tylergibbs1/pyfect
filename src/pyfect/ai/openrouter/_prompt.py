@@ -217,7 +217,7 @@ def _assistant(message: Pr.AssistantMessage, tracker: ReasoningDetailsTracker) -
         elif isinstance(part, Pr.ReasoningPart):
             reasoning += part.text
         elif isinstance(part, Pr.ToolCallPart):
-            function = {"name": part.name, "arguments": P.dumps(part.params)}
+            function = {"name": part.name, "arguments": P.dumps(P.tool_call_input(part.params))}
             calls.append({"type": "function", "id": part.id, "function": function})
     candidates = _details(options(message).get("reasoningDetails"))
     if candidates is None:

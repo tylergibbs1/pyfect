@@ -204,6 +204,13 @@ def tool_result_text(part: Prompt.ToolResultPart) -> str:
     return part.result if isinstance(part.result, str) else dumps(part.result)
 
 
+def tool_call_input(params: object) -> object:
+    """A tool call's parameters as they are sent back. Providers take only a
+    JSON object, so the text of malformed arguments (which deferred
+    validation returns) is wrapped in one."""
+    return {"INVALID_JSON": params} if isinstance(params, str) else params
+
+
 def with_redacted_headers[A, E, R](
     names: tuple[str, ...],
 ) -> Callable[[Effect[A, E, R]], Effect[A, E, R]]:

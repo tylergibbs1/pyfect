@@ -286,8 +286,9 @@ def _assistant_group(messages: Sequence[Pr.AssistantMessage], is_last_group: boo
             elif isinstance(part, Pr.ToolCallPart):
                 if part.provider_executed:
                     continue
+                input = P.tool_call_input(part.params)
                 content.append(
-                    {"toolUse": {"toolUseId": part.id, "name": part.name, "input": part.params}}
+                    {"toolUse": {"toolUseId": part.id, "name": part.name, "input": input}}
                 )
                 _push_cache_point(content, part.options)
             else:

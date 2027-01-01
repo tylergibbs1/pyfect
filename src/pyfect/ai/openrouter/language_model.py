@@ -332,7 +332,7 @@ def make(
                 def respond(sent: tuple[GT.ChatResult, Any]) -> Effect[list[Part], AiError, Any]:
                     raw, response = sent
                     _annotate_response(options.span, raw)
-                    return make_response(raw, response, tool_codecs)
+                    return make_response(raw, response, tool_codecs, options.tool_call_validation)
 
                 return client.create_chat_completion(body).flat_map(respond)  # pyright: ignore[reportArgumentType]
 
@@ -345,7 +345,11 @@ def make(
                 body, tool_codecs = prepared
                 return client.create_chat_completion_stream(body).map(  # pyright: ignore[reportArgumentType]
                     lambda sent: make_stream_response(
-                        sent[1], sent[0], client.max_response_bytes, tool_codecs
+                        sent[1],
+                        sent[0],
+                        client.max_response_bytes,
+                        tool_codecs,
+                        options.tool_call_validation,
                     )
                 )
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Generator, Mapping
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Never
 
 import pyfect as fx
@@ -14,12 +15,13 @@ from pyfect import date_time
 from pyfect import schema as S
 from pyfect._core import Effect
 from pyfect.ai import _provider as P
-from pyfect.ai.ai_error import AiError, InvalidOutputError, ToolParameterValidationError
+from pyfect.ai import _provider_tools as PT
+from pyfect.ai import language_model as lm
+from pyfect.ai.ai_error import AiError, InvalidOutputError
 from pyfect.ai.id_generator import IdGenerator
 from pyfect.ai.openrouter._prompt import KEY, MODULE, base64_from_data_url, media_type_of
 from pyfect.ai.openrouter.generated import types as GT
 from pyfect.ai.response import FinishReason
-from pyfect.ai.tool import unsafe_secure_json_parse
 from pyfect.http.response import HttpClientResponse
 
 type Part = dict[str, Any]
@@ -118,15 +120,6 @@ def provider_of(raw: Mapping[str, Any]) -> dict[str, Any]:
     return {"provider": provider} if isinstance(provider, str) else {}
 
 
-def parse_params(name: str, text: str, method: str) -> Effect[object, AiError]:
-    try:
-        return fx.succeed(unsafe_secure_json_parse(text))
-    except ValueError as cause:
-        description = f"Failed to securely JSON parse tool parameters: {cause}"
-        reason = ToolParameterValidationError(tool_name=name, description=description)
-        return fx.fail(AiError(module=MODULE, method=method, reason=reason))
-
-
 def generate_id() -> Effect[str, Never, IdGenerator]:
     return IdGenerator().flat_map(lambda ids: ids.generate_id())
 
@@ -171,7 +164,10 @@ def _image(url: str) -> Gen[Part]:
 
 
 def _make_response(
-    raw: GT.ChatResult, response: HttpClientResponse, codecs: ToolCodecs
+    raw: GT.ChatResult,
+    response: HttpClientResponse,
+    codecs: ToolCodecs,
+    validation: lm.ToolCallValidation,
 ) -> Gen[list[Part]]:
     parts: list[Part] = [
         {
@@ -198,14 +194,19 @@ def _make_response(
     calls = message.get("tool_calls") or []
     for index, call in enumerate(calls):
         name = call["function"]["name"]
-        params = yield from parse_params(
-            name, P.or_default(call["function"].get("arguments"), "{}"), "makeResponse"
+        params = yield from PT.parse_params(
+            MODULE,
+            "makeResponse",
+            name,
+            P.or_default(call["function"].get("arguments"), "{}"),
+            validation=validation,
+            decode=partial(normalize_params, codecs, name),
         )
         part: Part = {
             "type": "tool-call",
             "id": P.or_default(call.get("id"), f"{raw['id']}_tool_{index}"),
             "name": name,
-            "params": (yield from normalize_params(codecs, name, params)),
+            "params": params,
         }
         if index == 0 and details:
             part["metadata"] = {KEY: {"reasoningDetails": details}}
@@ -245,6 +246,9 @@ def _make_response(
 
 
 def make_response(
-    raw: GT.ChatResult, response: HttpClientResponse, codecs: ToolCodecs
+    raw: GT.ChatResult,
+    response: HttpClientResponse,
+    codecs: ToolCodecs,
+    validation: lm.ToolCallValidation,
 ) -> Effect[list[Part], AiError, IdGenerator]:
-    return fx.gen(lambda: _make_response(raw, response, codecs))
+    return fx.gen(lambda: _make_response(raw, response, codecs, validation))

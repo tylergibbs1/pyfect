@@ -18,13 +18,13 @@ from pyfect.ai import _provider as P
 from pyfect.ai import _provider_tools as PT
 from pyfect.ai import language_model as lm
 from pyfect.ai import prompt as Pr
-from pyfect.ai.ai_error import AiError, ToolParameterValidationError
+from pyfect.ai.ai_error import AiError
 from pyfect.ai.id_generator import IdGenerator
 from pyfect.ai.id_generator import Service as IdService
 from pyfect.ai.openai import _schema as W
 from pyfect.ai.openai._prompt import KEY, MODULE, openai_options, provider_tool
 from pyfect.ai.response import FinishReason
-from pyfect.ai.tool import NameMapper, unsafe_secure_json_parse
+from pyfect.ai.tool import NameMapper
 from pyfect.http import url
 from pyfect.http.response import HttpClientResponse
 
@@ -218,35 +218,15 @@ def sources(annotation: dict[str, Any], ids: IdService) -> Gen[list[Part]]:
     return [] if found is None else [found]
 
 
-def parse_params(name: str, text: str, method: str) -> Effect[object, AiError]:
-    try:
-        return fx.succeed(unsafe_secure_json_parse(text))
-    except ValueError as cause:
-        return fx.fail(
-            AiError(
-                module=MODULE,
-                method=method,
-                reason=ToolParameterValidationError(
-                    tool_name=name,
-                    description=f"Failed to securely JSON parse tool parameters: {cause}",
-                ),
-            )
-        )
-
-
-def function_params(
-    options: lm.ProviderOptions, strict: PT.StrictTools, name: str, arguments: str, method: str
-) -> Gen[object]:
-    raw = yield from parse_params(name, arguments, method)
-    return (yield from strict.transform_params(MODULE, options, name, raw))
-
-
 def mcp_call(names: NameMapper, arguments: object, method: str) -> Gen[tuple[str, object]]:
     """The MCP tool's name and the call's parameters (JSON text parsed)."""
     name = names.get_custom_name("mcp")
     if not isinstance(arguments, str):
         return name, arguments
-    return name, (yield from parse_params(name, arguments, method))
+    params = yield from PT.parse_params(
+        MODULE, method, name, arguments, validation="strict", decode=fx.succeed
+    )
+    return name, params
 
 
 def mcp_result(item: W.OutputItem) -> dict[str, Any]:
@@ -364,8 +344,8 @@ class _Output:
 
     def function_call(self, item: W.OutputItem) -> Gen[list[Part]]:
         name = item["name"]
-        params = yield from function_params(
-            self.options, self.strict, name, item["arguments"], "makeResponse"
+        params = yield from self.strict.call_params(
+            MODULE, "makeResponse", self.options, name, item["arguments"]
         )
         return [
             {

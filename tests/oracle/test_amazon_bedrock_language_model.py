@@ -584,6 +584,60 @@ def test_streams_text_tool_calls_and_usage():
 
 
 @testing.effect
+def test_streams_malformed_arguments_deferred():
+    """AmazonBedrockLanguageModel / streamText / keeps stream open on malformed tool arguments when
+    tool call validation is deferred"""
+    malformed = '{city: "SF"}'
+
+    def call(index: int, arguments: str) -> list[bytes]:
+        start = {"toolUse": {"toolUseId": f"tooluse_{index + 1}", "name": "Weather"}}
+        delta = {"toolUse": {"input": arguments}}
+        return [
+            event_frame("contentBlockStart", {"contentBlockIndex": index, "start": start}),
+            event_frame("contentBlockDelta", {"contentBlockIndex": index, "delta": delta}),
+            event_frame("contentBlockStop", {"contentBlockIndex": index}),
+        ]
+
+    http = _streaming(
+        [
+            event_frame("messageStart", {"role": "assistant"}),
+            *call(0, malformed),
+            *call(1, '{"city":"LA"}'),
+            event_frame("messageStop", {"stopReason": "tool_use"}),
+            _usage_frame(),
+        ]
+    )
+    parts = yield from _provided(
+        lm.stream_text(
+            "What is the weather in SF and LA?",
+            toolkit=toolkit,
+            disable_tool_call_resolution=True,
+            tool_call_validation="deferred",
+        ).run_collect(),
+        http,
+    )
+    assert [(part.id, part.params) for part in parts if isinstance(part, R.ToolCallPart)] == [
+        ("tooluse_1", malformed),
+        ("tooluse_2", {"city": "LA"}),
+    ]
+    finish = next(part for part in parts if isinstance(part, R.FinishPart))
+    assert finish.reason == "tool-calls"
+    assert finish.usage.output_tokens.total == 5
+
+    # The malformed call can be sent back to the model
+    replay = _replying(converse_response([{"text": "Hi"}]))
+    prompt = Pr.from_response_parts(parts)
+    yield from _provided(
+        lm.generate_text(prompt, toolkit=toolkit, disable_tool_call_resolution=True), replay
+    )
+    content = body_json(replay.requests[0])["messages"][0]["content"]
+    assert [block["toolUse"]["input"] for block in content] == [
+        {"INVALID_JSON": malformed},
+        {"city": "LA"},
+    ]
+
+
+@testing.effect
 def test_joins_redacted_reasoning_chunks():
     """AmazonBedrockLanguageModel / streamText / joins redacted reasoning streamed as several
     base64 chunks"""

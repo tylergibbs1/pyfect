@@ -15,11 +15,11 @@ from pyfect._core import Effect
 from pyfect.ai import _provider as P
 from pyfect.ai import _provider_tools as PT
 from pyfect.ai import language_model as lm
-from pyfect.ai.ai_error import AiError, ToolParameterValidationError
+from pyfect.ai.ai_error import AiError
 from pyfect.ai.openai_compat import _schema as W
 from pyfect.ai.openai_compat._prompt import KEY, MODULE
 from pyfect.ai.response import FinishReason
-from pyfect.ai.tool import NameMapper, unsafe_secure_json_parse
+from pyfect.ai.tool import NameMapper
 from pyfect.http.response import HttpClientResponse
 from pyfect.stream import Stream
 
@@ -118,22 +118,6 @@ def _reasoning_field(message: W.Message) -> str | None:
     return None
 
 
-def _parse_params(name: str, text: str, method: str) -> Effect[object, AiError]:
-    try:
-        return fx.succeed(unsafe_secure_json_parse(text))
-    except ValueError as cause:
-        return fx.fail(
-            AiError(
-                module=MODULE,
-                method=method,
-                reason=ToolParameterValidationError(
-                    tool_name=name,
-                    description=f"Failed to securely JSON parse tool parameters: {cause}",
-                ),
-            )
-        )
-
-
 def _call_metadata(item_id: str | None, extra: object) -> dict[str, Any]:
     metadata: dict[str, Any] = {}
     if item_id is not None:
@@ -154,10 +138,8 @@ def _tool_call(
 ) -> Gen[Part]:
     function = call.get("function") or {}
     name = names.get_custom_name(P.or_default(function.get("name"), "unknown_tool"))
-    raw = yield from _parse_params(
-        name, P.or_default(function.get("arguments"), "{}"), "makeResponse"
-    )
-    params = yield from strict.transform_params(MODULE, options, name, raw)
+    arguments = P.or_default(function.get("arguments"), "{}")
+    params = yield from strict.call_params(MODULE, "makeResponse", options, name, arguments)
     return {
         "type": "tool-call",
         "id": P.or_default(call.get("id"), f"{completion['id']}_tool_{index}"),
@@ -292,10 +274,10 @@ class _Stream:
             parts.append({"type": "tool-params-end", "id": call.id})
             if self.failed:
                 continue  # A failed response's calls may be incomplete: none of them runs.
-            raw = yield from _parse_params(
-                call.name, call.arguments.text() or "{}", "makeStreamResponse"
+            arguments = call.arguments.text() or "{}"
+            params = yield from self.strict.call_params(
+                MODULE, "makeStreamResponse", self.options, call.name, arguments
             )
-            params = yield from self.strict.transform_params(MODULE, self.options, call.name, raw)
             parts.append(
                 {
                     "type": "tool-call",

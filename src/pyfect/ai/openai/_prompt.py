@@ -303,7 +303,7 @@ class _Messages:
             "type": "function_call",
             "name": name,
             "call_id": part.id,
-            "arguments": P.dumps(part.params),
+            "arguments": P.dumps(P.tool_call_input(part.params)),
         }
         if id is not None:
             item["id"] = id

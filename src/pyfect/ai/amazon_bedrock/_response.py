@@ -15,6 +15,7 @@ from pyfect.ai import _provider as P
 from pyfect.ai import language_model as lm
 from pyfect.ai import telemetry as T
 from pyfect.ai import tool as Tl
+from pyfect.ai._provider_tools import malformed_params
 from pyfect.ai.ai_error import AiError, InvalidOutputError, InvalidResponseError
 from pyfect.ai.amazon_bedrock import schema as W
 from pyfect.ai.amazon_bedrock._prompt import PROVIDER, error
@@ -264,8 +265,7 @@ class _ToolBlock:
 @dataclass
 class _StreamState:
     request: W.ConverseRequest
-    tools: Sequence[Tl.AnyTool]
-    span: Span | None
+    options: lm.ProviderOptions
     # Text and reasoning blocks have no `contentBlockStart`: they start on
     # their first delta.
     text_blocks: set[int] = field(default_factory=set[int])
@@ -336,6 +336,20 @@ class _StreamState:
         block = self.tool_blocks.pop(index, None)
         if block is None:
             return fx.succeed(parts)
+
+        def call(params: object) -> list[Part]:
+            return [
+                *parts,
+                {"type": "tool-params-end", "id": block.id},
+                {
+                    "type": "tool-call",
+                    "id": block.id,
+                    "name": block.name,
+                    "params": params,
+                    "providerExecuted": False,
+                },
+            ]
+
         try:
             # A tool taking no arguments streams no deltas at all.
             params = Tl.unsafe_secure_json_parse(block.params or "{}")
@@ -344,20 +358,12 @@ class _StreamState:
                 f"Bedrock streamed input for the `{block.name}` tool that is not valid JSON: "
                 + _truncate(block.params, 500)
             )
-            return fx.fail(error("makeStreamResponse", InvalidOutputError(description=description)))
-        parts.append({"type": "tool-params-end", "id": block.id})
-        return decode_tool_params(self.tools, block.name, params).map(
-            lambda decoded: [
-                *parts,
-                {
-                    "type": "tool-call",
-                    "id": block.id,
-                    "name": block.name,
-                    "params": decoded,
-                    "providerExecuted": False,
-                },
-            ]
-        )
+            return malformed_params(
+                block.params,
+                error("makeStreamResponse", InvalidOutputError(description=description)),
+                self.options.tool_call_validation,
+            ).map(call)
+        return decode_tool_params(self.options.tools, block.name, params).map(call)
 
     def event(self, event: W.ConverseStreamEvent) -> Effect[list[Part], AiError]:  # noqa: PLR0911
         model_id = self.request["modelId"]
@@ -383,7 +389,7 @@ class _StreamState:
             return fx.succeed([])
         if "metadata" in event:
             usage = _usage(event["metadata"]["usage"])
-            _annotate_response(self.span, model_id, self.stop_reason, usage)
+            _annotate_response(self.options.span, model_id, self.stop_reason, usage)
             reason = (
                 "unknown" if self.stop_reason is None else resolve_finish_reason(self.stop_reason)
             )
@@ -396,5 +402,5 @@ def make_stream_response(
     events: Stream[W.ConverseStreamEvent, AiError],
     options: lm.ProviderOptions,
 ) -> Stream[Part, AiError]:
-    state = _StreamState(request, options.tools, options.span)
+    state = _StreamState(request, options)
     return events.map_effect(state.event).flatten_iterable()

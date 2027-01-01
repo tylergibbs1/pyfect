@@ -1422,6 +1422,59 @@ def test_deferred_streams_undeclared_calls():
     ]
 
 
+@testing.effect
+def test_deferred_streams_malformed_arguments():
+    """streamText / keeps stream open on malformed tool arguments when tool call validation is deferred"""  # noqa: E501
+    malformed = '{collections: ["docs"]}'
+    id = "chatcmpl_malformed"
+
+    def call(index: int, arguments: str) -> dict[str, Any]:
+        function = {"name": "TestTool", "arguments": arguments}
+        return {
+            "tool_calls": [
+                {
+                    "index": index,
+                    "id": f"call_{index + 1}",
+                    "type": "function",
+                    "function": function,
+                }
+            ]
+        }
+
+    usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+    events = [
+        chunk(id, call(0, malformed)),
+        chunk(id, call(1, json.dumps({"input": "ok"})), "tool_calls"),
+        chunk(id, {}, choices=[], usage=usage),
+        "[DONE]",
+    ]
+    parts = yield from _provided(
+        lm.stream_text(
+            "use the tools",
+            toolkit=TestToolkit,
+            disable_tool_call_resolution=True,
+            tool_call_validation="deferred",
+        ).run_collect(),
+        mock_sse(events),
+    )
+    assert [(p.id, p.name, p.params) for p in parts if isinstance(p, R.ToolCallPart)] == [
+        ("call_1", "TestTool", malformed),
+        ("call_2", "TestTool", {"input": "ok"}),
+    ]
+    finish = _first(parts, R.FinishPart)
+    assert finish.reason == "tool-calls"
+    assert (finish.usage.input_tokens.total, finish.usage.output_tokens.total) == (10, 5)
+
+    # The malformed call can be sent back to the model
+    replay = mock_json(completion())
+    yield from _provided(lm.generate_text(Pr.from_response_parts(parts)), replay)
+    calls = replay.bodies[0]["messages"][0]["tool_calls"]
+    assert [json.loads(c["function"]["arguments"]) for c in calls] == [
+        {"INVALID_JSON": malformed},
+        {"input": "ok"},
+    ]
+
+
 # The OpenAI codec ------------------------------------------------------------------------
 
 

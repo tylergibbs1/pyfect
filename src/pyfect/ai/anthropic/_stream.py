@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, cast
 
 import pyfect as fx
 from pyfect._core import Effect
 from pyfect.ai import _provider as P
+from pyfect.ai import _provider_tools as PT
 from pyfect.ai import language_model as lm
-from pyfect.ai.ai_error import AiError, ToolParameterValidationError
+from pyfect.ai.ai_error import AiError
 from pyfect.ai.anthropic import _schema as W
 from pyfect.ai.anthropic._response import (
     Gen,
@@ -296,20 +298,17 @@ class _State:
                     text = P.dumps({"type": "programmatic-tool-call", **parsed})
             except ValueError:
                 pass
-        try:
-            params = unsafe_secure_json_parse(text)
-        except ValueError as cause:
-            error = AiError(
-                module="AnthropicLanguageModel",
-                method="makeStreamResponse",
-                reason=ToolParameterValidationError(
-                    tool_name=block.name,
-                    description=f"Failed to securely JSON parse tool parameters: {cause}",
-                ),
-            )
-            return (yield from fx.fail(error))
-        if block.provider_executed is not True:
-            params = yield from transform_params(self.options, self.codecs, block.name, params)
+        executed = block.provider_executed is True
+        params = yield from PT.parse_params(
+            "AnthropicLanguageModel",
+            "makeStreamResponse",
+            block.name,
+            text,
+            validation="strict" if executed else self.options.tool_call_validation,
+            decode=fx.succeed
+            if executed
+            else partial(transform_params, self.options, self.codecs, block.name),
+        )
         part: Part = {"type": "tool-call", "id": block.id, "name": block.name, "params": params}
         if block.provider_executed is not None:
             part["providerExecuted"] = block.provider_executed

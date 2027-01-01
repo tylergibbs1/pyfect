@@ -259,7 +259,7 @@ def _tool_call(part: Pr.ToolCallPart, names: NameMapper, mcp_ids: set[str]) -> B
             "type": "tool_use",
             "id": part.id,
             "name": names.get_provider_name(part.name),
-            "input": part.params,
+            "input": P.tool_call_input(part.params),
         }
         caller = _caller(options)
         if caller is not None:

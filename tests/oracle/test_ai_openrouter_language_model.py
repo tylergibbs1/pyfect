@@ -1277,6 +1277,58 @@ def test_stream_ends_mid_tool_call():
 
 
 @testing.effect
+def test_stream_malformed_arguments_deferred():
+    """OpenRouterLanguageModel / streamText / keeps stream open on malformed tool arguments when
+    tool call validation is deferred"""
+
+    class Text(TypedDict):
+        a: str
+
+    malformed = '{a: "x"}'
+    toolkit = K.make(T.make("ProbeTool", parameters=S.Struct(Text), success=S.String))
+    calls = [
+        {
+            "index": index,
+            "id": f"call-{index + 1}",
+            "type": "function",
+            "function": {"name": "ProbeTool", "arguments": arguments},
+        }
+        for index, arguments in enumerate([malformed, '{"a":"y"}'])
+    ]
+    events = [
+        _chunk(choices=[{"index": 0, "delta": {"tool_calls": calls}}]),
+        _chunk(
+            choices=[{"index": 0, "finish_reason": "tool_calls", "delta": {}}],
+            usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        ),
+    ]
+    parts = yield from _stream(
+        events,
+        prompt="call the tool",
+        toolkit=toolkit,
+        disable_tool_call_resolution=True,
+        tool_call_validation="deferred",
+    )
+    # Malformed arguments are only known to be complete once the response ends
+    assert [(p.id, p.params) for p in parts if p.type == "tool-call"] == [
+        ("call-2", {"a": "y"}),
+        ("call-1", malformed),
+    ]
+    assert [p.id for p in parts if p.type == "tool-params-end"] == ["call-2", "call-1"]
+    finish = next(p for p in parts if p.type == "finish")
+    assert (finish.reason, finish.usage.output_tokens.total) == ("tool-calls", 5)
+
+    # The malformed call can be sent back to the model
+    replay = mock()
+    yield from _provided(lm.generate_text(Pr.from_response_parts(parts)), replay, GPT)
+    sent = replay.bodies[0]["messages"][0]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in sent] == [
+        {"a": "y"},
+        {"INVALID_JSON": malformed},
+    ]
+
+
+@testing.effect
 def test_stream_empty_fragment_after_call():
     """OpenRouterLanguageModel / streamText / ignores an empty fragment after a tool call
     completes"""

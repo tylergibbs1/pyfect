@@ -1562,6 +1562,55 @@ def test_stream_undeclared_calls_when_deferred():
 
 
 @testing.effect
+def test_stream_malformed_arguments_deferred():
+    """streamText / keeps stream open on malformed tool arguments when tool call validation is deferred"""  # noqa: E501
+    malformed = '{path: "a"}'
+    toolkit = K.make(T.make("Read", parameters=S.Struct(_ReadParams), success=S.String))
+
+    def call(index: int, arguments: str) -> list[object]:
+        id = f"toolu_test_{index + 1}"
+        block = {"type": "tool_use", "id": id, "name": "Read", "input": {}}
+        delta = {"type": "input_json_delta", "partial_json": arguments}
+        return [
+            {"type": "content_block_start", "index": index, "content_block": block},
+            {"type": "content_block_delta", "index": index, "delta": delta},
+            {"type": "content_block_stop", "index": index},
+        ]
+
+    events = [
+        _start(),
+        *call(0, malformed),
+        *call(1, json.dumps({"path": "b"})),
+        _delta("tool_use"),
+        _STOP,
+    ]
+    parts = yield from _provided(
+        lm.stream_text(
+            "use the tools",
+            toolkit=toolkit,
+            disable_tool_call_resolution=True,
+            tool_call_validation="deferred",
+        ).run_collect(),
+        mock_sse(events),
+    )
+    assert [(p.id, p.name, p.params) for p in parts if isinstance(p, R.ToolCallPart)] == [
+        ("toolu_test_1", "Read", malformed),
+        ("toolu_test_2", "Read", {"path": "b"}),
+    ]
+    finish = _first(parts, R.FinishPart)
+    assert finish.reason == "tool-calls"
+    assert (finish.usage.input_tokens.total, finish.usage.output_tokens.total) == (10, 5)
+
+    # The malformed call can be sent back to the model
+    replay = mock_json(_done())
+    yield from _provided(lm.generate_text(Pr.from_response_parts(parts)), replay)
+    assert [block["input"] for block in replay.bodies[0]["messages"][0]["content"]] == [
+        {"INVALID_JSON": malformed},
+        {"path": "b"},
+    ]
+
+
+@testing.effect
 def test_stream_thinking_delta_without_estimate():
     """streamText / decodes thinking deltas without the beta token estimate"""
     mock = mock_sse(
