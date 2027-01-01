@@ -83,7 +83,7 @@ class _Offer[A](Effect[bool, Never, Never]):
             if queue._offer(self.item):
                 resume(_TRUE)
             elif isinstance(queue._state, st.Open):
-                return queue._park(queue._state.offers, st.OfferOne(self.item, resume))
+                return queue._park(queue._state, st.OfferOne(self.item, resume))
             else:
                 resume(_FALSE)
             return None
@@ -196,7 +196,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
 
     def _offer(self, item: A) -> bool:
         match self._state:
-            case st.Open(takers=takers):
+            case st.Open(takers=takers, offers=offers):
                 if self._strategy == "sliding" and self._is_full():
                     # As Effect's ``offerUnsafe``: a full sliding queue swaps
                     # its oldest item for this one. At capacity 0 it hands the
@@ -207,7 +207,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
                         return True
                     if not takers:
                         return True
-                if self._free(takers) > 0:
+                if self._free(takers, offers) > 0:
                     # A rendezvous queue hands the item to its waiting takers
                     # at once.
                     self._push(
@@ -227,7 +227,7 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
             with self._lock:
                 rest = self._offer_all(items)
                 if rest and isinstance(self._state, st.Open) and self._strategy == "suspend":
-                    return self._park(self._state.offers, st.OfferMany(rest, resume))
+                    return self._park(self._state, st.OfferMany(rest, resume))
                 resume(_Succeed(rest))
                 return None
 
@@ -241,8 +241,8 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
     def _offer_all[T](self: Queue[T, Any], items: Iterable[T]) -> list[T]:
         batch = list(items)
         match self._state:
-            case st.Open(takers=takers):
-                fits = len(batch) if self._strategy == "sliding" else self._free(takers)
+            case st.Open(takers=takers, offers=offers):
+                fits = len(batch) if self._strategy == "sliding" else self._free(takers, offers)
                 self._push(batch[:fits], takers)
                 return batch[fits:]
             case st.Closing() | st.Done():
@@ -503,16 +503,20 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
     def _is_full(self) -> bool:
         return self._capacity is not None and len(self._items) >= self._capacity
 
-    def _free(self, takers: WaitList) -> int:
-        """How many items can be added now. A rendezvous queue admits one per
-        parked taker not already given one."""
+    def _free(self, takers: WaitList, offers: deque[st.Offer[A]]) -> int:
+        """How many items can be added now: none ahead of the offers already
+        waiting. A rendezvous queue admits one per parked taker not already
+        given one."""
         if self._capacity is None:
             return 2**62
         if self._capacity > 0:
-            return max(0, self._capacity - len(self._items))
+            return 0 if offers else max(0, self._capacity - len(self._items))
         if self._strategy == "sliding":
             # The push trims the buffer back to one item per taker.
             return len(takers)
+        # A ``peek`` does not see the offers waiting, so only a new one ends it.
+        if offers and takers.any_ready():
+            return 0
         # As Effect's ``free``: items already handed over wait for their takers.
         return max(0, len(takers) - len(self._items))
 
@@ -541,8 +545,11 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
         for entry in rejected:
             st.reject(entry, self._lock)
 
-    def _park(self, offers: deque[st.Offer[A]], entry: st.Offer[A]) -> Effect[None]:
-        offers.append(entry)
+    def _park(self, state: st.Open[A], entry: st.Offer[A]) -> Effect[None]:
+        state.offers.append(entry)
+        if self._is_rendezvous():
+            # A taker of another run can have parked since it was last woken.
+            state.takers.notify_ready_soon(self._waker)
         return _Sync(lambda: self._withdraw(entry))
 
     def _withdraw(self, entry: st.Offer[A]) -> None:
@@ -737,11 +744,9 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
 
     def _release(self) -> None:
         """Admit waiting offers into the space a take freed, and finish a
-        closing queue that is now empty. No taker needs waking: offers wait
-        only on a full queue, where every taker is ready (as in Effect's
-        ``releaseCapacity``)."""
+        closing queue that is now empty (Effect's ``releaseCapacity``)."""
         match self._state:
-            case st.Open(offers=offers) | st.Closing(offers=offers):
+            case st.Open(offers=offers, takers=takers) | st.Closing(offers=offers, takers=takers):
                 if not offers:
                     # A woken waiter can interrupt the fiber taking the last item:
                     # the take delivers it first.
@@ -750,6 +755,8 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
                 if self._capacity is not None:
                     st.admit(offers, self._items, self._capacity, self._lock, self._wake_offer)
                 self._finish_if_drained()
+                # A resumed offerer can be waiting to take what was added after it.
+                takers.notify_ready_soon(self._waker)
             case st.Done():
                 pass
 

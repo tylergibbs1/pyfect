@@ -104,7 +104,7 @@ class PubSub[A = Unsubscripted]:
             with hub.lock:
                 if not hub.accepts():
                     return _FALSE
-                if hub.atomic.publish(value):
+                if not hub.publishers_wait() and hub.atomic.publish(value):
                     hub.complete_subscribers()
                     return _TRUE
             return self._handle_surplus([value])
@@ -116,7 +116,7 @@ class PubSub[A = Unsubscripted]:
         store is full."""
         hub = self._hub
         with hub.lock:
-            if not hub.accepts() or not hub.atomic.publish(value):
+            if not hub.accepts() or hub.publishers_wait() or not hub.atomic.publish(value):
                 return False
             hub.complete_subscribers()
             return True
@@ -130,7 +130,8 @@ class PubSub[A = Unsubscripted]:
             with hub.lock:
                 if not hub.accepts():
                     return _FALSE
-                surplus = hub.atomic.publish_all(items)
+                waits = hub.publishers_wait()
+                surplus = list(items) if waits else hub.atomic.publish_all(items)
                 hub.complete_subscribers()
             if not surplus:
                 return _TRUE

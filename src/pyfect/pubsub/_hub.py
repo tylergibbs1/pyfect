@@ -19,6 +19,7 @@ from pyfect.exit import Failure
 from pyfect.option import Option
 from pyfect.pubsub._atomic import Atomic, BackingSubscription
 from pyfect.pubsub._replay import ReplayWindow
+from pyfect.pubsub._strategies import BackPressureStrategy
 from pyfect.pubsub._strategy import Pollers, Strategy, Subscribers
 from pyfect.scope import CloseableScope
 
@@ -81,6 +82,10 @@ class Hub[A]:
         return self.ended
 
     # The methods below are called holding ``lock``.
+
+    def publishers_wait(self) -> bool:
+        """Whether publishes wait for room, which a new one must not overtake."""
+        return isinstance(self.strategy, BackPressureStrategy) and bool(self.strategy.publishers)
 
     def complete_subscribers(self) -> None:
         self.strategy.complete_subscribers_unsafe(self.atomic, self.subscribers)
