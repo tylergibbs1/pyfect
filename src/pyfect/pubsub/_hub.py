@@ -11,17 +11,22 @@ parked one.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from pyfect._core import Effect, _FailCause, _Succeed
+from pyfect._run_all import run_all
 from pyfect._waiters import WaitList
 from pyfect.cause import interrupt as interrupt_cause
 from pyfect.exit import Failure
-from pyfect.option import Option
+from pyfect.option import Option, Some
 from pyfect.pubsub._atomic import Atomic, BackingSubscription
 from pyfect.pubsub._replay import ReplayWindow
 from pyfect.pubsub._strategies import BackPressureStrategy
 from pyfect.pubsub._strategy import Pollers, Strategy, Subscribers
 from pyfect.scope import CloseableScope
+
+_FALSE: Effect[bool] = _Succeed(False)
 
 
 @dataclass(eq=False, slots=True)
@@ -111,18 +116,42 @@ class Hub[A]:
         if pollers._reserved:
             reader.leftover = reader.backing.poll_all()
         interrupted = Failure(interrupt_cause(by))
-        for poller in pollers._take_all():
-            poller.done(interrupted)
-        self.subscribers.pop(reader.backing, None)
-        reader.backing.unsubscribe()
-        reader.replay.close()
-        self.on_empty_space()
+        try:
+            run_all(pollers._take_all(), lambda poller: poller.done(interrupted))
+        finally:
+            self.subscribers.pop(reader.backing, None)
+            reader.backing.unsubscribe()
+            reader.replay.close()
+            self.on_empty_space()
 
-    def wake_takers(self) -> None:
-        """The hub ended: every parked take looks again."""
+    def end(self, final: A) -> None:
+        """Every waiting publish returns ``False``, and every parked take
+        looks again."""
+        self.ended = Some(final)
+        run_all((lambda: self._release_publishers(_FALSE), self._wake_takers), _call)
+
+    def shut_down(self, by: int) -> None:
+        """Interrupt (by fiber ``by``) the publishes still waiting, in this
+        same step: in a later one, a subscription that closed would have made
+        room for them."""
+        self.is_shutdown = True
+        interrupted = _FailCause(interrupt_cause(by))
+        run_all(
+            (lambda: self._release_publishers(interrupted), self.shutdown_waiters.notify_all),
+            _call,
+        )
+
+    def _release_publishers(self, outcome: Effect[bool]) -> None:
+        if isinstance(self.strategy, BackPressureStrategy):
+            self.strategy._release_publishers(outcome)
+
+    def _wake_takers(self) -> None:
         for subscription in self.subscribers:
             pollers = self.subscribers.get(subscription)
             if pollers is not None:
-                for poller in pollers._take_all():
-                    poller._retry()
+                run_all(pollers._take_all(), lambda poller: poller._retry())
         self.subscribers.clear()
+
+
+def _call(f: Callable[[], None]) -> None:
+    f()

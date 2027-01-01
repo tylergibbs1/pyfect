@@ -7,11 +7,11 @@ from collections.abc import Callable, Iterable
 from typing import Any, Never, cast, overload
 
 from pyfect._core import Effect, _Gen, _Succeed, _Suspend, _Sync, _WithFiber
+from pyfect._effect_resources import _call_user_now
 from pyfect._fiber import Fiber
 from pyfect._unsubscripted import Unsubscripted
 from pyfect.cause import interrupt as interrupt_cause
 from pyfect.exit import Failure
-from pyfect.option import Some
 from pyfect.pubsub._atomic import Atomic
 from pyfect.pubsub._hub import Hub
 from pyfect.pubsub._strategies import (
@@ -169,10 +169,7 @@ class PubSub[A = Unsubscripted]:
         with hub.lock:
             if not hub.accepts():
                 return False
-            hub.ended = Some(value)
-            if isinstance(hub.strategy, BackPressureStrategy):
-                hub.strategy._end_publishers()
-            hub.wake_takers()
+            hub.end(value)
             return True
 
     # --- subscribing ------------------------------------------------------
@@ -198,19 +195,21 @@ class PubSub[A = Unsubscripted]:
     # --- lifecycle --------------------------------------------------------
 
     def shutdown(self) -> Effect[None]:
-        """Unsubscribe everyone, interrupting their takes, then run the
-        strategy's ``shutdown`` (a bounded hub interrupts the publishers
-        still waiting). Later publishes return ``False``."""
+        """Interrupt the publishes still waiting for room, unsubscribe
+        everyone, interrupting their takes, then run the strategy's
+        ``shutdown``. Later publishes return ``False``."""
 
         def body(fiber: Fiber[Any, Any]) -> Effect[None]:
             hub = self._hub
             with hub.lock:
                 if hub.is_shutdown:
                     return _VOID
-                hub.is_shutdown = True
-                hub.shutdown_waiters.notify_all()
-            return hub.scope.close(Failure(interrupt_cause(fiber.id))).and_then(
-                _Suspend(lambda: hub.strategy.shutdown)
+                # A raise is an observer's of a fiber interrupted here: the rest still closes.
+                failed = _call_user_now(hub.shut_down, fiber.id)
+            return (
+                (_VOID if failed is None else failed)
+                .ensuring(hub.scope.close(Failure(interrupt_cause(fiber.id))))
+                .ensuring(_Suspend(lambda: hub.strategy.shutdown))
             )
 
         return _WithFiber(body).uninterruptible()

@@ -33,7 +33,7 @@ import pytest
 
 import pyfect as fx
 import pyfect._fiber as fiber_module
-from pyfect import pubsub, stdio, stream
+from pyfect import pubsub, stdio, stream, testing
 from pyfect import scope as fx_scope
 from pyfect._wake_tracking import WakeTracker
 from pyfect.ai import _budget, language_model, prompt, tool_ledger
@@ -706,6 +706,15 @@ _CASES: dict[str, _Case] = {
     "pubsub.take_all (parked)": _pubsub_case(
         parked=True, take=lambda sub, seen: sub.take_all().map(seen.extend)
     ),
+    "pubsub.take_up_to (item there)": _pubsub_case(
+        parked=False, take=lambda sub, seen: sub.take_up_to(2).map(seen.extend)
+    ),
+    "pubsub.take_between (item there)": _pubsub_case(
+        parked=False, take=lambda sub, seen: sub.take_between(1, 2).map(seen.extend)
+    ),
+    "pubsub.take_between (parked)": _pubsub_case(
+        parked=True, take=lambda sub, seen: sub.take_between(1, 2).map(seen.extend)
+    ),
     "pubsub.take (parked, back pressure)": _pubsub_case(
         parked=True, make=lambda: fx.PubSub[int].bounded(1)
     ),
@@ -763,6 +772,47 @@ def test_a_claimed_result_survives_an_interrupt_before_any_continuation(
 ):
     monkeypatch.setattr(fiber_module, "_INLINE_STEPS", 1)
     assert _sweep(_CASES[name], budgets=(1, 2), prefixes=range(4))[:3] == []
+
+
+def _alone(item: int) -> list[int]:
+    return [item]
+
+
+_TAKES: dict[str, Callable[[Any], fx.Effect[Sequence[int], Any]]] = {
+    "take": lambda source: source.take().map(_alone),
+    "take_all": lambda source: source.take_all(),
+    "take_between": lambda source: source.take_between(1, 2),
+}
+
+
+@pytest.mark.parametrize("parked", [False, True], ids=["item there", "parked"])
+@pytest.mark.parametrize("take", list(_TAKES))
+@pytest.mark.parametrize("source", ["queue", "pubsub"])
+@testing.effect
+def test_a_take_delivers_before_an_interrupt_from_the_fiber_it_made_room_for(
+    source: str, take: str, parked: bool
+):
+    queue = yield from fx.Queue[int].bounded(1)
+    hub = yield from fx.PubSub[int].bounded(1)
+    subscription = yield from hub.subscribe()
+    offer = queue.offer if source == "queue" else hub.publish
+    takes = queue if source == "queue" else subscription
+    gate = yield from fx.Latch.make(open=parked)
+    seen: list[int] = []
+
+    def taker():
+        yield from gate.wait()
+        seen.extend((yield from _TAKES[take](takes)))
+        yield from fx.yield_now()
+        seen.append(-1)
+
+    fiber = yield from fx.gen(taker).fork(start_immediately=True)
+    yield from offer(1)
+    yield from offer(2).and_then(fiber.interrupt()).fork(start_immediately=True)
+    yield from gate.open()
+    assert isinstance((yield from fiber.await_exit()), fx.Failure)
+    left = [*(yield from queue.clear()), *(yield from subscription.take_up_to(5))]
+    assert [*seen, *left] == [1, 2]
 
 
 def _from_another_thread(eff: fx.Effect[Any]) -> fx.Effect[None]:

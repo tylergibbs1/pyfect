@@ -180,7 +180,7 @@ def test_sliding_with_a_parked_take_on_one_of_two_subscribers():
 
 
 @testing.effect
-def test_shutdown_admits_parked_publishers_as_the_store_empties():
+def test_shutdown_interrupts_parked_publishers_before_the_store_empties():
     ps = yield from PubSub[int].bounded(1)
     yield from ps.subscribe()
     yield from ps.publish(0)
@@ -188,8 +188,8 @@ def test_shutdown_admits_parked_publishers_as_the_store_empties():
     p2 = yield from ps.publish_all([2, 3]).fork(start_immediately=True)
     yield from ps.shutdown()
     assert [_shown((yield from p1.await_exit())), _shown((yield from p2.await_exit()))] == [
-        True,
-        True,
+        "interrupted",
+        "interrupted",
     ]
 
 

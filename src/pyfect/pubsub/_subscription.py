@@ -15,7 +15,7 @@ are typed ``Sequence`` (they are lists), except ``take_all``'s non-empty tuple.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, Never, cast
 
@@ -26,13 +26,13 @@ from pyfect._core import (
     Step,
     _Callback,
     _FailCause,
-    _Gen,
     _Succeed,
     _Suspend,
     _Sync,
     _WithFiber,
 )
 from pyfect._non_empty import non_empty
+from pyfect._primitives import _SuspendTake, deliver
 from pyfect._waiters import unlocked
 from pyfect.cause import Cause
 from pyfect.cause import interrupt as interrupt_cause
@@ -42,10 +42,6 @@ from pyfect.pubsub._strategy import _FAILED, _RESERVED, Poller
 
 if TYPE_CHECKING:
     from pyfect._fiber import Fiber
-
-
-def _identity[T](value: T) -> T:
-    return value
 
 
 def _interrupt() -> Effect[Never]:
@@ -63,7 +59,7 @@ class Subscription[A]:
 
     def take(self) -> Effect[A]:
         """Wait for the next message."""
-        return _Suspend(self._take_attempt)
+        return _SuspendTake(self._take_attempt)
 
     def _take_attempt(self) -> Effect[A]:
         reader = self._reader
@@ -80,12 +76,12 @@ class Subscription[A]:
                 return _Succeed(polled[0])
             if hub.ended is not None:
                 return _Succeed(hub.ended.value)
-        return self._park(_identity, self._take_attempt)
+        return self._park(Success, self._take_attempt)
 
     def take_all(self) -> Effect[tuple[A, *tuple[A, ...]]]:
         """Wait for at least one message, then take every one there is
         (Effect's ``NonEmptyArray``)."""
-        return _Suspend(self._take_all_attempt)
+        return _SuspendTake(self._take_all_attempt)
 
     def _take_all_attempt(self) -> Effect[tuple[A, *tuple[A, ...]]]:
         reader = self._reader
@@ -105,43 +101,16 @@ class Subscription[A]:
     def take_up_to(self, n: int) -> Effect[Sequence[A]]:
         """Take up to ``n`` messages without waiting (none if ``n`` is 0 or
         less, or while other takes wait)."""
-        reader = self._reader
-        hub = self._hub
-
-        def attempt() -> Effect[list[A]]:
-            with hub.lock:
-                if reader.unsubscribed:
-                    return _interrupt()
-                limit = max(n, 0)
-                if reader.replay.remaining >= limit:
-                    return _Succeed(reader.replay.take_n(limit))
-                replayed = reader.replay.take_all()
-                polled = reader.poll_up_to(limit - len(replayed))
-                hub.on_empty_space()
-                return _Succeed(replayed + polled)
-
-        return _Suspend(attempt)
+        return _SuspendTake(lambda: _take_batch(self, 0, max(n, 0), []))
 
     def take_between(self, minimum: int, maximum: int) -> Effect[Sequence[A]]:
         """Take at least ``minimum`` and at most ``maximum`` messages, waiting
-        for the minimum. Nothing, at once, if ``maximum < minimum``."""
-
-        def body() -> Generator[Effect[Any], Any, list[A]]:
-            low, high = max(minimum, 0), max(maximum, 0)
-            out: list[A] = []
-            while high >= low:
-                taken: Sequence[A] = yield self.take_up_to(high)
-                out.extend(taken)
-                missing = low - len(taken)
-                if missing <= 0:
-                    break
-                out.append((yield self.take()))
-                low, high = missing - 1, high - len(taken) - 1
-                if low == 0:
-                    break
-            return out
-
-        return _Gen(body)
+        for the minimum, and then every other one there is up to the maximum.
+        Nothing, at once, if ``maximum < minimum``."""
+        low, high = max(minimum, 0), max(maximum, 0)
+        if high < low:
+            return _Sync(list[A])
+        return _SuspendTake(lambda: _take_batch(self, low, high, []))
 
     def remaining(self) -> Effect[int]:
         """How many messages there are to take now."""
@@ -160,10 +129,12 @@ class Subscription[A]:
                 return None
             return reader.backing.size() + reader.replay.remaining
 
-    def _park[X](self, then: Callable[[A], X], again: Callable[[], Effect[X]]) -> Effect[X]:
+    def _park[X](
+        self, then: Callable[[A], Success[X] | Effect[X]], again: Callable[[], Effect[X]]
+    ) -> Effect[X]:
         """Wait behind the takes already parked (Effect's ``pollForItem``).
-        Given a message, end with ``then(message)``; woken without one (the
-        hub ended), look again with ``again()``."""
+        Given a message, go on with ``then(message)``, called holding the hub's
+        lock; woken without one (the hub ended), look again with ``again()``."""
         reader = self._reader
         hub = self._hub
         pollers = reader.pollers
@@ -216,7 +187,7 @@ class _Collect[A, X](Frame):
         hub: Hub[A],
         reader: Reader[A],
         poller: Poller[A],
-        then: Callable[[A], X],
+        then: Callable[[A], Success[X] | Effect[X]],
         again: Callable[[], Effect[X]],
     ) -> None:
         self.hub = hub
@@ -230,10 +201,10 @@ class _Collect[A, X](Frame):
         with self.hub.lock:
             state = poller._finish()
             if state == _RESERVED:
-                return Success(self.then(self.reader.pollers._collect()))
+                return deliver(self.then(self.reader.pollers._collect()), fiber)
         if state == _FAILED:
             return Failure(cast("Cause[Any]", poller._cause))
-        return self.again()
+        return deliver(self.again(), fiber)
 
     def _on_failure(self, cause: Cause[Any], fiber: Fiber[Any, Any]) -> Step:
         hub = self.hub
@@ -247,10 +218,46 @@ class _Collect[A, X](Frame):
         return Failure(cause)
 
 
-def _take_all_more[A](subscription: Subscription[A], first: A) -> tuple[A, *tuple[A, ...]]:
-    """Called by ``_Collect`` holding the hub's lock. Not a method: one taking
-    an ``A`` would make ``Subscription`` invariant."""
+# Not methods: one taking an ``A`` would make ``Subscription`` invariant.
+
+
+def _take_all_more[A](subscription: Subscription[A], first: A) -> Success[tuple[A, *tuple[A, ...]]]:
     reader = subscription._reader
     rest = reader.poll_up_to(reader.backing.size())
     subscription._hub.on_empty_space()
-    return non_empty(first, rest)
+    return Success(non_empty(first, rest))
+
+
+def _take_batch[A](
+    subscription: Subscription[A], low: int, high: int, taken: list[A]
+) -> Effect[list[A]]:
+    """Add to ``taken`` what there is, up to ``high`` messages in all, and
+    wait for more while it has fewer than ``low`` (Effect's ``takeBatch``)."""
+    hub = subscription._hub
+    again = partial(_take_batch, subscription, low, high, taken)
+    with hub.lock:
+        if subscription._reader.unsubscribed:
+            return _interrupt()
+        before = len(taken)
+        _take_more(subscription, high, taken)
+        if len(taken) == before and hub.ended is not None:
+            taken.extend([hub.ended.value] * (low - before))
+        if len(taken) >= low:
+            return _Succeed(taken)
+        if len(taken) > before:
+            # Taking them may have let waiting publishes in.
+            return _SuspendTake(again)
+
+    def given(message: A) -> Success[list[A]] | Effect[list[A]]:
+        taken.append(message)
+        _take_more(subscription, high, taken)
+        return Success(taken) if len(taken) >= low else _SuspendTake(again)
+
+    return subscription._park(given, again)
+
+
+def _take_more[A](subscription: Subscription[A], high: int, taken: list[A]) -> None:
+    reader = subscription._reader
+    taken += reader.replay.take_n(high - len(taken))
+    taken += reader.poll_up_to(high - len(taken))
+    subscription._hub.on_empty_space()

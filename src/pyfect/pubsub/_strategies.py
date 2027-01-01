@@ -20,6 +20,7 @@ from pyfect._core import (
     _WithFiber,
 )
 from pyfect._fiber import _MAX_NESTED_RUNS, Fiber, current_fiber
+from pyfect._run_all import run_all
 from pyfect._waiters import Lock, of_this_run, unlocked
 from pyfect.cause import interrupt as interrupt_cause
 from pyfect.option import Option
@@ -85,9 +86,7 @@ class BackPressureStrategy[A](Strategy[A]):
             if lock is None:
                 return _VOID
             with lock:
-                entries, self.publishers = self.publishers, deque[_Publish[A]]()
-                for entry in entries:
-                    entry.complete(_FailCause(interrupt_cause(fiber.id)))
+                self._release_publishers(_FailCause(interrupt_cause(fiber.id)))
             return _VOID
 
         return _WithFiber(interrupt_all)
@@ -236,11 +235,11 @@ class BackPressureStrategy[A](Strategy[A]):
             if entry.woken:
                 self.on_pubsub_empty_space_unsafe(pubsub, subscribers)
 
-    def _end_publishers(self) -> None:
-        """The hub ended: every waiting publish returns ``False``."""
+    def _release_publishers(self, outcome: Effect[bool]) -> None:
+        """The hub ended or shut down: every waiting publish ends with
+        ``outcome``. Call holding the hub's lock."""
         entries, self.publishers = self.publishers, deque[_Publish[A]]()
-        for entry in entries:
-            entry.complete(_FALSE)
+        run_all(entries, lambda entry: entry.complete(outcome))
 
 
 class DroppingStrategy[A](Strategy[A]):

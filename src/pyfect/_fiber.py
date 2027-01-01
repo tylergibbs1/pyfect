@@ -280,7 +280,7 @@ class Fiber(Generic[A_co, E_co]):
         "_blocking_errors",
         "_children",
         "_ctx",
-        "_decided_on_resume",
+        "_decided_next",
         "_entered",
         "_exit",
         "_interrupt",
@@ -341,7 +341,7 @@ class Fiber(Generic[A_co, E_co]):
         self._yielded: _Yielded | None = None
         self._ops_on_resume = 0
         self._resumed_op = 0  # pragma: no mutate, set at every run's start
-        self._decided_on_resume = False  # pragma: no mutate, taken at every run's start
+        self._decided_next = False  # pragma: no mutate, taken at every run's start
         # An interrupt delivered to the running fiber that its loop has not met
         # yet (Effect's ``_deferredInterrupt``): it replaces whatever comes
         # next, a failure too, where one met later is added to failures.
@@ -723,9 +723,10 @@ class Fiber(Generic[A_co, E_co]):
         # op of a run resumed after a pause (Effect 4.1.4, #10463).
         self._resumed_op = ops + 1 if ops else 0
         # A claimed result the fiber paused before reaches its continuations
-        # before an interrupt that landed in the pause: in Effect they all
-        # run within the claiming op, so the interrupt waits for the next op.
-        guard, self._decided_on_resume = self._decided_on_resume, False
+        # before an interrupt that landed in the pause, or in the claiming step
+        # itself (``_hold_interrupt``): in Effect they all run within the
+        # claiming op, so the interrupt waits for the next op.
+        guard, self._decided_next = self._decided_next, False
         inline_mask = _INLINE_STEPS - 1
         while True:
             if (
@@ -733,7 +734,7 @@ class Fiber(Generic[A_co, E_co]):
                 and self._interruptible
                 and not (guard and (cur is start or not isinstance(cur, Effect)))
             ):
-                guard = False  # pragma: no mutate, cur holds the interrupt now
+                guard, start = self._decided_next, cur
                 cur = self._interrupting(cur, self._interrupt)
 
             if isinstance(cur, Effect):
@@ -804,11 +805,22 @@ class Fiber(Generic[A_co, E_co]):
     def _interrupting(self, cur: Step, interrupt: Cause[Any]) -> Step:
         """``cur`` with ``interrupt`` delivered: a fresh interrupt replaces
         it (Effect's ``_deferredInterrupt``, failures included); a pending
-        one is merged into a failure (``_with_interrupt``)."""
+        one is merged into a failure (``_with_interrupt``). One that waits for
+        ``cur`` to be delivered leaves it as it is."""
+        if self._decided_next:
+            self._decided_next = False
+            return cur
         if self._interrupt_fresh:
             self._interrupt_fresh = False  # pragma: no mutate, falsy either way
             return _failing(interrupt)
         return self._with_interrupt(cur, interrupt)
+
+    def _hold_interrupt(self) -> None:
+        """The running step claimed the outcome it is about to return, and
+        woke a fiber that interrupted this one: the interrupt waits until the
+        outcome has reached its continuations (Effect's ``deliverExit``)."""
+        if self._interruptible:
+            self._decided_next = True
 
     def _pause_due(self, cur: Step, ops: int) -> bool:
         """The budget is spent: pause before ``cur``, unless an
@@ -885,7 +897,7 @@ class Fiber(Generic[A_co, E_co]):
         if self._yielded is yielded:
             self._yielded = None
             self._ops_on_resume = yielded.ops
-            self._decided_on_resume = yielded.decided
+            self._decided_next = yielded.decided
             self._drive(yielded.step)
 
     def _continue(self, frame: Frame, ex: Exit[Any, Any]) -> Step:
@@ -1125,7 +1137,7 @@ class Fiber(Generic[A_co, E_co]):
             # before); the queued task does nothing. A result the fiber had
             # claimed first reaches its continuations, as in Effect.
             self._yielded = None
-            self._decided_on_resume = yielded.decided
+            self._decided_next = yielded.decided
             self._interrupt_fresh = True
             self._evaluate(yielded.step)
         elif self._phase == "pending":

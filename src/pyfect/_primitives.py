@@ -524,8 +524,9 @@ class _SuspendTake[A, E, R](Effect[A, E, R]):
     """Effect's ``suspendTake``: ``thunk()``, and if that is an outcome (an
     ``Exit``, or an effect that is nothing but one, ``known_exit``), that
     outcome in this same op, so something it took reaches its continuation
-    with no op, and no pause, in between. A ``Decided`` exit is Effect's
-    ``suspend`` of an exit instead: the loop counts it as the next op."""
+    with no op, and no pause, in between, and before an interrupt from a
+    fiber that ``thunk`` woke. A ``Decided`` exit is Effect's ``suspend`` of
+    an exit instead: the loop counts it as the next op."""
 
     __slots__ = ("thunk",)
 
@@ -533,11 +534,20 @@ class _SuspendTake[A, E, R](Effect[A, E, R]):
         self.thunk = thunk
 
     def _step(self, fiber: Fiber[Any, Any]) -> Step:
-        result = self.thunk()
-        if not isinstance(result, Effect):
-            return result
+        return deliver(self.thunk(), fiber)
+
+
+def deliver(result: Effect[Any, Any, Any] | Exit[Any, Any], fiber: Fiber[Any, Any]) -> Step:
+    """What a frame returns that claimed ``result`` and woke a fiber in
+    doing so (see ``_SuspendTake``)."""
+    if isinstance(result, Effect):
         known = known_exit(result)
-        return result if known is None else known
+        if known is None:
+            return result
+        result = known
+    if fiber._interrupt is not None:
+        fiber._hold_interrupt()
+    return result
 
 
 @final

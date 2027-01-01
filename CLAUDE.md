@@ -52,6 +52,9 @@ body with `uv run python tests/_effect_bodies.py` (docs/PARITY.md, "Moving the p
   continuation, so no yield or interrupt can lose an already-decided result. `tests/test_decided_results.py`
   interrupts every claiming primitive at each yield, also with every continuation a possible
   pause, and fails if one breaks this; add new claiming primitives to its cases.
+  A claim that also wakes a fiber in that step (a take that lets a waiting offer in) is a
+  `_SuspendTake`, or a frame that returns `deliver(result, fiber)`: the fiber it woke may
+  interrupt it at once.
 - User callbacks (finalizers, `use`, `on_exit` functions) run through `_core._call_user`, so a
   raise becomes a Die where it happens.
 
