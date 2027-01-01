@@ -36,8 +36,8 @@
     "sha256": "ebec4c0842bb18a377860e7d08882d231e5af7c490b009907c96b34327e6c4f7"
   },
   "atoms": {
-    "date": "2026-12-08",
-    "sha256": "b9555ae373d3dcb00bb015bcd66829296f3c8785eb0a0988c2693f376cf3fee4"
+    "date": "2027-01-01",
+    "sha256": "ce7905e644c83367c912d6f46c58ac5a27c8f720740ace9dc2b309ca0d48181c"
   },
   "batching": {
     "date": "2026-11-25",
@@ -213,7 +213,7 @@
   },
   "streams": {
     "date": "2027-01-01",
-    "sha256": "4be7eca2082dfbfdf2c737739a7cd3ef0d30c9e20bab2f8d18dff657699b7d54"
+    "sha256": "a2a5e5405d19271ce3ed6459467a58266c82f02722f51b820fb25325a4f78614"
   },
   "subinterpreters": {
     "date": "2026-11-20",
