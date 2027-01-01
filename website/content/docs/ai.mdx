@@ -39,8 +39,9 @@ the [`HttpClient`](/docs/platform) service, so they need no vendor SDK: provide
 `pyfect.ai.anthropic.tool` has Anthropic's tools. Anthropic runs web search, web fetch, code
 execution and tool search, so they need no handler; bash, the text editor, computer use and
 memory are run by your handler. To keep a large toolkit out of a request's context, annotate
-its tools with `tool.DeferLoading`: they are sent with `defer_loading`, and Claude sees one
-only once tool search finds it.
+its tools with `tool.DeferLoading` and add a tool search tool: they are sent with `defer_loading`,
+and Claude sees one only once tool search finds it. Without a tool search tool they are sent like
+any other tool.
 
 <CodeOutput>
 

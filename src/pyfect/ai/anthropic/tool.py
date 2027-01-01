@@ -602,9 +602,9 @@ class ToolSearchBM25Parameters(TypedDict):
 
 class DeferLoading(Reference[bool], key="@effect/ai-anthropic/AnthropicTool/DeferLoading"):
     """Annotate a user-defined tool with ``True`` to send it with
-    ``defer_loading``: Claude only sees it once tool search finds it.
-    Anthropic needs at least one tool not deferred (normally the tool
-    search tool); provider-defined tools ignore it::
+    ``defer_loading``: Claude only sees it once tool search finds it. In a
+    request without a tool search tool, where Claude could not find it, it is
+    sent as any other tool; provider-defined tools ignore it::
 
         kit = toolkit.make(
             list_contacts.annotate(tool.DeferLoading, True), tool.ToolSearchBM25_20251119()

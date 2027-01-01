@@ -207,7 +207,21 @@ def _provider_tool(
     return build(P.obj(tool.args))
 
 
-def _user_tool(tool: T.AnyTool, codecs: ToolCodecs, betas: dict[str, None]) -> Block:
+_TOOL_SEARCH_IDS = frozenset(
+    {
+        "anthropic.tool_search_tool_bm25_20251119",
+        "anthropic.tool_search_tool_regex_20251119",
+    }
+)
+
+
+def _is_tool_search(tool: T.AnyTool) -> bool:
+    return isinstance(tool, T.ProviderDefined) and tool.provider_id in _TOOL_SEARCH_IDS
+
+
+def _user_tool(
+    tool: T.AnyTool, codecs: ToolCodecs, betas: dict[str, None], *, can_defer: bool
+) -> Block:
     transformer = codecs.transformer(tool)
     schema = PT.tool_json_schema(MODULE, tool, require_object=True, transformer=transformer)
     block: Block = {"name": tool.name, "input_schema": schema}
@@ -218,7 +232,7 @@ def _user_tool(tool: T.AnyTool, codecs: ToolCodecs, betas: dict[str, None]) -> B
     if strict is not None:
         block["strict"] = strict
         betas["structured-outputs-2025-11-13"] = None
-    if tool.annotations.get_unsafe(DeferLoading):
+    if can_defer and tool.annotations.get_unsafe(DeferLoading):
         block["defer_loading"] = True
     return block
 
@@ -270,11 +284,13 @@ def prepare_tools(
         return Prepared(None, None)
     user_tools: list[Block] = []
     provider_tools: list[Block] = []
+    # Claude finds a deferred tool only through a tool search tool.
+    can_defer = any(_is_tool_search(tool) for tool in options.tools)
     for tool in options.tools:
         if isinstance(tool, T.ProviderDefined):
             provider_tools.append(_provider_tool(tool, betas))
         else:
-            user_tools.append(_user_tool(tool, codecs, betas))
+            user_tools.append(_user_tool(tool, codecs, betas, can_defer=can_defer))
     choice = _tool_choice(options.tool_choice, names)
     disable = config.get("disable_parallel_tool_calls")
     if disable is not None and choice["type"] != "none":

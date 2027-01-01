@@ -2092,6 +2092,27 @@ def test_tool_search_defer_loading():
     ]
 
 
+@testing.effect
+def test_tool_search_defers_only_with_a_search_tool():
+    """tool search / defers tools that opt in only when the request includes tool search"""
+    mock = mock_json(_done())
+    deferred = ListContacts.annotate(AT.DeferLoading, True)
+    ping = T.make("Ping", parameters=S.Struct(_Host))
+
+    def sent(toolkit: K.AnyToolkit) -> Any:
+        yield from _provided(
+            lm.generate_text(
+                "Which contacts are there?", toolkit=toolkit, disable_tool_call_resolution=True
+            ),
+            mock,
+        )
+        return [tool.get("defer_loading") for tool in mock.bodies[-1]["tools"]]
+
+    for search in (AT.ToolSearchRegex_20251119(), AT.ToolSearchBM25_20251119()):
+        assert (yield from sent(K.make(deferred, ping, search))) == [True, None, None]
+    assert (yield from sent(K.make(deferred, ping))) == [None, None]
+
+
 # Text editor tool -----------------------------------------------------------------------
 
 
