@@ -63,6 +63,25 @@ def test_ignores_invalid_max_age() -> None:
     assert cookies.to_set_cookie_headers() == ["session=abc", "theme=dark; Max-Age=60"]
 
 
+def test_expires_is_utc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """parses Expires dates as UTC and ignores invalid ones"""
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    cookies = c.from_set_cookie(
+        [
+            "asctime=a; Expires=Wed Oct 21 07:28:00 2015",
+            "zoneless=b; Expires=Wed, 21-Oct-15 07:28:00",
+            "invalid=c; Expires=Sat, 31 Feb 2015 07:28:00 GMT",
+            "leap=d; Expires=Mon, 29 Feb 2016 07:28:00 GMT",
+        ]
+    )
+    assert cookies.to_set_cookie_headers() == [
+        "asctime=a; Expires=Wed, 21 Oct 2015 07:28:00 GMT",
+        "zoneless=b; Expires=Wed, 21 Oct 2015 07:28:00 GMT",
+        "invalid=c",
+        "leap=d; Expires=Mon, 29 Feb 2016 07:28:00 GMT",
+    ]
+
+
 def test_parse_header_unquotes_padded_values() -> None:
     """unquotes values surrounded by whitespace"""
     assert c.parse_header('a="1" ; b= "2"') == {"a": "1", "b": "2"}
@@ -155,17 +174,19 @@ def test_record_from_cookies_converts_cookies_to_decoded_string_values() -> None
     ("header", "expires"),
     [
         ("a=1; Expires=Wed, 21-Oct-2015 07:28:00 GMT", datetime(2015, 10, 21, 7, 28, tzinfo=UTC)),
-        ("a=1; Expires=Oct 21 2015", datetime(2015, 10, 21, 4, tzinfo=UTC)),
+        ("a=1; Expires=Oct 21 2015", datetime(2015, 10, 21, tzinfo=UTC)),
+        ("a=1; Expires=2015-10-21 07:28:00", datetime(2015, 10, 21, 7, 28, tzinfo=UTC)),
+        ("a=1; Expires=2015-10-21T07:28:00+02:00", datetime(2015, 10, 21, 5, 28, tzinfo=UTC)),
         ("a=1; Expires=10/21/2015 7:28 PM EST", datetime(2015, 10, 22, 0, 28, tzinfo=UTC)),
         ("a=1; Expires=nonsense", None),
     ],
 )
-def test_expires_is_read_as_javascript_s_date_reads_it(
+def test_expires_also_takes_dates_that_are_no_cookie_dates(
     header: str, expires: datetime | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Not an Effect title: ``fromSetCookie`` reads ``Expires`` with
-    ``new Date(value)``, V8's legacy forms included, local time where no
-    zone is named (Effect under Node with ``TZ=America/New_York``)."""
+    """Not an Effect title: ``Expires`` is read as ``new Date(value)`` reads it, V8's
+    legacy forms and a zone included, where Effect takes only RFC 6265's form and
+    ignores the zone. Without a zone it is UTC, whatever the local one."""
     monkeypatch.setenv("TZ", "America/New_York")
     cookie = c.from_set_cookie(header).get("a")
     assert cookie is not None

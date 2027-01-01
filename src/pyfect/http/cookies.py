@@ -264,7 +264,8 @@ def _parse_set_cookie(header: str) -> Cookie | None:  # noqa: PLR0912
                 if domain:
                     options["domain"] = domain
             case "expires" if attribute is not None:
-                date = js_date.to_datetime(js_date.parse(attribute))
+                # A cookie date is UTC (RFC 6265 section 5.1.1).
+                date = js_date.to_datetime(js_date.parse_input(attribute, rollover=False))
                 if date is not None:
                     options["expires"] = date
             case "max-age" if attribute is not None:
