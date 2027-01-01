@@ -6,7 +6,6 @@ from __future__ import annotations
 from typing import Any, Never, cast
 
 from pyfect import stream
-from pyfect._catch import catch_tag
 from pyfect._concurrency import for_each
 from pyfect._core import Effect
 from pyfect._fiber import Fiber
@@ -17,12 +16,12 @@ from pyfect.ai._mcp.ndjson import ndjson_lines
 from pyfect.ai.mcp_protocol import Registry
 from pyfect.ai.mcp_schema import InvalidRequest, JsonObject, ParseError
 from pyfect.channel import LineTooLongError
-from pyfect.effect import die, gen, provide_service, succeed, suspend, sync
+from pyfect.effect import gen, provide_service, succeed, suspend, sync
 from pyfect.errors import Done
 from pyfect.logger import CurrentLogLevel, LogToStderr
 from pyfect.platform_error import PlatformError
 from pyfect.queue import Queue
-from pyfect.rpc.serialization import DEFAULT_MAX_BUFFER_SIZE, MaxBufferSizeExceeded
+from pyfect.rpc.serialization import DEFAULT_MAX_BUFFER_SIZE
 from pyfect.rpc.server import OnStdinEnd
 from pyfect.stdio import Stdio
 
@@ -42,10 +41,6 @@ def _is_message(value: object) -> bool:
     """A JSON-RPC message: an object with a ``method``, ``result`` or ``error`` (Effect's
     ``isJsonRpcMessage``). Anything else is answered as an invalid request with no id."""
     return isinstance(value, dict) and any(key in value for key in ("method", "result", "error"))
-
-
-def _too_long(error: LineTooLongError) -> Effect[Never]:
-    return die(MaxBufferSizeExceeded(max_buffer_size=error.max_length))
 
 
 def serve(
@@ -85,13 +80,16 @@ def serve(
             default_log_level=level,
         )
 
+        def unreadable() -> Effect[None]:
+            return write(error_response(None, ParseError("Parse error")))
+
         def receive(line: str) -> Effect[None]:
             if not line.strip():
                 return _VOID
             try:
                 message: Any = frames.read(line)
             except ValueError:
-                return write(error_response(None, ParseError("Parse error")))
+                return unreadable()
             if isinstance(message, list):
                 messages = cast("list[object]", message)
                 if not batch.accepts(connection, messages):
@@ -115,11 +113,8 @@ def serve(
             .fork()
         )
         server.connect(connection)
-        # A line past 16 MiB ends the server, as Effect's NDJSON-RPC framing does.
-        reading = (
-            ndjson_lines(io.stdin.decode_text(), DEFAULT_MAX_BUFFER_SIZE)
-            .run_for_each(receive)
-            .pipe(catch_tag(LineTooLongError, _too_long))
+        reading = ndjson_lines(io.stdin.decode_text(), DEFAULT_MAX_BUFFER_SIZE).run_for_each(
+            lambda line: unreadable() if isinstance(line, LineTooLongError) else receive(line)
         )
         finished = suspend(lambda: for_each(list(batches), _await_batch)).as_void()
         ended: Effect[None] = (

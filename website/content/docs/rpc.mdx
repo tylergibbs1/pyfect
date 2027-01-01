@@ -163,7 +163,8 @@ request's trace headers instead, where the HTTP server's tracing reads it. WebSo
   large, the cause of its `RpcClientError` when the reply or a stream's chunk was) and is
   dropped as it arrives, and the other calls of the connection go on. A larger message that names
   no call closes the connection, and so does any larger line with `layer_nd_json_rpc()`; a client
-  then reconnects. `layer_ndjson_with(max_buffer_size=...)`, in characters, and
+  then reconnects. A server over stdio answers such a line with an error and reads on.
+  `layer_ndjson_with(max_buffer_size=...)`, in characters, and
   `layer_schema_binary(max_frame_size=...)`, in bytes, set another limit, and `"unbounded"`
   removes it. The limit is on what a side reads, so to receive larger replies raise the
   client's. A line trickled in small frames costs time linear in its length.

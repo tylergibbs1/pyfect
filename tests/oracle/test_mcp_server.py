@@ -52,6 +52,7 @@ from pyfect.http import url
 from pyfect.http.client import HttpClientService
 from pyfect.http.response import HttpClientResponse
 from pyfect.queue import Queue
+from pyfect.rpc.serialization import DEFAULT_MAX_BUFFER_SIZE
 from pyfect.run import default_teardown
 
 from ._mcp import CLIENT_INFO, in_memory_http, stdio_harness
@@ -1737,6 +1738,22 @@ def test_should_skip_blank_lines_answer_malformed_and_invalid_lines_and_initiali
     response = json.loads((yield from out.take()))
     assert response["id"] == 1
     assert response["result"] is not None
+
+
+@testing.effect
+def test_should_answer_a_line_over_max_buffer_size_and_continue_with_the_next_line():
+    """McpServer / stdio / should answer a line over maxBufferSize with a parse error and continue with the next line (Effect main, #12097)"""  # noqa: E501
+    harness = yield from stdio_harness(P.v2025_06_18)
+    yield from harness.initialize()
+    start = b'{"jsonrpc":"2.0","id":2,"method":"ping","params":{"pad":"'
+    yield from harness.send_chunk(start + b"a" * DEFAULT_MAX_BUFFER_SIZE)
+    yield from harness.send_chunk(b"b" * 200 + b'"}}\n')
+    assert (yield from harness.take_message) == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32700, "message": "Parse error"},
+    }
+    assert (yield from harness.send_request("ping"))["result"] == {}
 
 
 class _Ok(TypedDict):

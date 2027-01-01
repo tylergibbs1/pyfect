@@ -177,7 +177,9 @@ def stdio(
             response = pending.get(id)
             return _VOID if response is None else response.succeed(message).as_void()
 
-        def line(text: str) -> Effect[None, McpClientError]:
+        def line(text: str | LineTooLongError) -> Effect[None, McpClientError]:
+            if isinstance(text, LineTooLongError):
+                return fail(limit_error("MCP message exceeds maxMessageBytes"))
             if not text.strip():
                 return _VOID
             return parse_message(text, max_bytes).flat_map(receive)
@@ -185,8 +187,6 @@ def stdio(
         def as_client_error(cause: object) -> McpClientError:
             if isinstance(cause, McpClientError):
                 return cause
-            if isinstance(cause, LineTooLongError):
-                return limit_error("MCP message exceeds maxMessageBytes")
             return failure(TransportError("MCP stdout failed", cause))
 
         yield from (

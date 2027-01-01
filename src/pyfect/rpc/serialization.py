@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol, Self, cast
 
 from pyfect import schema as S
@@ -61,6 +61,9 @@ class _ParserOptions:
     in_place: bool = False
     """What a parser cannot read is a ``TooLarge`` or an ``Undecodable`` in its place among the
     messages where the format allows it, instead of raising."""
+    on_too_large: Callable[[MaxBufferSizeExceeded], None] | None = None
+    """Receives the error of an NDJSON line over the limit that names no request. The rest of the
+    line is passed over and the lines around it still decode, instead of raising."""
 
 
 class _Framed:
@@ -222,6 +225,7 @@ class _NdjsonParser:
         "_in_place",
         "_max",
         "_on_decode_error",
+        "_on_too_large",
         "_passing",
         "_pending",
         "_pending_length",
@@ -230,6 +234,7 @@ class _NdjsonParser:
     def __init__(self, max_buffer_size: MaxBufferSize, options: _ParserOptions) -> None:
         self._max = max_buffer_size
         self._on_decode_error = options.on_decode_error
+        self._on_too_large = options.on_too_large
         self._in_place = options.in_place
         self._passing = False
         self._pending: list[str] = []
@@ -249,15 +254,19 @@ class _NdjsonParser:
         self._drop_pending()
         self._decoder.reset()
 
-    def _too_large(self) -> TooLarge:
-        """What the line over the limit is for; raises when its start does not say."""
+    def _too_large(self, items: list[object]) -> None:
+        """Adds what the line over the limit is for. When its start does not say, the line is
+        reported, or else fails the decode."""
         error = MaxBufferSizeExceeded(cast("int", self._max))
         named = _named("".join(self._pending), error) if self._in_place else None
-        if named is None:
+        if named is not None:
+            items.append(named)
+        elif self._on_too_large is not None:
+            self._on_too_large(error)
+        else:
             self._reset()
             raise error
         self._drop_pending()
-        return named
 
     def _parse(self, line: str, items: list[object]) -> None:
         line = line.removesuffix("\r")
@@ -288,7 +297,7 @@ class _NdjsonParser:
         while newline != -1:
             if self._exceeded(self._pending_length + newline - position):
                 self._pending.append(text[position:newline])
-                items.append(self._too_large())
+                self._too_large(items)
                 position = newline + 1
                 newline = text.find("\n", position)
                 continue
@@ -305,7 +314,7 @@ class _NdjsonParser:
             self._pending.append(text[position:])
             self._pending_length += len(text) - position
             if self._exceeded(self._pending_length):
-                items.append(self._too_large())
+                self._too_large(items)
                 self._passing = True
         return items
 
@@ -409,13 +418,14 @@ class _NdJsonRpcParser:
         max_buffer_size: MaxBufferSize,
         control_messages: bool,
         strict: bool,
-        on_decode_error: OnDecodeError | None,
+        options: _ParserOptions,
     ) -> None:
-        self._parser = _NdjsonParser(max_buffer_size, _ParserOptions(on_decode_error))
+        # Not in place: a JSON-RPC line over the limit does not start with its request's id.
+        self._parser = _NdjsonParser(max_buffer_size, replace(options, in_place=False))
         self._batches: Batches = {}
         self._control_messages = control_messages
         self._strict = strict
-        self._on_invalid = _report_invalid(on_decode_error)
+        self._on_invalid = _report_invalid(options.on_decode_error)
 
     def decode(self, data: Frame, /) -> list[object]:
         frames = self._parser.decode(data)
@@ -448,9 +458,7 @@ def nd_json_rpc(
     ``json_rpc``)."""
     return RpcSerializationService(
         make_unsafe=_Framed(
-            lambda options: _NdJsonRpcParser(
-                max_buffer_size, control_messages, strict, options.on_decode_error
-            )
+            lambda options: _NdJsonRpcParser(max_buffer_size, control_messages, strict, options)
         ),
         content_type=content_type,
         includes_framing=True,

@@ -8,43 +8,53 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from pyfect._core import Effect
 from pyfect.channel import LineTooLongError
-from pyfect.effect import fail, succeed
 from pyfect.stream import Stream
 
 
 class _Pending:
-    """The text of a line not ended yet, in pieces joined once it ends."""
+    """The text of a line not ended yet, in pieces joined once it ends, or ``None`` once it is
+    too long."""
 
     __slots__ = ("length", "pieces")
 
     def __init__(self) -> None:
-        self.pieces: list[str] = []
+        self.pieces: list[str] | None = []
         self.length = 0
+
+    def add(self, piece: str) -> None:
+        if self.pieces is not None:
+            self.pieces.append(piece)
+            self.length += len(piece)
+
+    def end(self) -> str | None:
+        """The line, now that it has ended."""
+        line = None if self.pieces is None else "".join(self.pieces).removesuffix("\r")
+        self.pieces = []
+        self.length = 0
+        return line
 
 
 def ndjson_lines[E, R](
     text: Stream[str, E, R], max_length: int
-) -> Stream[str, E | LineTooLongError, R]:
-    """The lines of ``text``; a line, ended or not, longer than ``max_length``
-    characters fails with ``LineTooLongError``."""
+) -> Stream[str | LineTooLongError, E, R]:
+    """The lines of ``text``, with a ``LineTooLongError`` in the place of a line longer than
+    ``max_length`` characters. It comes as soon as that much of the line has arrived, and the
+    rest is passed over."""
 
-    def split(
-        pending: _Pending, chunk: str
-    ) -> Effect[tuple[_Pending, Sequence[str]], LineTooLongError]:
-        if "\n" not in chunk:
-            pending.pieces.append(chunk)
-            pending.length += len(chunk)
-            if pending.length > max_length:
-                return fail(LineTooLongError(max_length))
-            return succeed((pending, ()))
-        *ended, rest = "".join([*pending.pieces, chunk]).split("\n")
-        lines = [line.removesuffix("\r") for line in ended]
-        if len(rest) > max_length or any(len(line) > max_length for line in lines):
-            return fail(LineTooLongError(max_length))
-        pending.pieces = [rest] if rest else []
-        pending.length = len(rest)
-        return succeed((pending, lines))
+    def split(pending: _Pending, chunk: str) -> tuple[_Pending, Sequence[str | LineTooLongError]]:
+        lines: list[str | LineTooLongError] = []
+        *ended, rest = chunk.split("\n")
+        for piece in ended:
+            pending.add(piece)
+            line = pending.end()
+            if line is not None:
+                lines.append(line if len(line) <= max_length else LineTooLongError(max_length))
+        pending.add(rest)
+        if pending.length > max_length:
+            pending.pieces = None
+            pending.length = 0
+            lines.append(LineTooLongError(max_length))
+        return pending, lines
 
-    return text.map_accum_effect(_Pending, split)
+    return text.map_accum(_Pending, split)

@@ -192,8 +192,8 @@
     "sha256": "95ed3d6518d29ec9be780be5ec634d171ec0c71bb5703d3d719a87a81f7717ad"
   },
   "rpc": {
-    "date": "2026-12-22",
-    "sha256": "9e13e8eba691de247cc03e91b01f4e18c11d74dccab8fe0bc42924906b815cea"
+    "date": "2027-01-01",
+    "sha256": "c977d044c3fb46b37bfa2be6292833f3652ec021c5a4fe267de719b2709ec184"
   },
   "schedules": {
     "date": "2026-11-25",
@@ -212,8 +212,8 @@
     "sha256": "b3fe43de8213258fdf62c4117ed42a5eec5ff7f87f3eeca1ff4d82ae70a83f5d"
   },
   "streams": {
-    "date": "2026-12-31",
-    "sha256": "80011b6985a9314f4ec4857ced5220bfb2dd83f02d491ab0e37a937047f27841"
+    "date": "2027-01-01",
+    "sha256": "4be7eca2082dfbfdf2c737739a7cd3ef0d30c9e20bab2f8d18dff657699b7d54"
   },
   "subinterpreters": {
     "date": "2026-11-20",

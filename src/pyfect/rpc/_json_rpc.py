@@ -212,10 +212,13 @@ def _encode_raw(
 
 
 _INTERNAL_ERROR: Message = {"code": JSON_RPC_INTERNAL_ERROR, "message": "Internal error"}
+_PARSE_ERROR: Message = {"code": -32700, "message": "Parse error"}
 _DECODE_ERRORS: dict[object, Message] = {
-    "NdjsonDecodeError": {"code": -32700, "message": "Parse error"},
+    "NdjsonDecodeError": _PARSE_ERROR,
     "JsonRpcDecodeError": {"code": -32600, "message": "Invalid Request"},
 }
+# Effect's own clients are sent the defect of a line over the limit.
+_STRICT_DECODE_ERRORS = {**_DECODE_ERRORS, "MaxBufferSizeExceeded": _PARSE_ERROR}
 
 
 def _encode_message(response: Mapping[str, Any], strict: bool) -> Message | None:
@@ -243,7 +246,8 @@ def _encode_message(response: Mapping[str, Any], strict: bool) -> Message | None
 
 def _encode_defect(encoded: object, strict: bool) -> Message:
     defect = _mapping(encoded)
-    decode_error = None if defect is None else _DECODE_ERRORS.get(defect.get("name"))
+    decode_errors = _STRICT_DECODE_ERRORS if strict else _DECODE_ERRORS
+    decode_error = None if defect is None else decode_errors.get(defect.get("name"))
     if decode_error is not None:
         return {"jsonrpc": "2.0", "id": None, "error": dict(decode_error)}
     if strict:
