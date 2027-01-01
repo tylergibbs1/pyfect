@@ -82,9 +82,10 @@ six with seconds first, in a time zone. `cron.next(c, now)` is the first matchin
 returns a `Result` with a `CronParseError` for a bad expression; `cron.parse_unsafe` raises
 it. A wall time a DST change repeats runs at its first occurrence;
 `on_dst_overlap="later"` picks the second and `"both"` runs at both (`cron.parse(expr, tz,
-on_dst_overlap=...)`, also on `schedule.cron`). `schedule.cron` repeats an effect at each
-matching time. To run a cron job once across a
-cluster, see [cron jobs](/docs/cluster#singletons-and-cron-jobs).
+on_dst_overlap=...)`, also on `schedule.cron`). One a DST change skips runs later by the time
+skipped: 02:30 runs at 03:30 when clocks go from 02:00 to 03:00. `schedule.cron` repeats an
+effect at each matching time. To run a cron job once across a cluster, see
+[cron jobs](/docs/cluster#singletons-and-cron-jobs).
 
 <CodeOutput>
 

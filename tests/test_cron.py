@@ -71,6 +71,15 @@ def test_prev_of_a_time_a_dst_gap_skips_matches_effect():
     assert times == ["2024-03-31T01:30:00Z", "2024-03-30T01:30:00Z", "2024-03-29T01:30:00Z"]
 
 
+@pytest.mark.parametrize("zone", ["UTC", "Europe/Berlin"])
+def test_the_search_reaches_the_first_and_last_days_a_datetime_can_hold(zone: str):
+    hourly = cron.parse_unsafe("0 * * * *", zone)
+    first = cron.next(hourly, datetime(1, 1, 1, 4, 30, tzinfo=ZoneInfo(zone)))
+    assert first.replace(tzinfo=None) == datetime(1, 1, 1, 5)
+    last = cron.prev(hourly, datetime(9999, 12, 31, 20, 30, tzinfo=ZoneInfo(zone)))
+    assert last.replace(tzinfo=None) == datetime(9999, 12, 31, 20)
+
+
 def test_next_raises_for_a_day_that_never_exists():
     with pytest.raises(ValueError, match="Unable to find cron date"):
         cron.next(cron.parse_unsafe("0 0 30 2 *", "UTC"), datetime(2024, 1, 1, tzinfo=UTC))
