@@ -73,6 +73,7 @@ def _make_harness(
     span_attributes: tuple[tuple[str, object], ...] = (),
     acquire: fx.Effect[None] | None = None,
     during_begin: fx.Effect[None] | None = None,
+    interruptible_begin: bool = False,
     during_rollback_savepoint: fx.Effect[None] | None = None,
     begin: SqlError | None = None,
     commit: Callable[[], fx.Effect[None, SqlError]] | None = None,
@@ -152,6 +153,7 @@ def _make_harness(
             span_attributes=span_attributes,
             acquire_connection=acquire_connection,
             begin=do_begin,
+            interruptible_begin=interruptible_begin,
             savepoint=do_savepoint,
             commit=do_commit,
             on_commit_failure=None
@@ -572,6 +574,30 @@ def test_propagates_a_failed_begin_as_a_typed_error_without_rolling_back():
     _assert_typed_failure(ex, begin_error)
     assert not executed
     assert harness.calls == ["acquireConnection", "begin", "closeConnection"]
+
+
+@pytest.mark.parametrize("interruptible", [True, False])
+@testing.effect
+def test_interrupts_an_in_flight_begin_only_when_it_is_interruptible(interruptible: bool):
+    """interrupts an in-flight BEGIN only when begin uses restore (%s)
+
+    Adapted: a driver sets ``interruptible_begin`` where Effect's ``begin`` takes ``restore``."""
+    answer = fx.Deferred[None]()
+    harness = _make_harness(interruptible_begin=interruptible, during_begin=answer.wait())
+    calls = harness.calls
+    fiber = yield from harness.with_transaction(fx.sync(lambda: calls.append("body"))).fork(
+        start_immediately=True
+    )
+    yield from fiber.interrupt().fork(start_immediately=True)
+    yield from fx.yield_now()
+    released_before_answer = "closeConnection" in calls
+    yield from answer.succeed(None)
+
+    ex = yield from fiber.await_exit()
+    assert released_before_answer == interruptible
+    assert isinstance(ex, fx.Failure)
+    assert ex.cause.has_interrupts_only
+    assert calls == ["acquireConnection", "begin", "rollback", "closeConnection"]
 
 
 @testing.effect

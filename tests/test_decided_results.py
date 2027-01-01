@@ -611,6 +611,48 @@ def _pool_case() -> _Case:
     return _Case(setup, op, check, wake)
 
 
+def _pool_reserve_case() -> _Case:
+    """Reserving the full item grows the pool for the borrower queued behind it. However the
+    reservation ends, the item's capacity is counted as before and that borrower is served."""
+
+    def setup() -> fx.Effect[Any, Any, Any]:
+        @fx.gen
+        def made():
+            second = yield from fx.Deferred[int].make()
+            items = [second.wait(), fx.succeed(1)]
+            pool = yield from fx.Pool.make_with_ttl(
+                fx.suspend(items.pop), min=0, max=2, concurrency=2, time_to_live="1 minute"
+            )
+            yield from pool.get()
+            yield from pool.get()
+            queued = yield from fx.scoped(pool.get()).fork(start_immediately=True)
+            for _ in range(4):  # let the pool start on the item that borrower needs
+                yield from fx.yield_now()
+            return pool, second, queued
+
+        return made
+
+    def op(state: Any, seen: list[Any]) -> fx.Effect[Any]:
+        return fx.scoped(state[0].reserve(1)).map(seen.append)
+
+    def check(state: Any, seen: list[Any]) -> fx.Effect[str | None]:
+        pool, second, queued = state
+
+        @fx.gen
+        def verdict():
+            usage, reservations = pool.state.usage, [i.reservations for i in pool.state.items]
+            yield from second.succeed(2)
+            served = yield from queued.join().timeout_option("2 seconds")
+            if served is None:
+                return f"borrower stranded, saw {seen}"
+            kept = usage == 3 and reservations == [0]
+            return None if kept else f"usage {usage}, reservations {reservations}, saw {seen}"
+
+        return verdict
+
+    return _Case(setup, op, check)
+
+
 class _OneChunk:
     """Standard input of one chunk, then its end."""
 
@@ -676,6 +718,7 @@ _CASES: dict[str, _Case] = {
     "ai budget tool call": _budget_case("tool call"),
     "stdio.stdin (read there)": _stdin_case(),
     "ai budget request reservation": _budget_case("request"),
+    "pool.reserve (borrower queued)": _pool_reserve_case(),
     "semaphore.take (free)": _semaphore_case(parked=False),
     "semaphore.take (woken)": _semaphore_case(parked=True),
     "semaphore.with_permits_traced (free)": _semaphore_traced_case(parked=False),

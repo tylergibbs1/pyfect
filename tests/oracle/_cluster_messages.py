@@ -15,7 +15,7 @@ from pyfect.cluster.envelope import AckChunk
 from pyfect.cluster.machine_id import MachineId
 from pyfect.cluster.message import OutgoingEnvelope, OutgoingRequest
 from pyfect.cluster.reply import Chunk, ReplyWithContext, WithExit
-from pyfect.cluster.snowflake import Generator
+from pyfect.cluster.snowflake import Generator, Snowflake
 from pyfect.context import Context
 from pyfect.http.headers import EMPTY
 from pyfect.rpc import AnyRpc
@@ -60,11 +60,12 @@ def make_request(
     entity_id: str = "1",
     entity_type: str = "test",
     shard: shard_id.ShardId | None = None,
+    request_id: Snowflake | None = None,
 ) -> fx.Effect[OutgoingRequest, Never, Generator]:
     def build(snowflakes: Any) -> OutgoingRequest:
         return OutgoingRequest(
             envelope=envelope.make_request(
-                request_id=snowflakes.next_unsafe(),
+                request_id=snowflakes.next_unsafe() if request_id is None else request_id,
                 address=entity_address.make(
                     shard_id=shard_id.make("default", 1) if shard is None else shard,
                     entity_type=EntityType(entity_type),

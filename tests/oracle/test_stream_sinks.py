@@ -117,6 +117,48 @@ def test_transduce_propagates_scope_error():
     testing.assert_failure(result, "Woops")
 
 
+def _keep_first(items: list[int]) -> Sink[int, object, int]:
+    return sink.succeed(items[0], tuple(items[1:]))
+
+
+@testing.effect
+def test_transduce_processes_leftovers_after_the_upstream_ends():
+    """processes leftovers after the upstream ends"""
+    taking: Sink[list[int], int, int] = sink.take(4)
+    take_first = taking.flat_map(_keep_first)
+    assert (yield from stream.make(1, 2, 3).transduce(take_first).run_collect()) == [1, 2, 3]
+
+
+@testing.effect
+def test_transduce_processes_leftovers_before_failing_without_pulling_the_upstream_again():
+    """processes leftovers before failing without pulling the upstream again"""
+    pulls = 0
+
+    def fail() -> fx.Effect[tuple[int, ...], str]:
+        nonlocal pulls
+        pulls += 1
+        return fx.fail("boom")
+
+    failing: Stream[int, str] = stream.from_pull(fx.succeed(fx.suspend(fail)))
+    taking: Sink[list[int], int, int] = sink.take(4)
+    transduced = stream.make(1, 2, 3).concat(failing).transduce(taking.flat_map(_keep_first))
+    assert (yield from transduced.catch_all(stream.succeed).run_collect()) == [1, 2, 3, "boom"]
+    assert pulls == 1
+
+
+@testing.effect
+def test_transduce_ends_at_input_its_sink_cannot_use():
+    """(pyfect) A parser of pairs leaves an odd last item over each time it runs, which would
+    never end the stream, as in Effect."""
+
+    def pair(items: list[int]) -> Sink[tuple[int, ...], object, int]:
+        return sink.succeed(tuple(items)) if len(items) == 2 else sink.succeed((), tuple(items))
+
+    taking: Sink[list[int], int, int] = sink.take(2)
+    pairs = stream.make(1, 2, 3).transduce(taking.flat_map(pair))
+    assert (yield from pairs.take(10).run_collect()) == [(1, 2), ()]
+
+
 # --- aggregateWithin --------------------------------------------------------------------
 
 

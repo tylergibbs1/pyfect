@@ -75,7 +75,7 @@ def test_reserve_matches_the_item_by_identity_not_equality():
     yield from pool.reserve(_Conn()).pipe(fx.provide_service(fx.Scope, reservation))
     assert pool.state.usage == 0
     yield from pool.reserve(item).pipe(fx.provide_service(fx.Scope, reservation))
-    assert pool.state.usage == 1
+    assert pool.state.usage == 2
     yield from reservation.close(fx.Success(None))
 
 
@@ -134,3 +134,27 @@ def test_usage_ttl_keeps_an_idle_reserved_item():
     yield from testing.adjust("2 seconds")
     assert finalized == [2]
     yield from reservation.close(fx.Success(None))
+
+
+@testing.effect
+def test_an_acquire_can_close_the_scope_that_owns_the_pool():
+    """The first resize acquires on a fiber the closing pool interrupts and waits for: when
+    that fiber closes the pool itself, the close still ends and the resource is released (the
+    hang of Effect's ``RcRef.test.ts`` "acquire can close the scope that owns the ref")."""
+    released: list[str] = []
+    owner = fx.CloseableScope()
+    acquire = (
+        fx.acquire_release(
+            fx.succeed("resource"), lambda a, _e: fx.sync(lambda: released.append(a))
+        )
+        .and_then(fx.yield_now())
+        .and_then(owner.close(fx.Success(None)))
+        .and_then(fx.never)
+    )
+    pool = yield from fx.Pool.make(acquire, size=1).pipe(fx.provide_service(fx.Scope, owner))
+    yield from testing.adjust(0)
+
+    assert released == ["resource"]
+    ex = yield from fx.scoped(pool.get()).exit()
+    assert isinstance(ex, fx.Failure)
+    assert ex.cause.has_interrupts_only

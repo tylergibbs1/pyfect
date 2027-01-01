@@ -153,6 +153,100 @@ def test_queued_with_permits_interrupted_at_any_operation_does_not_leak_permits(
     assert ran
 
 
+def _admits_the_smaller_waiter_when_the_larger_yields(
+    acquire_non_blocking: Callable[[fx.Semaphore], Any],
+) -> Any:
+    """A request for 2 permits yields at each op up to its park, with a request for 1 queued
+    behind it. Both permits come back, which wakes neither, as they are the larger request's;
+    then ``acquire_non_blocking`` takes one of them (it returns what gives it back)."""
+    yield_points = 0
+    while True:
+        sem = yield from fx.Semaphore.make(2)
+        yield from sem.take(2)
+        tasks: list[Callable[[], None]] = []
+        active = [True]
+        asked = [0]
+
+        def should_yield(
+            _: Fiber[Any, Any],
+            active: list[bool] = active,
+            asked: list[int] = asked,
+            at: int = yield_points + 1,
+        ) -> bool:
+            if active[0]:
+                asked[0] += 1
+            return active[0] and asked[0] == at
+
+        def flush(tasks: list[Callable[[], None]] = tasks) -> Any:
+            for _ in range(4):
+                _drain(tasks)
+                yield from fx.yield_now()
+                if not tasks:
+                    break
+
+        large = (
+            yield from sem.take(2)
+            .pipe(_on(_Custom(should_yield, tasks)))
+            .fork(start_immediately=True)
+        )
+        active[0] = False
+        if asked[0] <= yield_points:
+            yield from large.interrupt()
+            break
+        yield_points += 1
+
+        small = yield from sem.take(1).fork(start_immediately=True)
+        yield from sem.release(2)
+        yield from fx.yield_now()
+        release_non_blocking = yield from acquire_non_blocking(sem)
+        yield from flush()
+
+        assert small.poll_unsafe() == Success(1), yield_points
+        assert large.poll_unsafe() is None, yield_points
+
+        yield from sem.release(1)
+        yield from release_non_blocking
+        yield from flush()
+
+        assert large.poll_unsafe() == Success(2), yield_points
+        assert (yield from sem.release(2)) == 2, yield_points
+    assert yield_points > 0
+
+
+@testing.effect
+def test_admits_a_smaller_waiter_after_take_if_available_while_a_larger_one_yields():
+    """admits a smaller queued waiter after takeIfAvailable takes permits while a larger
+    waiter yields"""
+
+    def acquire(sem: fx.Semaphore) -> Any:
+        assert (yield from sem.take_if_available(1))
+        return sem.release(1)
+
+    yield from _admits_the_smaller_waiter_when_the_larger_yields(acquire)
+
+
+@testing.effect
+def test_admits_a_smaller_waiter_after_with_permits_if_available_while_a_larger_one_yields():
+    """admits a smaller queued waiter after withPermitsIfAvailable takes permits while a larger
+    waiter yields"""
+
+    def acquire(sem: fx.Semaphore) -> Any:
+        gate = yield from fx.Deferred[None].make()
+        acquired: list[bool] = []
+        body = fx.sync(lambda: acquired.append(True)).and_then(gate.wait()).as_("acquired")
+        holder = yield from sem.with_permits_if_available(body, 1).fork(start_immediately=True)
+        assert acquired
+        assert holder.poll_unsafe() is None
+
+        def release() -> Any:
+            yield from gate.succeed(None)
+            assert (yield from holder.join()) == fx.Some("acquired")
+
+        return fx.gen(release)
+
+    yield from _admits_the_smaller_waiter_when_the_larger_yields(acquire)
+
+
 @testing.effect
 def test_release_while_a_flush_is_pending_covers_the_new_waiters():
     """release while a flush is pending covers the new waiters"""

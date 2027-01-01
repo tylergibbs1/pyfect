@@ -9,7 +9,6 @@ those ports hold the fiber's resumes on a ``TaskQueue`` scheduler or sweep
 ``MaxOpsBeforeYield``, which places a yield at every step.
 """
 
-import gc
 import weakref
 from collections.abc import Callable
 from typing import Any, Never
@@ -20,6 +19,7 @@ import pyfect as fx
 from pyfect import schedule, testing
 from pyfect.pool import PoolItem, PoolStats, Strategy
 
+from ._garbage import collected as _collected
 from ._task_queue import TaskQueue
 
 
@@ -480,6 +480,96 @@ def test_reserve_takes_an_item_out_of_shared_circulation():
     assert (yield from fiber.join()) == 1
     assert (yield from count.get()) == 2
     yield from scope1.close(_DONE)
+
+
+@testing.effect
+def test_reserve_grows_the_pool_for_already_queued_borrowers():
+    """reserve grows the pool for already-queued borrowers"""
+    pool = yield from fx.Pool.make_with_ttl(
+        _Numbers().plain().delay("5 millis"),
+        min=0,
+        max=4,
+        concurrency=32,
+        time_to_live="60 seconds",
+    )
+    leases = (yield from fx.Scope()).fork_unsafe()
+
+    @fx.gen
+    def take():
+        item = yield from pool.get()
+        yield from pool.reserve(item)
+        return item
+
+    fibers = yield from fx.for_each(
+        range(4), lambda _: _in(leases, take).fork(start_immediately=True)
+    )
+    yield from testing.adjust("100 millis")
+
+    exits = [fiber.poll_unsafe() for fiber in fibers]
+    stats = yield from pool.stats()
+    for fiber in fibers:
+        yield from fiber.interrupt()
+    yield from leases.close(_DONE)
+
+    assert exits == [fx.Success(1), fx.Success(2), fx.Success(3), fx.Success(4)]
+    assert stats == PoolStats(idle=0, used=4, acquiring=0, pending=0, min=0, max=4)
+
+
+@testing.effect
+def test_a_reservation_that_outlives_its_lease_does_not_strand_the_next_borrower():
+    """a reservation that outlives its lease does not strand the next borrower"""
+    pool = yield from fx.Pool.make_with_ttl(
+        _Numbers().plain(), min=0, max=2, concurrency=2, time_to_live="60 seconds"
+    )
+    lease = (yield from fx.Scope()).fork_unsafe()
+    item = yield from _in(lease, pool.get())
+    yield from pool.reserve(item)
+    yield from lease.close(_DONE)
+
+    following = yield from pool.use(fx.succeed).fork(start_immediately=True)
+    yield from testing.adjust(0)
+    ex = following.poll_unsafe()
+    yield from following.interrupt()
+
+    assert ex == fx.Success(2)
+
+
+@testing.effect
+def test_reserving_an_item_with_several_leases_does_not_open_extra_items():
+    """reserving an item with several leases does not open extra items"""
+    numbers = _Numbers()
+    pool = yield from fx.Pool.make_with_ttl(
+        numbers.plain(), min=0, max=3, concurrency=2, time_to_live="60 seconds"
+    )
+    item = yield from pool.get()
+    yield from pool.get()
+    yield from pool.reserve(item)
+
+    yield from pool.get()
+    yield from pool.get()
+    yield from testing.adjust(0)
+
+    assert numbers.acquired == 2
+
+
+@testing.effect
+def test_invalidating_a_reserved_item_does_not_open_extra_items():
+    """invalidating a reserved item does not open extra items"""
+    numbers = _Numbers()
+    pool = yield from fx.Pool.make_with_ttl(
+        numbers.plain(), min=0, max=3, concurrency=2, time_to_live="60 seconds"
+    )
+    lease = (yield from fx.Scope()).fork_unsafe()
+    item = yield from _in(lease, pool.get())
+    yield from pool.reserve(item)
+    yield from pool.invalidate(item)
+    yield from lease.close(_DONE)
+
+    yield from pool.get()
+    yield from pool.get()
+    yield from testing.adjust(0)
+
+    assert numbers.acquired == 2
 
 
 def _shared_resource_pool() -> fx.Effect[fx.Pool[str], Never, fx.Scope]:
@@ -1132,28 +1222,6 @@ def test_admits_one_waiter_per_released_lease():
 
 class _Resource:
     """A weakly referenceable resource."""
-
-
-def _collected(references: list[weakref.ref[Any]]) -> fx.Effect[bool]:
-    """Whether every referent is gone, collecting across scheduler turns as
-    Effect's ``collectGarbage`` collects across jobs (up to 8): a turn's tasks
-    stay referenced until it ends. It stops once they are gone: late in a full
-    run a collection walks about 800k objects (0.26 s on CPython 3.14.4 here,
-    slower on a CI runner), and 8 of them timed these tests out on Linux CI."""
-
-    def gone() -> bool:
-        return all(reference() is None for reference in references)
-
-    @fx.gen
-    def body():
-        for _ in range(8):
-            yield from fx.yield_now()
-            gc.collect()
-            if gone():
-                return True
-        return False
-
-    return body
 
 
 @testing.effect

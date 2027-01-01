@@ -490,3 +490,76 @@ def test_reports_idle_expiry_defects_at_unhandled_log_level():
         assert _logged_defects(logged) == [(fx.LogLevel.WARN, ["release a"])]
 
     yield from _capturing_warn(logged, body)
+
+
+# --- acquisition startup -----------------------------------------------------------------
+
+
+@testing.effect
+def test_shares_the_acquisition_with_a_get_resumed_by_acquire():
+    """shares the acquisition with a get resumed by acquire"""
+    counter = _Counter()
+    started = yield from fx.Deferred[None].make()
+    ref = yield from fx.RcRef.make(
+        fx.acquire_release(
+            started.succeed(None).and_then(fx.sync(counter.acquire)),
+            lambda _a, _e: fx.sync(counter.release),
+        )
+    )
+    scope = fx.CloseableScope()
+    second = yield from _in(scope, started.wait().and_then(ref.get())).fork(start_immediately=True)
+
+    assert (yield from fx.scoped(ref.get())) == 1
+    assert (yield from second.join()) == 1
+    assert counter.released == 0
+    yield from scope.close(fx.Success(None))
+    assert counter.released == 1
+
+
+@testing.effect
+def test_propagates_an_acquisition_defect_to_a_get_resumed_by_acquire():
+    """propagates an acquisition defect to a get resumed by acquire"""
+    started = yield from fx.Deferred[None].make()
+    ref = yield from fx.RcRef.make(started.succeed(None).and_then(fx.die("boom")))
+    second = yield from started.wait().and_then(fx.scoped(ref.get())).fork(start_immediately=True)
+
+    died = fx.Failure(fx.cause.die("boom"))
+    assert (yield from fx.scoped(ref.get()).exit()) == died
+    assert (yield from second.await_exit()) == died
+
+
+@testing.effect
+def test_interrupting_a_get_resumed_by_acquire_keeps_the_acquisition_running():
+    """interrupting a get resumed by acquire keeps the acquisition running"""
+    started = yield from fx.Deferred[None].make()
+    gate = yield from fx.Deferred[None].make()
+    ref = yield from fx.RcRef.make(started.succeed(None).and_then(gate.wait()))
+    second = yield from started.wait().and_then(fx.scoped(ref.get())).fork(start_immediately=True)
+    first = yield from fx.scoped(ref.get()).fork(start_immediately=True)
+
+    yield from second.interrupt()
+    assert _interrupted((yield from second.await_exit()))
+    yield from gate.succeed(None)
+    assert (yield from first.await_exit()) == fx.Success(None)
+
+
+@testing.effect
+def test_acquire_can_close_the_scope_that_owns_the_ref():
+    """acquire can close the scope that owns the ref"""
+    counter = _Counter()
+    owner = fx.CloseableScope()
+    ref = yield from _in(
+        owner,
+        fx.RcRef.make(
+            counter.resource().and_then(owner.close(fx.Success(None))).and_then(fx.never)
+        ),
+    )
+
+    getter = yield from fx.scoped(ref.get()).fork(start_immediately=True)
+    yield from testing.adjust(0)
+    ex = getter.poll_unsafe()
+    yield from getter.interrupt()
+
+    assert isinstance(ex, fx.Failure)
+    assert ex.cause.has_interrupts_only
+    assert counter.released == 1

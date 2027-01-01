@@ -1204,6 +1204,53 @@ def test_stream_invalid_events():
     assert mock.bodies[0]["stream"] is True
 
 
+@pytest.mark.parametrize("with_choices", [False, True], ids=["alone", "with choices"])
+@pytest.mark.parametrize(
+    "arguments",
+    [['{"input":"hello"}'], ['{"input":"hello"}', '{"input":"hel']],
+    ids=["complete call", "complete and truncated calls"],
+)
+@testing.effect
+def test_stream_error_runs_no_tool(arguments: list[str], with_choices: bool):
+    """streamText / reports a mid-stream error ${withChoices ? "with" : "without"} choices without running pending tool calls"""  # noqa: E501
+    id = "chatcmpl_error_1"
+    error = {"message": "The model crashed", "type": "InternalServerError", "code": 500}
+    calls = [
+        {
+            "index": index,
+            "id": f"call_{index}",
+            "type": "function",
+            "function": {"name": "TestTool", "arguments": text},
+        }
+        for index, text in enumerate(arguments)
+    ]
+    events: list[object] = [
+        chunk(id, {"content": "Half an"}, error=None),
+        chunk(id, {"tool_calls": calls}),
+        chunk(id, {}, error=error) if with_choices else {"error": error},
+        "[DONE]",
+    ]
+    handled: list[Input] = []
+
+    def handler(params: Input, _: object) -> fx.Effect[Output]:
+        handled.append(params)
+        return fx.succeed({"output": params["input"]})
+
+    parts = yield from _provided(
+        lm.stream_text("use the tool", toolkit=TestToolkit).run_collect(),
+        mock_sse(events),
+        "gpt-4o-mini",
+        None,
+        TestToolkit.to_layer(TestTool.handler(handler)),
+    )
+    assert handled == []
+    assert _text(parts) == "Half an"
+    assert [p.error for p in parts if isinstance(p, R.ErrorPart)] == [error]
+    assert not {"tool-call", "tool-result"} & set(_types(parts))
+    assert [p.id for p in parts if isinstance(p, R.ToolParamsEndPart)] == [c["id"] for c in calls]
+    assert _first(parts, R.FinishPart).reason == "error"
+
+
 @testing.effect
 def test_stream_null_name_fragments():
     """streamText / assembles streamed tool args when continuation fragments have function.name: null"""  # noqa: E501

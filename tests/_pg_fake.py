@@ -5,7 +5,8 @@ message: ``FATAL`` with the socket left open, say, which no real server does on 
 ``FakePg(answer)`` serves until its ``with`` block ends. ``answer(sql)`` is the reply to
 ``sql``'s ``Execute``: messages, messages the rest follows only later (``Then``), or an
 ``Ended``, after which the server says nothing more and waits for the client to hang up
-(``client_closed``).
+(``client_closed``). A cancel request only runs ``on_cancel``: an ``answer`` still working on a
+statement decides what the cancel does to it.
 """
 
 from __future__ import annotations
@@ -73,7 +74,8 @@ def respond(sql: str) -> bytes:
 _ROW_DESCRIPTION = message(
     "T", struct.pack("!H", 1) + b"value\0" + struct.pack("!IHIhih", 0, 0, 25, -1, -1, 0)
 )
-_READY = message("Z", b"I")
+_SETS_TRANSACTION = {"BEGIN": True, "COMMIT": False, "ROLLBACK": False}
+"""Whether a transaction is open after each of these."""
 _PARAMETERS = {
     "server_version": "17.0",
     "client_encoding": "UTF8",
@@ -89,7 +91,8 @@ class _BackendEnded(Exception):
 
 class FakePg:
     """``on_parse(name, sql)`` and ``on_close(name)`` may end the session at a ``Parse`` or at
-    the ``Close`` of a prepared statement."""
+    the ``Close`` of a prepared statement. ``on_cancel()`` runs when a cancel request comes, on
+    a thread of its own."""
 
     def __init__(
         self,
@@ -97,10 +100,12 @@ class FakePg:
         *,
         on_parse: Callable[[str, str], Ended | None] = lambda name, sql: None,
         on_close: Callable[[str], Ended | None] = lambda name: None,
+        on_cancel: Callable[[], None] = lambda: None,
     ) -> None:
         self._answer = answer
         self._on_parse = on_parse
         self._on_close = on_close
+        self._on_cancel = on_cancel
         self._stack = contextlib.ExitStack()
         self._sessions: list[socket.socket] = []
         self.client_closed = threading.Event()
@@ -144,13 +149,15 @@ class FakePg:
             body = _read(conn, struct.unpack("!I", _read(conn, 4))[0] - 4)
             (code,) = struct.unpack("!I", body[:4])
             if code == _CANCEL_REQUEST:
+                self._on_cancel()
                 return False
             if code not in _ENCRYPTION_REQUESTS:
                 break
             conn.sendall(b"N")
         parameters = (message("S", f"{k}\0{v}\0".encode()) for k, v in _PARAMETERS.items())
         key = message("K", struct.pack("!II", 4000 + self.connections, 1))
-        conn.sendall(message("R", struct.pack("!I", 0)) + b"".join(parameters) + key + _READY)
+        ready = message("Z", b"I")
+        conn.sendall(message("R", struct.pack("!I", 0)) + b"".join(parameters) + key + ready)
         return True
 
 
@@ -172,6 +179,7 @@ class _Session:
         self._portal = ""
         self._skipping = False
         """After an error, up to the next ``Sync``."""
+        self._in_transaction = False
         self._out = b""
 
     def run(self) -> None:
@@ -182,7 +190,7 @@ class _Session:
                 return
             if tag == b"S":
                 self._skipping = False
-                self._out += _READY
+                self._out += message("Z", b"T" if self._in_transaction else b"I")
                 self._flush()
             elif tag == b"H":
                 self._flush()
@@ -206,6 +214,8 @@ class _Session:
             self._out += _ROW_DESCRIPTION if _is_select(sql) else message("n")
         elif tag == b"E":
             self._reply(self._answer(self._portal))
+            if not self._skipping and self._portal in _SETS_TRANSACTION:
+                self._in_transaction = _SETS_TRANSACTION[self._portal]
         elif tag == b"C":
             self._end_if(self._on_close(body[1:-1].decode()))
             self._out += message("3")
