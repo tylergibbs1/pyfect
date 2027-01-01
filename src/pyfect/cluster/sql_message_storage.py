@@ -244,6 +244,16 @@ class _Storage:
         )
         self.messages_table = f"{prefix}_messages"
         self.replies_table = f"{prefix}_replies"
+        # save_reply locks a row before its index entries, the reverse of the claim query,
+        # so waiting for it can deadlock. The shard index keeps the claim from locking
+        # other runners' messages, which their claims would then skip.
+        self.claim_hint: Fragment = sql.on_dialect_or_else(
+            mssql=lambda: sql(
+                "WITH (UPDLOCK, READPAST, READCOMMITTEDLOCK, ROWLOCK, INDEX({}))",
+                sql.identifier(f"{self.messages_table}_shard_idx"),
+            ),
+            or_else=lambda: sql.literal(""),
+        )
         reply_join = (
             "r.kind as reply_kind, r.payload as reply_payload, r.sequence as reply_sequence"
         )
@@ -704,7 +714,7 @@ class _Storage:
             "ORDER BY m.rowid ASC {} {}",
             self.message_join_columns,
             self.messages,
-            self.update_lock,
+            self.claim_hint,
             self.replies,
             self.shard_list(shard_ids),
             address_filter,

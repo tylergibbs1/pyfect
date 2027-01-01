@@ -1,7 +1,7 @@
 """Ports of platform-node's ``test/cluster/SqlMessageStorage.integration.test.ts``
-cases for ``delete_processed`` (Effect 4.1.4, #10267) and the lookup-index
-migrations, on the backends of ``_sql_storage_backends``. Each test's
-docstring is the Effect test title.
+cases for ``delete_processed`` (Effect 4.1.4, #10267), the lookup-index
+migrations and SQL Server's locks, on the backends of
+``_sql_storage_backends``. Each test's docstring is the Effect test title.
 
 The deadlock cases pause one transaction inside a test trigger and run
 ``delete_processed`` while it waits, as Effect's do; table and trigger names
@@ -17,10 +17,11 @@ import pytest
 
 import pyfect as fx
 from pyfect import testing
-from pyfect.cluster import snowflake
+from pyfect.cluster import shard_id, snowflake
 from pyfect.cluster import sql_message_storage as SqlMessageStorage
 from pyfect.cluster.cluster_error import PersistenceError
-from pyfect.cluster.message import OutgoingEnvelope, OutgoingRequest
+from pyfect.cluster.envelope import AckChunk
+from pyfect.cluster.message import IncomingRequest, OutgoingEnvelope, OutgoingRequest
 from pyfect.cluster.message_storage import SaveDuplicate, SaveSuccess, make_encoded
 from pyfect.cluster.snowflake import Generator as SnowflakeGenerator
 from pyfect.duration import millis
@@ -115,18 +116,19 @@ def _interrupt(request: OutgoingRequest) -> fx.Effect[OutgoingEnvelope, Any, Sno
     )
 
 
-def _wait_for(check: fx.Effect[Sequence[Row], Any]) -> fx.Effect[None, Any]:
+def _wait_for(check: fx.Effect[Sequence[Row], Any]) -> fx.Effect[Sequence[Row], Any]:
     """Polls ``check`` until it gives a row: another connection is paused
-    in a test trigger's sleep."""
+    in a test trigger's sleep or by a lock."""
 
-    def loop() -> Body:
-        while not (yield from check):
+    def loop() -> Generator[fx.Effect[Any, Any, Any], Any, Sequence[Row]]:
+        while not (rows := (yield from check)):
             yield from fx.sleep(millis(10))
+        return rows
 
     return fx.gen(loop).timeout("5 seconds")
 
 
-def _wait_for_pg_sleep(sql: SqlClientService) -> fx.Effect[None, Any]:
+def _wait_for_pg_sleep(sql: SqlClientService) -> fx.Effect[Sequence[Row], Any]:
     return _wait_for(
         sql(
             "SELECT 1 FROM pg_stat_activity "
@@ -135,7 +137,7 @@ def _wait_for_pg_sleep(sql: SqlClientService) -> fx.Effect[None, Any]:
     )
 
 
-def _wait_for_mysql_sleep(sql: SqlClientService) -> fx.Effect[None, Any]:
+def _wait_for_mysql_sleep(sql: SqlClientService) -> fx.Effect[Sequence[Row], Any]:
     return _wait_for(
         sql(
             "SELECT 1 FROM information_schema.PROCESSLIST "
@@ -144,13 +146,24 @@ def _wait_for_mysql_sleep(sql: SqlClientService) -> fx.Effect[None, Any]:
     )
 
 
-def _wait_for_mssql_waitfor(sql: SqlClientService) -> fx.Effect[None, Any]:
+def _wait_for_mssql_waitfor(sql: SqlClientService) -> fx.Effect[Sequence[Row], Any]:
     return _wait_for(
         sql(
             "SELECT 1 FROM sys.dm_exec_requests "
             "WHERE session_id <> @@SPID AND wait_type = 'WAITFOR'"
         )
     )
+
+
+def _session_id(sql: SqlClientService) -> fx.Effect[int, Any]:
+    return sql("SELECT @@SPID AS spid").map(lambda rows: int(str(rows[0]["spid"])))
+
+
+def _wait_for_mssql_blocked_by(sql: SqlClientService, session: int) -> fx.Effect[int, Any]:
+    """Waits until another session is blocked by the given one, and gives its id."""
+    return _wait_for(
+        sql("SELECT session_id FROM sys.dm_exec_requests WHERE blocking_session_id = {}", session)
+    ).map(lambda rows: int(str(rows[0]["session_id"])))
 
 
 def _ids(env: Env, table: str, request: OutgoingRequest) -> fx.Effect[Sequence[Row], Any]:
@@ -550,6 +563,143 @@ def test_fails_the_migrations_when_the_retention_index_cannot_be_created(mysql_b
 
 
 # --- SQL Server ---------------------------------------------------------------------------
+
+
+@testing.live(timeout="30 seconds")
+def test_unprocessed_messages_does_not_deadlock_with_a_concurrent_save_reply(
+    mssql_backend: Backend,
+):
+    """unprocessedMessages does not deadlock with a concurrent saveReply (Effect main, #12211)"""
+
+    def body(env: Env) -> Body:
+        sql, storage = env.sql, env.storage
+        snowflakes = yield from SnowflakeGenerator()
+        # Processed rows in many shards make the claim use a secondary index with a key
+        # lookup instead of scanning the clustered index.
+        yield from sql(
+            "WITH n AS (SELECT TOP (2000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i "
+            "FROM sys.all_objects a CROSS JOIN sys.all_objects b) "
+            "INSERT INTO {} (id, shard_id, entity_type, entity_id, kind, tag, payload, headers, "
+            "processed, request_id, last_reply_id) "
+            "SELECT i, CONCAT('default:', ((i - 1) % 300) + 1), 'test', CAST(i AS VARCHAR(50)), "
+            "0, 'GetUser', '{{\"id\":1}}', '{{}}', 1, i, i FROM n",
+            env.messages,
+        ).unprepared
+        yield from sql("UPDATE STATISTICS {} WITH FULLSCAN", env.messages).unprepared
+
+        # An acknowledgement already processed, before the request's row in the request_id
+        # index: save_reply waits for it once it has locked the request's row, before it
+        # updates that row's index entries.
+        first_ack = snowflakes.next_unsafe()
+        request = yield from make_request(
+            rpc=StreamRpc, payload=PrimaryKeyPayload(id=10000), entity_id="10000"
+        )
+        first_other = yield from make_request(payload={"id": 20000}, entity_id="20000")
+        second_other = yield from make_request(payload={"id": 30000}, entity_id="30000")
+        yield from storage.save_request(request)
+        chunk = yield from make_chunk_reply(request)
+        yield from storage.save_reply(chunk)
+        ack = AckChunk(
+            id=first_ack,
+            address=request.envelope.address,
+            request_id=request.envelope.request_id,
+            reply_id=chunk.reply.id,
+        )
+        yield from storage.save_envelope(OutgoingEnvelope(envelope=ack, rpc=StreamRpc))
+        yield from storage.save_envelope((yield from make_ack_chunk(request, chunk)))
+        yield from storage.save_request(first_other)
+        yield from storage.save_request(second_other)
+        reply = yield from make_reply(request)
+        shards = [request.envelope.address.shard_id]
+
+        locked = yield from fx.Deferred[int].make()
+        release = yield from fx.Latch.make()
+
+        def hold() -> Body:
+            session = yield from _session_id(sql)
+            yield from sql(
+                "SELECT 1 FROM {} WITH (XLOCK) WHERE id = {}", env.messages, str(first_ack)
+            )
+            yield from locked.succeed(session)
+            yield from release.wait()
+
+        holder = yield from sql.with_transaction(fx.gen(hold)).fork()
+
+        def race() -> Body:
+            holding = yield from locked.wait()
+            replying = yield from storage.save_reply(reply).exit().fork()
+            reply_session = yield from _wait_for_mssql_blocked_by(sql, holding)
+            polling = yield from storage.unprocessed_messages(shards).exit().fork()
+            # Until the poll has ended, or waits for the reply's lock.
+            yield from polling.join().race(_wait_for_mssql_blocked_by(sql, reply_session))
+            yield from release.open()
+            yield from holder.join()
+
+            replied = yield from replying.join()
+            polled = yield from polling.join()
+            assert isinstance(replied, Success), replied
+            assert isinstance(polled, Success), polled
+            assert [
+                message.envelope.request_id
+                for message in polled.value
+                if isinstance(message, IncomingRequest)
+            ] == [first_other.envelope.request_id, second_other.envelope.request_id]
+            assert (yield from storage.unprocessed_messages(shards)) == []
+            assert (yield from storage.replies_for([request])) == [reply.reply]
+
+        yield from fx.gen(race).ensuring(release.open().and_then(holder.await_exit()))
+
+    yield from run(mssql_backend, body)
+
+
+@testing.live(timeout="30 seconds")
+def test_unprocessed_messages_does_not_skip_messages_while_another_runner_claims_its_own(
+    mssql_backend: Backend,
+):
+    """unprocessedMessages does not skip messages while another runner claims its own
+    (Effect main, #12211)"""
+
+    def body(env: Env) -> Body:
+        sql, storage = env.sql, env.storage
+        # With this many processed rows SQL Server prefers an index without shard_id for
+        # the claim.
+        yield from sql(
+            "WITH n AS (SELECT TOP (20010) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i "
+            "FROM sys.all_objects a CROSS JOIN sys.all_objects b) "
+            "INSERT INTO {} (id, shard_id, entity_type, entity_id, kind, tag, payload, headers, "
+            "processed, request_id, last_reply_id) "
+            "SELECT i, CONCAT('default:', IIF(i > 20000, i % 2, i % 300) + 1), 'test', "
+            "CAST(i AS VARCHAR(50)), 0, 'GetUser', '{{\"id\":1}}', '{{}}', IIF(i > 20000, 0, 1), "
+            "i, IIF(i > 20000, NULL, i) FROM n",
+            env.messages,
+        ).unprepared
+        yield from sql("UPDATE STATISTICS {} WITH FULLSCAN", env.messages).unprepared
+
+        claimed = yield from fx.Latch.make()
+        release = yield from fx.Latch.make()
+        claim = storage.unprocessed_messages([shard_id.make("default", 1)])
+        other = yield from sql.with_transaction(
+            claim.tap(lambda _: claimed.open().and_then(release.wait()))
+        ).fork()
+
+        def race() -> Body:
+            yield from claimed.wait().race_first(other.join())
+            messages = yield from storage.unprocessed_messages(
+                [shard_id.make("default", 2)]
+            ).timeout("5 seconds")
+            assert [message.envelope.request_id for message in messages] == [
+                20001,
+                20003,
+                20005,
+                20007,
+                20009,
+            ]
+            yield from release.open()
+            assert len((yield from other.join())) == 5
+
+        yield from fx.gen(race).ensuring(release.open().and_then(other.await_exit()))
+
+    yield from run(mssql_backend, body)
 
 
 @testing.live(timeout="30 seconds")
