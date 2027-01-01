@@ -15,6 +15,7 @@ Omitted, with the reason:
 """
 
 from collections.abc import Callable
+from urllib.parse import quote
 
 import pytest
 from _growth import assert_near_linear
@@ -127,6 +128,26 @@ def test_parametric_case_insensitive_with_multiple_routes() -> None:
         router.on(method, path, True)
     for method, _, url, params in tests:
         assert _params(router.find(method, url)) == params
+
+
+def test_case_insensitive_routes_containing_a_dotted_capital_i_keep_offsets_aligned() -> None:
+    """case insensitive routes containing İ keep parameter and wildcard offsets aligned"""
+    router = _insensitive()
+    router.on("GET", "/users/:name/posts", True)
+    router.on("GET", "/İ/:id", True)
+    router.on("GET", "/İ/Items", True)
+    router.on("GET", "/οσİτ", True)
+
+    assert _params(router.find("GET", "/users/%C4%B0stanbul/posts")) == {"name": "İstanbul"}
+    assert _params(router.find("GET", "/%C4%B0/AbC")) == {"id": "AbC"}
+    assert router.find("GET", "/%C4%B0/items") is not None
+    # "Σ" lower-cases to "ς" at the end of a word, and "İ" continues the word
+    assert router.find("GET", quote("/ΟΣİΤ")) is not None
+
+    wildcard_router = _insensitive()
+    wildcard_router.on("GET", "/İ/Files/*", True)
+    found = wildcard_router.find("GET", "/%C4%B0/files/Dir/File")
+    assert _params(found) == {"*": "Dir/File"}
 
 
 # --- matching order, methods ------------------------------------------------------------

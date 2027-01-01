@@ -20,6 +20,7 @@ from pyfect.http.find_my_way._nodes import (
 )
 from pyfect.http.find_my_way._paths import (
     closing_parenthesis,
+    lower,
     remove_duplicate_slashes,
     trim_last_slash,
     trim_regex_anchors,
@@ -259,10 +260,10 @@ class Router[A]:
         parent_index = len(tree.prefix)
         current: Node = tree
         params: list[str] = []
-        lower = not self.config.case_sensitive
+        insensitive = not self.config.case_sensitive
         # Decoded lookups see a literal % in the request as %25.
         escape = self.config.decode_static_path
-        i = 0
+        i: int = 0
         while i <= len(pattern):
             char = pattern[i : i + 1]
             if char == ":" and pattern[i + 1 : i + 2] == ":":
@@ -272,8 +273,8 @@ class Router[A]:
             is_wildcard = char == "*"
             if is_param or is_wildcard or (i == len(pattern) and i != parent_index):
                 static_path = pattern[parent_index:i]
-                if lower:
-                    static_path = static_path.lower()
+                if insensitive:
+                    static_path = lower(static_path)
                 static_path = static_path.replace("::", ":")
                 if escape:
                     static_path = static_path.replace("%", "%25")
@@ -349,8 +350,8 @@ class Router[A]:
                     raise ValueError("Wildcard must be the last character in the route")
             i += 1
 
-        if lower:
-            pattern = pattern.lower()
+        if insensitive:
+            pattern = lower(pattern)
         if pattern == "*":
             pattern = "/*"
         route = _Route(method, pattern)
@@ -376,8 +377,8 @@ class Router[A]:
         elif _CLEAN_SINGLE_PARAM.match(path):
             if method not in self._single_param_disabled:
                 prefix = path[: path.index(":")]
-                if lower:
-                    prefix = prefix.lower()
+                if insensitive:
+                    prefix = lower(prefix)
                 prefix = self._escape_percent(prefix)
                 self._single_param.setdefault(method, {}).setdefault(prefix, stored)
         elif _COMPLEX_PARAM.search(path):
@@ -410,7 +411,7 @@ class Router[A]:
             path, query, decode_param = normalized
         origin = path
         if not clean and not self.config.case_sensitive:
-            path = path.lower()
+            path = lower(path)
 
         def result(handle: Handler[object], values: list[str]) -> FindResult[A]:
             return FindResult(

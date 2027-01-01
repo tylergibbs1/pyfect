@@ -41,3 +41,19 @@ def trim_regex_anchors(regex: str) -> str:
     if regex[-2:-1] == "$":
         regex = regex[:-2] + regex[-1]
     return regex
+
+
+def lower(path: str) -> str:
+    """``path`` in lower case, as long as it was: offsets into it also slice the original
+    path. "İ" (U+0130), the only character that lower-cases to two, is kept, as in Unicode's
+    simple case folding. The path is lower-cased as a whole, because "Σ" depends on the
+    characters around it."""
+    lowered = path.lower()
+    if len(lowered) == len(path):
+        return lowered
+    parts: list[str] = []
+    start = 0
+    for part in path.split("İ"):
+        parts.append(lowered[start : start + len(part)])
+        start += len(part) + 2
+    return "İ".join(parts)
