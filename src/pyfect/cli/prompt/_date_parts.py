@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from calendar import monthrange
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -60,10 +61,16 @@ class Locales:
 class WallClock:
     """A local wall-clock time with JavaScript ``Date``'s setters: setting a
     field out of range carries into the larger ones (day 32 is the next
-    month's first)."""
+    month's first). A year or month edit limits the day to the month's last."""
 
     def __init__(self, value: datetime) -> None:
         self.value = value
+        self._kept_day = value.day
+
+    def keep_day(self) -> None:
+        """The day year and month edits start from, until the next call, is the
+        current one: passing through a shorter month does not lose it."""
+        self._kept_day = self.value.day
 
     def _set(
         self,
@@ -121,11 +128,16 @@ class WallClock:
     def milliseconds(self) -> int:
         return self.value.microsecond // 1000
 
+    def _set_year_month(self, year: int, month: int) -> None:
+        year, month = year + month // 12, month % 12
+        _, last_day = monthrange(year, month + 1)
+        self._set(year=year, month=month, day=min(self._kept_day, last_day))
+
     def set_year(self, value: int) -> None:
-        self._set(year=value)
+        self._set_year_month(value, self.month)
 
     def set_month(self, value: int) -> None:
-        self._set(month=value)
+        self._set_year_month(self.year, value)
 
     def set_day(self, value: int) -> None:
         self._set(day=value)

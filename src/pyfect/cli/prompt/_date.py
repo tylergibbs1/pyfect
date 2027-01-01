@@ -99,6 +99,7 @@ class _DatePrompt:
     def _move(self, state: _State, index: int | None) -> Effect[Action[_State, datetime]]:
         if index is None:
             return succeed(Beep())
+        state.clock.keep_day()
         return succeed(NextFrame(replace(state, typed="", cursor=index)))
 
     def _step(self, state: _State, step: Callable[[], None]) -> Effect[Action[_State, datetime]]:

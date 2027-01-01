@@ -4,7 +4,8 @@ Each test's docstring is the Effect test title. Prompts run on
 ``testing.TestTerminal``, as in Effect 4.2: key presses queued before the prompt
 starts are read in order, and input ends with the script.
 ``Prompt.Date`` values are aware local datetimes where Effect has a JavaScript
-``Date``.
+``Date``, so a prompt never edits its ``initial`` value, and "uses the updated day
+when the prompt runs again", which needs a run that did, is not ported.
 """
 
 from __future__ import annotations
@@ -168,6 +169,45 @@ def test_starts_a_fresh_typed_buffer_when_tab_wraps_a_single_editable_field(env:
     yield from input_text("5\n")
     result = yield from prompt.date("When", initial=datetime(2024, 1, 1, 12), date_mask="DD")
     assert result == datetime(2024, 1, 5, 12).astimezone()
+
+
+@testing.effect
+def test_clamps_the_day_to_the_last_day_of_a_shorter_month(env: Services[Env]):
+    """clamps the day to the last day of a shorter month"""
+    yield from input_key("up")
+    yield from input_key("enter")
+    result = yield from prompt.date("When", initial=datetime(2024, 1, 31, 12), date_mask="MM-DD")
+    assert result == datetime(2024, 2, 29, 12).astimezone()
+
+
+@testing.effect
+def test_passing_through_a_shorter_month_keeps_the_day(env: Services[Env]):
+    yield from input_key("up")
+    yield from input_key("up")
+    yield from input_key("enter")
+    result = yield from prompt.date("When", initial=datetime(2024, 1, 31, 12), date_mask="MM-DD")
+    assert result == datetime(2024, 3, 31, 12).astimezone()
+
+
+@testing.effect
+def test_preserves_the_day_while_retyping_a_leap_year(env: Services[Env]):
+    """preserves the day while retyping a leap year"""
+    yield from input_text("2024\n")
+    result = yield from prompt.date(
+        "When", initial=datetime(2024, 2, 29, 12), date_mask="YYYY-MM-DD"
+    )
+    assert result == datetime(2024, 2, 29, 12).astimezone()
+
+
+@testing.effect
+def test_uses_the_updated_day_after_moving_from_the_day_field(env: Services[Env]):
+    """uses the updated day after moving from the day field"""
+    yield from input_text("5")
+    yield from input_key("tab")
+    yield from input_key("up")
+    yield from input_key("enter")
+    result = yield from prompt.date("When", initial=datetime(2024, 1, 1, 12), date_mask="DD-MM")
+    assert result == datetime(2024, 2, 5, 12).astimezone()
 
 
 # --- Prompt.succeed / Prompt.all -------------------------------------------------------
