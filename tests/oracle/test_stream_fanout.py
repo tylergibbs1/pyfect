@@ -622,6 +622,15 @@ class _Flag:
 
 
 @testing.effect(asyncio=True)
+def test_to_async_iterable_rejects_when_a_finalizer_dies_at_stream_end():
+    """toAsyncIterable - rejects when a finalizer dies at stream end"""
+    defect = ValueError("finalizer")
+    iterator = aiter(stream.make(1).ensuring(fx.die(defect)).to_async_iterable())
+    assert (yield from fx.from_async(lambda: anext(iterator))) == 1
+    assert (yield from fx.from_async(lambda: _caught(anext(iterator)))) is defect
+
+
+@testing.effect(asyncio=True)
 def test_to_async_iterable_overlapping_reads_preserve_buffered_values():
     """toAsyncIterable - overlapping reads preserve buffered values"""
     iterator = aiter(stream.range(1, 6, chunk_size=2).to_async_iterable())

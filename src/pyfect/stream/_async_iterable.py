@@ -21,7 +21,8 @@ from pyfect._fiber import Fiber
 from pyfect.context import Context
 from pyfect.exit import Exit, Failure, Success, die
 from pyfect.logger import log_error
-from pyfect.pull import is_done_cause
+from pyfect.pull import filter_done
+from pyfect.result import Ok
 from pyfect.run import await_fiber, run_async, run_fork
 from pyfect.scope import CloseableScope
 from pyfect.stream._base import StreamChannel
@@ -93,13 +94,14 @@ class StreamAsyncIterator(Generic[A_co]):
         if isinstance(ex, Success):
             self._chunk = iter(ex.value)
             return next(self._chunk)
-        if is_done_cause(ex.cause):
+        found = filter_done(ex.cause)
+        if isinstance(found, Ok):
             await self._close(_DONE)
             raise StopAsyncIteration
         if self._closing is not None and ex.cause.has_interrupts_only:
             return await self._ended()
-        await self._close_reporting(ex)
-        raise ex.cause.raisable()
+        await self._close_reporting(Failure(found.error))
+        raise found.error.raisable()
 
     async def aclose(self) -> None:
         """Interrupt a pull in flight and close the run's scope. Closing

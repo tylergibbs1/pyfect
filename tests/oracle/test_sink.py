@@ -439,3 +439,14 @@ def test_flat_map_with_leftovers():
     flat = [n for chunk in chunks for n in chunk]
     assert option == Some(flat[0])
     assert count + (0 if option is None else 1) == len(flat)
+
+
+# --- finalizers -----------------------------------------------------------------------
+
+
+@testing.effect
+def test_catch_cause_does_not_catch_the_defect_of_an_upstream_finalizer():
+    """catchCause does not catch the defect of an upstream finalizer"""
+    dying = stream.make(1).ensuring(fx.die("finalizer"))
+    ex = yield from dying.run(sink.drain.catch_cause(lambda _: fx.void)).exit()
+    assert ex == fx.exit.die("finalizer")

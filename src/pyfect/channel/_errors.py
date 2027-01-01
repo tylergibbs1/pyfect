@@ -20,8 +20,9 @@ from pyfect.channel._base import AnyChannel, AnyPull, is_done
 from pyfect.channel._channel import Channel, from_transform, transform_pull
 from pyfect.channel._constructors import empty, fail, from_effect_drain
 from pyfect.channel._constructors import fail_cause as fail_cause_channel
+from pyfect.channel._upstream import has_upstream_failure
 from pyfect.exit import Failure
-from pyfect.pull import is_done_cause
+from pyfect.pull import filter_done
 from pyfect.result import Err, Ok, Result
 from pyfect.scope import CloseableScope
 
@@ -65,12 +66,13 @@ class _Recovering:
         return _Suspend(lambda: protected if self.current is None else self.current)
 
     def recover(self, cause: Cause[Any]) -> AnyPull:
-        if is_done_cause(cause):
+        found = filter_done(cause)
+        if isinstance(found, Ok) or has_upstream_failure(found.error):
             return _FailCause(cause)
         failed, self.forked = self.forked, self.scope.fork_unsafe()
         return (
-            failed.close(Failure(cause))
-            .and_then(self.f(cause)._transform(self.upstream, self.forked))
+            failed.close(Failure(found.error))
+            .and_then(self.f(found.error)._transform(self.upstream, self.forked))
             .flat_map(self.switch)
         )
 

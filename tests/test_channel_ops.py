@@ -88,6 +88,17 @@ def test_pipe_to_or_fail_hides_upstream_failures_from_handlers():
     assert ex == fx.exit.fail("up")
 
 
+@testing.effect
+def test_pipe_to_or_fail_hides_upstream_failures_from_catch_cause():
+    upstream: channel.Channel[str, Never, None, str, Never, None] = channel.identity()
+    caught = upstream.catch_cause(lambda _: channel.succeed("caught"))
+    failing = yield from channel.fail("up").pipe_to_or_fail(caught).run_collect().exit()
+    assert failing == fx.exit.fail("up")
+    dying = channel.succeed("a").ensuring(fx.die("finalizer"))
+    ended = yield from dying.pipe_to_or_fail(caught).run_collect().exit()
+    assert ended == fx.exit.die("finalizer")
+
+
 # --- failures ------------------------------------------------------------------------
 
 

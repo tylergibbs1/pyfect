@@ -760,6 +760,24 @@ def test_catch_tag_or_else():
     assert (yield from recovered.run_collect()) == ["fallback"]
 
 
+# --- finalizer defect at channel end --------------------------------------------------
+
+
+@testing.effect
+def test_catch_cause_observes_the_defect_of_a_finalizer_at_the_channel_end():
+    """catchCause observes the defect"""
+    caught: list[fx.Cause[Never]] = []
+
+    def recover(failure: fx.Cause[Never]) -> channel.Channel[str]:
+        caught.append(failure)
+        return channel.succeed("recovered")
+
+    dying = channel.succeed(1).ensuring(fx.die("finalizer"))
+    ex = yield from dying.catch_cause(recover).run_collect().exit()
+    assert ex == fx.exit.succeed([1, "recovered"])
+    assert caught == [cause.die("finalizer")]
+
+
 # --- typed recovery with mixed causes -------------------------------------------------
 
 

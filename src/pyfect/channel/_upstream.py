@@ -2,8 +2,9 @@
 failures.
 
 Upstream's failure reaches the downstream channel as a defect,
-``Die(Done(cause))``, which no typed handler catches; once the downstream
-pull fails, the defect is unwrapped back into the original cause.
+``Die(Done(cause))``, which no typed handler catches and ``catch_cause``
+passes on; once the downstream pull fails, the defect is unwrapped back into
+the original cause.
 """
 # pyright: reportPrivateUsage=false
 
@@ -18,7 +19,8 @@ from pyfect.cause import die as die_cause
 from pyfect.channel._base import AnyChannel, AnyPull, is_done
 from pyfect.channel._channel import Channel, from_transform
 from pyfect.errors import Done
-from pyfect.pull import is_done_cause
+from pyfect.pull import filter_done
+from pyfect.result import Ok
 from pyfect.scope import CloseableScope
 
 
@@ -38,7 +40,8 @@ def has_upstream_failure(cause: Cause[Any]) -> bool:
 
 def upstream_failure_to_defect(pull: AnyPull) -> AnyPull:
     def hide(cause: Cause[Any]) -> AnyPull:
-        return _FailCause(cause if is_done_cause(cause) else die_cause(Done(cause)))
+        found = filter_done(cause)
+        return _FailCause(cause if isinstance(found, Ok) else die_cause(Done(found.error)))
 
     return pull.catch_cause(hide)
 
