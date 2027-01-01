@@ -20,6 +20,7 @@ pytest_plugins = [
     "_shards",
     "_skips",
     "_failures_named_at_once",
+    "_failed_tests_file",
     "_git_config_guard",
     "_metric_registry",
     "_parallel",

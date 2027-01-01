@@ -16,6 +16,7 @@ runs it without installing.
 
 import argparse
 import json
+import os
 import random
 import shlex
 import shutil
@@ -32,8 +33,10 @@ ROUNDS = "rounds.jsonl"
 LONGEST_MINUTES = 50
 """The jobs' timeout-minutes leave room for setup and one round past this."""
 
+FAILED_TESTS = "PYFECT_FAILED_TESTS"
+"""Names the file the suite writes each failed test's id to (tests/_failed_tests_file.py)."""
+
 _HOG = "while True: pass"
-_OUTCOMES = ("FAILED ", "ERROR ")
 
 
 @dataclass(frozen=True)
@@ -47,29 +50,16 @@ class Round:
     command: list[str]
     """The pytest command without its seed."""
     failed: list[str]
-    """The ids of the tests that failed or errored, from pytest's short summary (-rfE)."""
+    """The ids of the tests that failed or errored."""
 
     @property
     def repeat(self) -> str:
         return shlex.join([*self.command, "-p", "randomly", f"--randomly-seed={self.seed}"])
 
 
-def failed_tests(log: Sequence[str]) -> list[str]:
-    """The test ids in pytest's short test summary: ``FAILED id - message`` or ``ERROR id``.
-    Only the last summary counts: a failed test's captured output can hold the summary of an
-    inner pytest run (pytester), whose tests are not the suite's."""
-    headers = [n for n, line in enumerate(log) if "short test summary info" in line]
-    found: list[str] = []
-    for line in log[headers[-1] + 1 :] if headers else ():
-        for outcome in _OUTCOMES:
-            if line.startswith(outcome):
-                test = line.removeprefix(outcome).split(" - ", 1)[0].strip()
-                if test and test not in found:
-                    found.append(test)
-    return found
-
-
-def _run_round(command: list[str], seed: int, hogs: int, log: TextIO) -> tuple[int, list[str]]:
+def _run_round(
+    command: list[str], seed: int, hogs: int, log: TextIO, failed: Path
+) -> tuple[int, list[str]]:
     load = [subprocess.Popen([sys.executable, "-c", _HOG]) for _ in range(hogs)]
     try:
         with subprocess.Popen(
@@ -79,19 +69,19 @@ def _run_round(command: list[str], seed: int, hogs: int, log: TextIO) -> tuple[i
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=os.environ | {FAILED_TESTS: str(failed.resolve())},
         ) as pytest:
             assert pytest.stdout is not None
-            lines: list[str] = []
             for line in pytest.stdout:
                 sys.stdout.write(line)
                 log.write(line)
-                lines.append(line.rstrip("\n"))
             code = pytest.wait()
     finally:
         for hog in load:
             hog.kill()
             hog.wait()
-    return code, failed_tests(lines)
+    tests = failed.read_text(encoding="utf-8").splitlines() if failed.exists() else []
+    return code, list(dict.fromkeys(json.loads(test) for test in tests))
 
 
 def rounds(job: str, minutes: float, hogs: int, out: Path, command: list[str]) -> list[Round]:
@@ -106,7 +96,7 @@ def rounds(job: str, minutes: float, hogs: int, out: Path, command: list[str]) -
         print(f"::group::round {number}, seed {seed}, {load} busy processes", flush=True)
         started = time.monotonic()
         with (out / f"round-{number}.log").open("w", encoding="utf-8") as log:
-            code, failed = _run_round(command, seed, load, log)
+            code, failed = _run_round(command, seed, load, log, out / f"round-{number}.failed")
         print("::endgroup::", flush=True)
         result = Round(
             job, number, seed, load, code, round(time.monotonic() - started, 1), command, failed

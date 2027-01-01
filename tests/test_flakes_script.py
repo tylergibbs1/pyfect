@@ -11,17 +11,18 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Stands in for pytest: prints the seed it was given and fails one test when told to.
+# Stands in for pytest with tests/_failed_tests_file.py: prints the seed it was given and fails
+# two tests when told to, the second in its setup and its teardown.
 _FAKE_PYTEST = """
-import sys
+import json, os, sys
 seed = sys.argv[sys.argv.index("-p") + 2].removeprefix("--randomly-seed=")
 print("seed", seed)
 if sys.argv[1] == "fail":
     print("= short test summary info =")
     print("FAILED test_inner.py::test_inner - assert False")
-    print("= short test summary info =")
-    print("FAILED tests/test_pool.py::test_grows[ttl] - AssertionError: the pool never grew")
-    print("ERROR tests/test_db.py::test_query - TimeoutError")
+    with open(os.environ["PYFECT_FAILED_TESTS"], "a") as file:
+        for test in ("test_pool.py::test_grows[ttl]", *["test_db.py::test_query"] * 2):
+            print(json.dumps(f"tests/{test}"), file=file)
     sys.exit(1)
 if sys.argv[1] == "crash":
     sys.exit(3)
@@ -47,8 +48,8 @@ def _round(tmp_path: Path, job: str, outcome: str) -> Path:
 
 
 def test_a_round_records_its_seed_and_the_tests_that_failed(tmp_path: Path):
-    """An inner pytest run's summary (pytester, in a failed test's captured output) is not the
-    suite's: only the last summary names the suite's failures."""
+    """The tests are those pytest wrote to PYFECT_FAILED_TESTS, not what its output says: a
+    failed test's message can hold the summary of an inner pytest run (pytester)."""
     out = _round(tmp_path, "suite-3.14.10-2", "fail")
     (record,) = [json.loads(line) for line in (out / "rounds.jsonl").read_text().splitlines()]
     log = (out / "round-1.log").read_text()
