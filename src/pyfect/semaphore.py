@@ -349,13 +349,20 @@ class Semaphore:
     def _park(self, waiter: _Waiter) -> Callable[[Callable[[Effect[None]], None]], None]:
         def register(resume: Callable[[Effect[None]], None]) -> None:
             # The fiber may have yielded since the last check, missing a wake.
+            woken: list[_Resume] = []
             with self._lock:
-                ready = self._first_available() is waiter
-                if not ready:
+                first = self._first_available()
+                if first is not waiter:
                     waiter.resume = resume
                     waiter.fiber = current_fiber()
-            if ready:
+                    # That wake budgeted permits for this request. If a non-blocking
+                    # caller took them since, pass the wake on to a request that still
+                    # fits. One without a resume is running already and checks again.
+                    if first is not None and first.resume is not None:
+                        woken = self._wake_soon()
+            if first is waiter:
                 resume(WOKEN)
+            _resume_all(woken)
 
         return register
 
