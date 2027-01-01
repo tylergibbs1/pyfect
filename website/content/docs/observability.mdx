@@ -59,7 +59,7 @@ Transient failures are retried three times, honouring a 429's `Retry-After`. If 
 fails, or fails in any other way, the logs or spans in its batch are dropped. Unless that exporter
 is already paused, it also drops the rest of its buffer and pauses for 60 seconds. Logs and spans
 pushed during the pause are dropped. The pause ends after the 60 seconds, with no push or export
-needed, and later pushes are accepted as usual.
+needed, and later pushes are accepted as usual. At most 64 KiB of a collector's response is read.
 
 `otlp.layer_from_config()` reads the standard `OTEL_*` variables
 (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_EXPORTER=otlp`, ...)

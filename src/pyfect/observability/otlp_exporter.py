@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, Never, Self
 
+from pyfect import byte_size
 from pyfect import layer as _layer
 from pyfect._concurrency import for_each
 from pyfect._effect_args import require_effect
@@ -48,7 +49,7 @@ from pyfect.http.client import (
 from pyfect.http.error import StatusCodeError
 from pyfect.http.headers import parse_retry_after, retry_after_delay
 from pyfect.http.request import HttpClientRequest
-from pyfect.http.response import HttpClientResponse
+from pyfect.http.response import HttpClientResponse, with_body_limit
 from pyfect.latch import Latch
 from pyfect.layer import Layer
 from pyfect.logger import log_warning
@@ -168,20 +169,23 @@ class Exporter:
     push: Callable[[Any], None]
 
 
+_MAX_RESPONSE_SIZE: Final = byte_size.kibibytes(64)
+
+
 def _drain(response: HttpClientResponse) -> Effect[None]:
-    return response.bytes_.ignore()
+    """Read the body, which releases the connection, or end it at the size limit."""
+    return with_body_limit(response, _MAX_RESPONSE_SIZE).bytes_.ignore_cause()
 
 
 def _drain_error(error: HttpClientError) -> Effect[None]:
     response = error.response
-    return succeed(None) if response is None else response.bytes_.ignore()
+    return succeed(None) if response is None else _drain(response)
 
 
 def _client(http: HttpClientService[HttpClientError]) -> HttpClientService[HttpClientError]:
     return (
-        http.tap(_drain)
+        http.filter_status_ok()
         .tap_error(_drain_error)
-        .filter_status_ok()
         .pipe(transform_response(provide_service(TracerPropagationEnabled, False)))
         .retry_transient(schedule=_POLICY, times=3)
     )
@@ -297,7 +301,8 @@ def make(
     that, with no push or export needed. When the scope closes it exports
     what is left and waits up to ``shutdown_timeout`` for its exports,
     then interrupts them. ``"gzip"`` compression happens once, before the
-    retries; ``body``'s effect runs after a successful post."""
+    retries; ``body``'s effect runs after a successful post. At most 64 KiB
+    of each response is read."""
     interval = from_input_unsafe(export_interval).max(zero)
     timeout = from_input_unsafe(shutdown_timeout)
 
@@ -338,7 +343,9 @@ def make(
                 if compression == "gzip"
                 else client.execute(batch)
             )
-            return response.and_then(on_success).as_void().with_tracer_enabled(False)
+            # The batch is delivered once the response starts, whatever its body does.
+            delivered = response.tap(lambda _: on_success)
+            return delivered.flat_map(_drain).with_tracer_enabled(False)
 
         def disable(cause: Cause[object]) -> Effect[None]:
             nonlocal pause

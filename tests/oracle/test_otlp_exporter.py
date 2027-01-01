@@ -608,6 +608,57 @@ def test_keeps_exporting_when_reading_a_successful_response_body_fails():
     yield from _with_flusher(program, http)
 
 
+@pytest.mark.parametrize("status", [200, 400])
+@testing.effect
+def test_a_flush_ends_when_a_response_body_never_does(status: int):
+    """(pyfect) Of a response that never closes, as in Effect's ``OtlpMetrics.test.ts``, no more
+    than 64 KiB is read, whether the collector took the batch or refused it."""
+    endless = stream.make(b"x" * (64 * 1024 + 1)).concat(stream.never)
+    seen, http = collector(lambda request: response.make(request, endless, status=status))
+
+    @fx.gen
+    def program():
+        exporter = yield from _make_exporter_raw(10)
+        flusher = yield from otlp_exporter.Flusher()
+        exporter.push({"value": 1})
+        flush = yield from flusher.flush.fork()
+        yield from _yield_now_n(50)
+        ended = flush.poll_unsafe() is not None
+        yield from flush.interrupt()
+        assert ended
+        assert len(seen.requests) == 1
+
+    yield from _with_flusher(program, http)
+
+
+@testing.effect
+def test_a_batch_is_delivered_before_the_response_body_is_read():
+    """(pyfect) As in Effect, ``body``'s effect doesn't wait for the response's body: a flush
+    given up during that read would otherwise have delta metrics sent again."""
+    _, http = collector(lambda request: response.make(request, stream.never))
+    delivered: list[None] = []
+
+    @fx.gen
+    def program():
+        exporter = yield from otlp_exporter.make(
+            label="OtlpExporterTest",
+            url="http://localhost:4318/v1/logs",
+            headers=None,
+            export_interval="1 hour",
+            max_batch_size=10,
+            body=lambda _items: (http_body.EMPTY, fx.sync(lambda: delivered.append(None))),
+            shutdown_timeout="1 second",
+        )
+        flusher = yield from otlp_exporter.Flusher()
+        exporter.push({"value": 1})
+        flush = yield from flusher.flush.fork()
+        yield from _yield_now_n(50)
+        yield from flush.interrupt()
+        assert len(delivered) == 1
+
+    yield from _with_flusher(program, http)
+
+
 @testing.effect
 def test_does_not_export_empty_payloads_when_batching_is_disabled():
     """flush does not export empty payloads when batching is disabled"""
