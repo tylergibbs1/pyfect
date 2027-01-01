@@ -70,7 +70,8 @@ def make_span_unsafe(fiber: Fiber[Any, Any], name: str, options: SpanOptions) ->
     )
     parent = options.get("parent")
     if parent is None and not options.get("root", False):
-        parent = propagated_parent_span(fiber)
+        parent = fiber.get_ref(ParentSpan)
+    parent = propagated_span(parent)
     if annotations is None:
         annotations = Context.empty()
     if disabled:

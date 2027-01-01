@@ -559,6 +559,38 @@ def test_should_prevent_a_span_from_being_used_as_a_parent_span():
     assert _named(_parent(span)).name == "parent"
 
 
+@testing.effect
+def test_skips_disable_propagation_spans_passed_as_an_explicit_parent():
+    """skips DisablePropagation spans passed as an explicit parent"""
+    root = yield from fx.make_span("root")
+    disabled = yield from fx.make_span(
+        "disabled", parent=root, annotations=fx.Context.make(DisablePropagation, True)
+    )
+    span = yield from fx.make_span("child", parent=disabled)
+    assert span.parent is root
+    assert span.trace_id == root.trace_id
+    assert span.sampled is True
+
+
+@testing.effect
+def test_an_explicit_disabled_parent_without_a_propagating_ancestor_gives_a_root_span():
+    """starts a sampled root span when an explicit DisablePropagation parent has no propagating
+    ancestor"""
+    annotations = fx.Context.make(DisablePropagation, True)
+    disabled_root = yield from fx.make_span("disabledRoot", annotations=annotations)
+    disabled_external = ExternalSpan(
+        trace_id="4bf92f3577b34da6a3ce929d0e0e4736",
+        span_id="00f067aa0ba902b7",
+        annotations=annotations,
+    )
+    for disabled in (disabled_root, disabled_external):
+        span = yield from fx.make_span("child", parent=disabled).with_span("ambient")
+        assert span.parent is None
+        assert span.trace_id != disabled.trace_id
+        assert _hex(span.trace_id, 32)
+        assert span.sampled is True
+
+
 # --- Effect 4.2.1 -------------------------------------------------------------------------
 
 

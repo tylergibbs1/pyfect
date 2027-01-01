@@ -25,7 +25,8 @@ class ParentSpan(Reference[AnySpan | None]):
 
 class DisablePropagation(Reference[bool]):
     """When true in a span's annotations, the span is a no-op span and is
-    never used as a parent; ``False`` by default."""
+    never used as a parent, not even as an explicit ``parent``: its nearest
+    propagating ancestor is, if it has one. ``False`` by default."""
 
     @classmethod
     def default(cls) -> bool:
