@@ -9,8 +9,8 @@ from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Literal, Never, TypeIs, overload
 
 from pyfect._concurrency import Concurrency, for_each
-from pyfect._core import Effect, _FailCause, _Succeed, _Suspend
-from pyfect.cause import die, fail
+from pyfect._core import Effect, _FailCause, _MatchCause, _Succeed, _Suspend
+from pyfect.cause import Cause, Fail, die, fail
 from pyfect.option import Option, Some
 from pyfect.result import Err, Ok, Result
 
@@ -19,26 +19,31 @@ def first_success_of[A, EE = Never, RR = Never](
     effects: Iterable[Effect[A, EE, RR]],
 ) -> Effect[A, EE, RR]:
     """Run the effects in order until one succeeds. If all fail, fail with
-    the last one's error; later effects never run. ``effects`` is read each
-    time the effect runs, and an empty one is a defect."""
+    the last one's error. Later effects never run, nor are they read from
+    ``effects``, which is read each time the effect runs; an empty one is a
+    defect."""
 
     def start() -> Effect[A, EE, RR]:
-        it = iter(effects)
-        first = next(it, None)
-        if first is None:
-            return _FailCause(die(ValueError("Received an empty collection of effects")))
-        return _try_next(first, it)
+        rest = iter(effects)
+        for first in rest:
+            return _until_success(first, rest)
+        return _FailCause(die(ValueError("Received an empty collection of effects")))
 
     return _Suspend(start)
 
 
-def _try_next[A, E, R](
+def _until_success[A, E, R](
     current: Effect[A, E, R], rest: Iterator[Effect[A, E, R]]
 ) -> Effect[A, E, R]:
-    following = next(rest, None)
-    if following is None:
-        return current
-    return current.catch_all(lambda _: _try_next(following, rest))
+    def on_failure(cause: Cause[E]) -> Effect[A, E, R]:
+        found = cause.find_recoverable_error()
+        if not isinstance(found, Fail):
+            return _FailCause(found)
+        for following in rest:
+            return _until_success(following, rest)
+        return _FailCause(cause)
+
+    return _MatchCause(current, on_failure, None)
 
 
 @overload
