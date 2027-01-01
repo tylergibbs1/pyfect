@@ -31,6 +31,7 @@ from typing import Any, Final, LiteralString, Never
 
 from pyfect import _json_text
 from pyfect import layer as layer_
+from pyfect._context_effects import service_option
 from pyfect._core import Effect
 from pyfect._effect_args import require_effect
 from pyfect._js import js_length, text_encode
@@ -56,9 +57,10 @@ from pyfect.cluster.reply import ChunkEncoded, Encoded, WithExitEncoded
 from pyfect.cluster.sharding_config import ShardingConfig
 from pyfect.cluster.snowflake import Snowflake
 from pyfect.effect import die, fail, fail_cause, gen, provide_service, succeed, suspend, void
+from pyfect.option import Option
 from pyfect.persistence._sql_keys import MYSQL_EXACT_TEXT, key_equals, mssql_match
 from pyfect.sql import migrator
-from pyfect.sql.client import BeginTransaction, SqlClient, SqlClientService
+from pyfect.sql.client import BeginTransaction, SqlClient, SqlClientService, TransactionLevel
 from pyfect.sql.connection import Row
 from pyfect.sql.error import SqlError, UnknownError, is_sql_error
 from pyfect.sql.result import affected_rows
@@ -499,6 +501,39 @@ class _Storage:
             self.sql("AND processed = {} AND kind = {}", self.false, self.kind_ack_chunk),
         )
 
+    def delete_replies(self, request_id: str) -> Effect[object, SqlError]:
+        """Deletes the request's replies, in a transaction of this storage
+        that holds ``lock_request``."""
+        sql = self.sql
+        if sql.dialect == "mssql":
+            return sql(
+                "DELETE r FROM {} r WITH (INDEX({})) WHERE r.request_id = {}",
+                self.replies,
+                sql.identifier(f"{self.replies_table}_request_lookup_idx"),
+                request_id,
+            )
+        by_request = sql("DELETE FROM {} WHERE request_id = {}", self.replies, request_id)
+        if sql.dialect != "mysql":
+            return by_request
+
+        # Deleting by request_id takes gap locks that deadlock with replies to other
+        # requests, so find the ids unlocked and delete by unique id. In a caller's
+        # transaction that read may use an older snapshot and miss replies.
+        def by_id(rows: Sequence[Row]) -> Effect[object, SqlError]:
+            if not rows:
+                return succeed(None)
+            ids = sql.unsafe(",".join(str(int(str(row["id"]))) for row in rows))
+            return sql("DELETE FROM {} WHERE id IN ({})", self.replies, ids).unprepared
+
+        def delete(transaction: Option[TransactionLevel]) -> Effect[object, SqlError]:
+            if transaction is not None and transaction.value.depth > 0:
+                return by_request
+            return sql(
+                "SELECT id FROM {} WHERE request_id = {}", self.replies, request_id
+            ).flat_map(by_id)
+
+        return service_option(sql.transaction_service).flat_map(delete)
+
     def delete_requests(self, ids: Fragment) -> Effect[object, SqlError]:
         """Deletes every message and reply of the requests ``ids``."""
         sql = self.sql
@@ -834,11 +869,12 @@ class _Storage:
             current = yield from self.lock_request(id, stamped)
             if expected_reply_id is not None and not current:
                 return
-            yield from sql("DELETE FROM {} WHERE request_id = {} AND kind = 0", self.replies, id)
+            # Acknowledgements are always deleted, because their chunks are.
             yield from sql(
-                "DELETE FROM {} WHERE request_id = {} AND kind = {} {}",
+                "DELETE FROM {} WHERE request_id = {} AND (kind = {} OR (kind = {} {}))",
                 self.messages,
                 id,
+                self.kind_ack_chunk,
                 self.kind_interrupt,
                 stamped,
             )
@@ -850,6 +886,7 @@ class _Storage:
                 id,
                 stamped,
             )
+            yield from self.delete_replies(id)
 
         return _refail(sql.with_transaction(gen(body)))
 

@@ -316,6 +316,45 @@ def test_clear_replies_with_stale_expected_reply(backend: Backend):
 
 
 @testing.live
+def test_clear_replies_lets_a_stream_run_again_from_its_first_chunk(backend: Backend):
+    """clearReplies lets a stream run again from its first chunk (Effect main, #12350)
+
+    The last round is pyfect's own: on MySQL a reset in a caller's transaction deletes the
+    replies with another statement."""
+
+    def body(env: Env) -> Generator[fx.Effect[Any, Any, Any], Any]:
+        storage = env.storage
+        request = yield from _stream_request()
+        request_id = request.envelope.request_id
+        yield from storage.save_request(request)
+        for guarded, nested in ((False, False), (True, False), (True, True)):
+            acked = yield from make_chunk_reply(request, 0)
+            yield from storage.save_reply(acked)
+            yield from storage.save_envelope((yield from make_ack_chunk(request, acked)))
+            late_acked = yield from make_chunk_reply(request, 1)
+            yield from storage.save_reply(late_acked)
+            yield from storage.save_reply((yield from make_chunk_reply(request, 2)))
+            completed = yield from make_reply(request)
+            yield from storage.save_reply(completed)
+            yield from storage.save_envelope((yield from make_ack_chunk(request, late_acked)))
+            reset = storage.clear_replies(
+                request_id, expected_reply_id=completed.reply.id if guarded else None
+            )
+            yield from env.sql.with_transaction(reset) if nested else reset
+
+            assert (yield from storage.replies_for_unfiltered([request_id])) == []
+            messages = yield from storage.unprocessed_messages([_SHARD])
+            assert len(messages) == 1
+            message = messages[0]
+            assert isinstance(message, IncomingRequest)
+            assert message.envelope.request_id == request_id
+            assert message.last_sent_reply is None
+        yield from storage.save_reply((yield from make_chunk_reply(request, 0)))
+
+    yield from run(backend, body)
+
+
+@testing.live
 def test_save_request(backend: Backend):
     """saveRequest"""
 
