@@ -20,10 +20,13 @@ and the process is killed (`_thread_cpu_timer.dump_stacks_then_kill`).
    budget: exactly as many fit as the limits allow, never more, and nothing
    stays reserved.
 
-Each part runs a fixed number of trials, then more until its share of the
-time has passed (``_timing.trials``): a trial is mostly thread starts and
+Each part runs a few trials, then more until its share of the time has
+passed (``_timing.trials``): a trial is mostly thread starts and
 cross-thread wakes, whose cost grows with the load on the machine, so a
 loaded one runs fewer trials instead of outrunning the test's limit.
+Without the GIL, CPython's locks give up the CPU 40 times before they
+park (``Python/lock.c``): with every CPU busy, each time waits out another
+process's turn, and a wake costs 30 times more than on an idle machine.
 """
 
 import random
@@ -273,19 +276,20 @@ if __name__ == "__main__":
     sys.setswitchinterval(1e-5)
     print(f"GIL enabled: {sys._is_gil_enabled()}")  # pyright: ignore[reportPrivateUsage]
     step = print_steps()
-    # About 20 s in all; an idle machine runs every part's most trials well within it.
+    # About 20 s in all; an idle machine runs every part's most trials well within it. One trial
+    # may outlast its part's seconds where every CPU is busy, so a trial is small.
     step("register race")
-    problems = register_race(trials(200, 20_000, 8))
+    problems = register_race(trials(20, 20_000, 8))
     step("interrupt stress")
-    for seed in trials(1, 5, 3):
-        problems += interrupt_stress(seed, 300)
+    for seed in trials(1, 25, 3):
+        problems += interrupt_stress(seed, 60)
     step("concurrent dispose")
-    problems += concurrent_dispose(trials(10, 100, 2))
+    problems += concurrent_dispose(trials(2, 100, 2))
     step("dispose while runs start")
-    for seed in trials(10, 150, 4):
+    for seed in trials(2, 150, 4):
         problems += dispose_while_runs_start(seed)
     step("budget race")
-    for _ in trials(3, 20, 2):
+    for _ in trials(1, 20, 2):
         problems += budget_race(8, 40)
     step("done")
     for p in problems[:20]:
