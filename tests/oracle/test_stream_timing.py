@@ -24,10 +24,13 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any, Literal
 
+import pytest
+
 import pyfect as fx
 from pyfect import schedule, stream, testing
 from pyfect.clock import Clock, ClockService
 from pyfect.duration import Duration
+from pyfect.duration import Input as DurationInput
 from pyfect.pull import catch_done
 from pyfect.queue import Done, Queue
 from pyfect.stream import Stream
@@ -501,6 +504,25 @@ def test_throttle_enforce_refill_bucket_tokens():
     )
     yield from testing.adjust("1 second")
     assert (yield from fiber.join()) == [0, 2, 4, 6, 8]
+
+
+@pytest.mark.parametrize(
+    ("units", "duration"),
+    [
+        pytest.param(1, 0, id="zero duration"),
+        pytest.param(math.inf, "1 second", id="infinite units"),
+    ],
+)
+@testing.effect
+def test_throttle_enforce_infinite_bandwidth(units: float, duration: DurationInput):
+    """throttleEnforce - infinite bandwidth %#"""
+    result = yield from (
+        stream.make(1, 2, 3, 4)
+        .rechunk(1)
+        .throttle(cost=lambda _: 1, units=units, duration=duration, strategy="enforce")
+        .run_collect()
+    )
+    assert result == [1, 2, 3, 4]
 
 
 def _pull_three(burst: float) -> fx.Effect[list[tuple[int, ...]], Any]:

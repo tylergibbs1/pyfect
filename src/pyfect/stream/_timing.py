@@ -275,7 +275,6 @@ class _ThrottleEnforce:
         "cap",
         "clock",
         "cost",
-        "monotonic",
         "period_ns",
         "pull",
         "stamp",
@@ -300,23 +299,17 @@ class _ThrottleEnforce:
         self.period_ns = period_ns
         self.cap = cap
         self.tokens = units
-        # A positive period refills by monotonic time, so moving the wall clock
-        # back admits nothing early (Effect #11600); a zero period keeps the
-        # wall clock's ``0 / 0``.
-        self.monotonic = period_ns > 0
-        self.stamp = self._now()
-
-    def _now(self) -> int:
-        clock = self.clock
-        return clock.monotonic_nanos_unsafe() if self.monotonic else clock.now_nanos_unsafe()
+        # Monotonic, so moving the wall clock back admits nothing early (Effect #11600).
+        self.stamp = clock.monotonic_nanos_unsafe()
 
     def loop(self, chunk: Chunk) -> AnyEffect:
         return _FlatMap(self.cost(chunk), lambda weight: self.weighed(chunk, weight))
 
     def weighed(self, chunk: Chunk, weight: float) -> AnyEffect:
-        now = self._now()
+        now = self.clock.monotonic_nanos_unsafe()
         total = _refilled(self.tokens, now - self.stamp, self.period_ns, self.units)
-        available = self.cap if total < 0 else min(total, self.cap)
+        # NaN when the refill rate is infinite and no time has passed: a full bucket.
+        available = min(total, self.cap) if total >= 0 else self.cap
         if weight <= available:
             self.tokens = available - weight
             self.stamp = now
