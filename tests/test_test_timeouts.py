@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 import _source
@@ -118,29 +119,45 @@ def _looks_up_fixtures(node: ast.AST) -> bool:
     )
 
 
-def _timed_fixture_lookups(path: Path) -> list[str]:
+def _starts_a_script(node: ast.AST) -> bool:
+    """Whether ``node`` runs Python on a file: ``make(sys.executable, [script, ...])`` or
+    ``[sys.executable, script, ...]``. A file may import pyfect; ``-c`` code is a line or two."""
+    for part in ast.walk(node):
+        match part:
+            case ast.Call(args=[python, ast.List(elts=[script, *_]), *_]):
+                pass
+            case ast.List(elts=[python, script, *_]):
+                pass
+            case _:
+                continue
+        if ast.unparse(python) == "sys.executable" and not (
+            isinstance(script, ast.Constant) and script.value in ("-c", "-m")
+        ):
+            return True
+    return False
+
+
+def _timed_tests_reaching(path: Path, does: Callable[[ast.AST], bool]) -> list[str]:
+    """The timed tests of ``path`` with a body that ``does`` it, or calls a function of the file
+    that does (a fixture runs before the limit starts)."""
     functions = {
         node.name: node
         for node in _source.tree(path).body
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
     }
-    lookups = {
-        name
-        for name, node in functions.items()
-        if _looks_up_fixtures(node) and not _is_fixture(node)
-    }
+    reaching = {name for name, node in functions.items() if does(node) and not _is_fixture(node)}
     changed = True
     while changed:
         changed = False
         for name, node in functions.items():
-            if name not in lookups and not _is_fixture(node) and _called_names(node) & lookups:
-                lookups.add(name)
+            if name not in reaching and not _is_fixture(node) and _called_names(node) & reaching:
+                reaching.add(name)
                 changed = True
     name = path.relative_to(TESTS).as_posix()
     return [
         f"{name}::{test}"
         for test, node in functions.items()
-        if test in lookups and _is_timed_test(node)
+        if test in reaching and _is_timed_test(node)
     ]
 
 
@@ -153,6 +170,30 @@ def test_timed_tests_get_their_fixtures_before_the_timeout_starts() -> None:
         test
         for path in _source.files(TESTS, "test_*.py")
         if _source.mentions(path, "getfixturevalue")
-        for test in _timed_fixture_lookups(path)
+        for test in _timed_tests_reaching(path, _looks_up_fixtures)
     ]
     assert found == [], "take the fixture as a parameter (or look it up in a fixture)"
+
+
+def test_timed_tests_start_no_script_inside_the_timeout() -> None:
+    """A script that imports pyfect took 1.4 s to answer on an idle CI runner and 5.5 s on a busy
+    one, so ``test_mcp_example.py`` ran out its 5 s. ``testing.layer_fixture`` starts it before
+    the timeout does."""
+    found = {
+        test
+        for path in _source.files(TESTS, "test_*.py")
+        if _source.mentions(path, "executable")
+        for test in _timed_tests_reaching(path, _starts_a_script)
+    }
+    assert found <= _listed().keys(), f"start it in a fixture: {sorted(found - _listed().keys())}"
+
+
+def test_the_guard_sees_each_way_to_start_a_script() -> None:
+    def starts(source: str) -> bool:
+        return _starts_a_script(_source.parse(source))
+
+    assert starts("process.make(sys.executable, [str(EXAMPLE)], stdin=data)")
+    assert starts("subprocess.run([sys.executable, SCRIPT, '--flag'])")
+    assert not starts("make(sys.executable, ['-c', 'print(1)'])")
+    assert not starts("subprocess.run([sys.executable, '-m', 'this'])")
+    assert not starts("make('sh', [script])")
