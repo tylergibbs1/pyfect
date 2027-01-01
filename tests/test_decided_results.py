@@ -635,14 +635,16 @@ def _pool_reserve_case() -> _Case:
     def op(state: Any, seen: list[Any]) -> fx.Effect[Any]:
         return fx.scoped(state[0].reserve(1)).map(seen.append)
 
-    def check(state: Any, seen: list[Any]) -> fx.Effect[str | None]:
+    def check(
+        state: tuple[fx.Pool[int], fx.Deferred[int], fx.Fiber[int]], seen: list[Any]
+    ) -> fx.Effect[str | None]:
         pool, second, queued = state
 
         @fx.gen
         def verdict():
             usage, reservations = pool.state.usage, [i.reservations for i in pool.state.items]
             yield from second.succeed(2)
-            served: int | None = yield from queued.join().timeout_option("2 seconds")
+            served = yield from queued.join().timeout_option("2 seconds")
             if served is None:
                 return f"borrower stranded, saw {seen}"
             kept = usage == 3 and reservations == [0]
