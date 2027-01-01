@@ -19,8 +19,10 @@ Adapted, with the reason:
   fractions; the options form is a keyword.
 - "normalizes low-level polling and replay counts": no fraction or NaN to
   normalize; counts of 1, 0 and -1 are checked.
-- "polls MutableList.Empty as a value": ``poll`` returns an ``Option``;
-  the port publishes ``None``, the value Python could mistake for "empty".
+- "polls MutableList.Empty as a value", "takeAll delivers MutableList.Empty
+  published during waiter registration before the final message": ``poll``
+  returns an ``Option``; the ports publish ``None``, the value Python could
+  mistake for "empty".
 - "does not retain values through a dropped replay node": the replay
   buffer is a deque, not linked nodes; the port checks that the store keeps
   nothing that fell out of the replay window.
@@ -824,6 +826,20 @@ def test_end_take_all_delivers_data_published_during_waiter_registration_before_
     assert [first, last] == [(1,), (0,)]
 
 
+@pytest.mark.parametrize("ops", _BUDGETS)
+@testing.effect
+def test_end_take_all_delivers_an_empty_value_published_during_waiter_registration(ops: int):
+    """takeAll delivers MutableList.Empty published during waiter registration before the final message"""  # noqa: E501
+    pubsub = yield from PubSub[int | None].bounded(1)
+    subscription = yield from pubsub.subscribe()
+    fiber = yield from _budget(subscription.take_all(), ops).fork(start_immediately=True)
+    pubsub.publish_unsafe(None)
+    pubsub.end_unsafe(0)
+
+    assert (yield from fiber.join()) == (None,)
+    assert (yield from subscription.take_all()) == (0,)
+
+
 @testing.effect
 def test_end_delivers_buffered_messages_before_the_final_message_and_rejects_later_publishes():
     """delivers buffered messages before the final message and rejects later publishes"""
@@ -915,6 +931,61 @@ def test_end_delivers_a_backpressured_publish_when_the_resumed_publisher_ends_th
 
     assert (yield from waiting.join()) == 2
     assert (yield from fast.take()) == 0
+
+
+@testing.effect
+def test_end_delivers_a_published_message_to_every_waiting_subscriber_when_the_first_one_ends_it():
+    """delivers a published message to every waiting subscriber when the first one ends the PubSub"""  # noqa: E501
+    pubsub = yield from PubSub[int].unbounded()
+    first = yield from pubsub.subscribe()
+    second = yield from pubsub.subscribe()
+    yield from first.take().and_then(pubsub.end(0)).fork(start_immediately=True)
+    waiting = yield from second.take().fork(start_immediately=True)
+
+    yield from pubsub.publish(1)
+
+    assert (yield from waiting.join()) == 1
+    assert (yield from second.take()) == 0
+
+
+@testing.effect
+def test_end_delivers_published_messages_before_the_final_one_to_takers_sharing_a_subscription():
+    """delivers published messages before the final message to takers sharing a subscription"""
+    pubsub = yield from PubSub[int].unbounded()
+    first = yield from pubsub.subscribe()
+    shared = yield from pubsub.subscribe()
+    yield from first.take().and_then(pubsub.end(0)).fork(start_immediately=True)
+    twice = yield from fx.all(shared.take(), shared.take()).fork(start_immediately=True)
+    once = yield from shared.take().fork(start_immediately=True)
+
+    yield from pubsub.publish_all([1, 2, 3])
+
+    assert (yield from twice.join()) == (1, 3)
+    assert (yield from once.join()) == 2
+    assert (yield from shared.take()) == 0
+
+
+@pytest.mark.parametrize("kind", ["take", "take_all", "take_between"])
+@testing.effect
+def test_end_a_take_made_meanwhile_waits_for_the_messages_of_the_takes_before_it(kind: str):
+    """(pyfect) Every kind of take reads what is buffered before the final message, also one
+    made while the end is still handing messages to the takes parked before it."""
+    pubsub = yield from PubSub[int].unbounded()
+    first = yield from pubsub.subscribe()
+    shared = yield from pubsub.subscribe()
+    takes: dict[str, fx.Effect[object]] = {
+        "take": shared.take(),
+        "take_all": shared.take_all(),
+        "take_between": shared.take_between(1, 1).map(list[int]),
+    }
+    expected: dict[str, object] = {"take": 3, "take_all": (3,), "take_between": [3]}
+    yield from first.take().and_then(pubsub.end(0)).fork(start_immediately=True)
+    again = yield from shared.take().and_then(takes[kind]).fork(start_immediately=True)
+    yield from shared.take().fork(start_immediately=True)
+
+    yield from pubsub.publish_all([1, 2, 3])
+
+    assert (yield from again.join()) == expected[kind]
 
 
 @pytest.mark.parametrize("ops", _BUDGETS)

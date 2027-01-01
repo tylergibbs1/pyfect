@@ -74,8 +74,9 @@ class Subscription[A]:
             if polled:
                 hub.on_empty_space()
                 return _Succeed(polled[0])
-            if hub.ended is not None:
-                return _Succeed(hub.ended.value)
+            final = hub.final_for(reader)
+            if final is not None:
+                return _Succeed(final.value)
         return self._park(Success, self._take_attempt)
 
     def take_all(self) -> Effect[tuple[A, *tuple[A, ...]]]:
@@ -94,8 +95,9 @@ class Subscription[A]:
             taken = reader.replay.take_all() + polled if reader.replay.remaining else polled
             if taken:
                 return _Succeed(non_empty(taken[0], taken[1:]))
-            if hub.ended is not None:
-                return _Succeed((hub.ended.value,))
+            final = hub.final_for(reader)
+            if final is not None:
+                return _Succeed((final.value,))
         return self._park(partial(_take_all_more, self), self._take_all_attempt)
 
     def take_up_to(self, n: int) -> Effect[Sequence[A]]:
@@ -143,7 +145,7 @@ class Subscription[A]:
 
         def register(resume: Callable[[Effect[None]], None]) -> Effect[None] | None:
             with lock:
-                if reader.unsubscribed or hub.ended is not None:
+                if reader.unsubscribed or hub.final_for(reader) is not None:
                     resume(_VOID)
                     return None
                 # Woken holding the hub's lock, which it lets go meanwhile. The
@@ -240,8 +242,9 @@ def _take_batch[A](
             return _interrupt()
         before = len(taken)
         _take_more(subscription, high, taken)
-        if len(taken) == before and hub.ended is not None:
-            taken.extend([hub.ended.value] * (low - before))
+        final = hub.final_for(subscription._reader)
+        if len(taken) == before and final is not None:
+            taken.extend([final.value] * (low - before))
         if len(taken) >= low:
             return _Succeed(taken)
         if len(taken) > before:

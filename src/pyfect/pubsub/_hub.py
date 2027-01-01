@@ -88,6 +88,11 @@ class Hub[A]:
 
     # The methods below are called holding ``lock``.
 
+    def final_for(self, reader: Reader[A]) -> Option[A]:
+        """The final message, once ``reader`` has nothing left to read before it. Other takes
+        may still be waiting for messages buffered before the end."""
+        return self.ended if reader.backing.is_empty() else None
+
     def publishers_wait(self) -> bool:
         """Whether publishes wait for room, which a new one must not overtake."""
         return isinstance(self.strategy, BackPressureStrategy) and bool(self.strategy.publishers)
@@ -126,9 +131,18 @@ class Hub[A]:
 
     def end(self, final: A) -> None:
         """Every waiting publish returns ``False``, and every parked take
-        looks again."""
+        gets its message or looks again. A take resumed by a publish still going
+        on can end the hub before the others are given theirs, so that is done
+        here; those parked afterwards have nothing buffered."""
         self.ended = Some(final)
-        run_all((lambda: self._release_publishers(_FALSE), self._wake_takers), _call)
+        run_all(
+            (
+                lambda: self._release_publishers(_FALSE),
+                self.complete_subscribers,
+                self._wake_takers,
+            ),
+            _call,
+        )
 
     def shut_down(self, by: int) -> None:
         """Interrupt (by fiber ``by``) the publishes still waiting, in this
