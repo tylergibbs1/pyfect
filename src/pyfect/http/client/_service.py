@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, Never, Unpack, final, overload
 from pyfect._pipe import pipe_one
 from pyfect._tags import Tags
 from pyfect.context import Tag
-from pyfect.effect import Effect, fail, succeed
+from pyfect.effect import Effect, succeed
 from pyfect.http import request as _request
 from pyfect.http import response as _response
 from pyfect.http.cookies import Cookie
@@ -552,11 +552,9 @@ class _CatchTag[T, E2, R2]:
     ) -> HttpClientService[ER | E2, R | R2]: ...
     def __call__(self, client: HttpClientService[Any, Any]) -> HttpClientService[Any, Any]:
         tag, f = self.tag, self.f
-
-        def handle(error: Any) -> Effect[HttpClientResponse, Any, Any]:
-            return f(error) if isinstance(error, tag) else fail(error)
-
-        return client._on_response(lambda eff: eff.catch_all(handle))  # pyright: ignore[reportPrivateUsage]
+        return client._on_response(  # pyright: ignore[reportPrivateUsage]
+            lambda eff: eff.catch_if(lambda e: isinstance(e, tag), f)
+        )
 
 
 def execute(request: HttpClientRequest) -> Effect[HttpClientResponse, HttpClientError, HttpClient]:

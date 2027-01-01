@@ -107,17 +107,9 @@ class ErrorMethods(StreamBase[A_co, E_co, R_co]):
         """Go on with ``f(value)`` after a typed failure ``filter`` maps to
         ``Ok(value)``. One it maps to ``Err(x)`` goes to ``or_else(x)``, or
         fails with ``x``."""
-        from pyfect.stream._constructors import fail
-        from pyfect.stream._stream import Stream
+        from pyfect.stream import _catch
 
-        def handle(error: Any) -> Any:
-            match filter(error):
-                case Ok(value):
-                    return f(value)._channel
-                case Err(rest):
-                    return (fail(rest) if or_else is None else or_else(rest))._channel
-
-        return Stream(self._channel.catch_all(handle))
+        return _catch.catch_filter(self, filter, f, or_else)
 
     def catch_cause_filter[EB, X, B, E2 = Never, R2 = Never](
         self,

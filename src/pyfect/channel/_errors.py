@@ -13,15 +13,17 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+from pyfect._cause_rejection import rejected_cause
 from pyfect._core import Effect, _FailCause, _MatchCause, _Succeed, _Suspend, _WithFiber
 from pyfect.cause import Cause, Fail
 from pyfect.cause import die as die_cause
 from pyfect.channel._base import AnyChannel, AnyPull, is_done
 from pyfect.channel._channel import Channel, from_transform, transform_pull
-from pyfect.channel._constructors import empty, fail, from_effect_drain
+from pyfect.channel._constructors import empty, from_effect_drain
 from pyfect.channel._constructors import fail_cause as fail_cause_channel
 from pyfect.channel._upstream import has_upstream_failure
 from pyfect.exit import Failure
+from pyfect.filters import from_predicate
 from pyfect.pull import filter_done
 from pyfect.result import Err, Ok, Result
 from pyfect.scope import CloseableScope
@@ -106,12 +108,7 @@ def catch_all(self: AnyChannel, f: Handler) -> Channel_:
 def catch_if(
     self: AnyChannel, predicate: Callable[[Any], bool], f: Handler, or_else: Handler | None
 ) -> Channel_:
-    def handle(error: Any) -> AnyChannel:
-        if predicate(error):
-            return f(error)
-        return fail(error) if or_else is None else or_else(error)
-
-    return catch_all(self, handle)
+    return catch_filter(self, from_predicate(predicate), f, or_else)
 
 
 def catch_filter(
@@ -120,14 +117,19 @@ def catch_filter(
     f: Handler,
     or_else: Handler | None,
 ) -> Channel_:
-    def handle(error: Any) -> AnyChannel:
-        match filter(error):
+    def handle(cause: Cause[Any]) -> AnyChannel:
+        found = cause.find_recoverable_error()
+        if not isinstance(found, Fail):
+            return fail_cause_channel(found)
+        match filter(found.error):
             case Ok(value):
                 return f(value)
             case Err(rest):
-                return fail(rest) if or_else is None else or_else(rest)
+                if or_else is not None:
+                    return or_else(rest)
+                return fail_cause_channel(rejected_cause(cause, filter, found, rest))
 
-    return catch_all(self, handle)
+    return catch_cause(self, handle)
 
 
 def catch_cause_filter(

@@ -12,6 +12,7 @@ from typing import Any, Never, TypeIs, overload
 
 from pyfect._tags import Tags
 from pyfect.channel import _errors
+from pyfect.result import Result
 from pyfect.stream._base import AnyStream, StreamBase
 from pyfect.stream._stream import Stream
 
@@ -23,6 +24,17 @@ def catch_if(
 ) -> Stream[Any, Any, Any]:
     return Stream(
         _errors.catch_if(self._channel, predicate, _on_channel(f), _on_channel_or_none(or_else))
+    )
+
+
+def catch_filter(
+    self: AnyStream,
+    filter: Callable[[Any], Result[Any, Any]],
+    f: Handler,
+    or_else: Handler | None,
+) -> Stream[Any, Any, Any]:
+    return Stream(
+        _errors.catch_filter(self._channel, filter, _on_channel(f), _on_channel_or_none(or_else))
     )
 
 

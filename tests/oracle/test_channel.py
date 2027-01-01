@@ -29,6 +29,7 @@ Not ported:
 
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator
+from dataclasses import dataclass
 from typing import Any, Never, TypeIs
 
 import pytest
@@ -36,6 +37,8 @@ import pytest
 import pyfect as fx
 from pyfect import cause, channel, schedule, testing
 from pyfect._fiber import Fiber
+from pyfect._stack_frame import StackFrame, StackTrace
+from pyfect.context import Context
 from pyfect.result import Err, Ok, Result
 from pyfect.scheduler import EffectScheduler, ExecutionMode, MixedScheduler, SchedulerDispatcher
 
@@ -860,6 +863,61 @@ def test_interrupts_beside_a_typed_error_do_not_block_recovery():
         failing = _fail_with(cause.Fail(_mixed), cause.Interrupt(1))
         ex = yield from recover(failing).run_drain().exit()
         assert isinstance(ex, fx.Success), name
+
+
+@dataclass
+class OtherReason(fx.TaggedError):
+    pass
+
+
+@dataclass
+class ReasonError(fx.TaggedError):
+    reason: MixedError | OtherReason
+
+
+def _reject(error: ReasonError) -> Result[Never, ReasonError]:
+    return Err(error)
+
+
+@testing.effect
+def test_unmatched_handlers_keep_the_original_cause():
+    """unmatched handlers keep the original cause"""
+    failed = cause.from_reasons([cause.Fail(ReasonError(_mixed)), cause.Interrupt(1)]).annotate(
+        Context.make(StackTrace, StackFrame("query", lambda: None))
+    )
+    failing = channel.fail_cause(failed)
+    unmatched: dict[str, channel.Channel[Any, Any, Any]] = {
+        "catchIf": failing.catch_if(lambda _: False, lambda _: _recovered),
+        "catchTag": failing.pipe(channel.catch_tag(MixedError, lambda _: _recovered)),
+        "catchFilter": failing.catch_filter(_reject, lambda _: _recovered),
+        "catchReason": failing.pipe(
+            channel.catch_reason(ReasonError, OtherReason, lambda _r, _e: _recovered)
+        ),
+        "catchReasons": failing.pipe(
+            channel.catch_reasons(ReasonError, (OtherReason, lambda _r, _e: _recovered))
+        ),
+    }
+    for name, handled in unmatched.items():
+        ex = yield from handled.run_drain().exit()
+        assert ex == fx.exit.fail_cause(failed), name
+
+
+def _only_strings(error: str | int) -> Result[str, str]:
+    return Ok(error) if isinstance(error, str) else Err(f"rejected: {error}")
+
+
+@testing.effect
+def test_catch_filter_refails_with_only_the_filter_failures():
+    """(pyfect) catchFilter re-fails with only the filter failures, as Effect.catchFilter does"""
+    reasons: list[cause.Reason[str | int]] = [
+        cause.Fail(1),
+        cause.Interrupt(1),
+        cause.Fail("accepted"),
+        cause.Fail(2),
+    ]
+    failing = channel.fail_cause(cause.from_reasons(reasons))
+    ex = yield from failing.catch_filter(_only_strings, lambda _: _recovered).run_drain().exit()
+    assert _reasons_of(ex) == [("Fail", "rejected: 1"), ("Interrupt", 1), ("Fail", "rejected: 2")]
 
 
 @testing.effect

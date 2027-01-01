@@ -12,7 +12,7 @@ import pytest
 from _threads import live_threads
 
 import pyfect as fx
-from pyfect import testing, tracer
+from pyfect import cause, testing, tracer
 from pyfect.http import client as c
 from pyfect.http import cookies
 from pyfect.http import request as req
@@ -38,6 +38,26 @@ def test_layer_test_answers_with_the_handler():
         .pipe(fx.provide(c.layer_test(handle)))
     )
     assert text == "GET http://test/path"
+
+
+class Busy(fx.TaggedError):
+    pass
+
+
+@testing.effect
+def test_catch_tag_keeps_the_cause_of_an_error_it_does_not_handle():
+    failed = cause.from_reasons([cause.Fail(Busy()), cause.Interrupt(1)])
+
+    def busy(_sending: fx.Effect[res.HttpClientResponse, HttpClientError]) -> fx.Effect[Any, Busy]:
+        return fx.fail_cause(failed)
+
+    client = (
+        c.make(lambda request, _url, _signal, _fiber: fx.succeed(res.make(request)))
+        .pipe(c.transform_response(busy))
+        .pipe(c.catch_tag(HttpClientError, lambda _: fx.never))
+    )
+    ex = yield from client.get("http://test/").exit()
+    testing.assert_exit_failure(ex, failed)
 
 
 def test_unread_response_is_aborted_when_collected() -> None:
