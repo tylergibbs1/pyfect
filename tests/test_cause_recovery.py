@@ -22,6 +22,7 @@ from pyfect.cause import (
     EmptyCauseError,
     Fail,
     Interrupt,
+    Reason,
     die,
     fail,
     interrupt,
@@ -113,6 +114,33 @@ def test_interrupts_beside_a_typed_error_do_not_block_recovery(name: str):
     """Effect.test.ts 'interrupts beside a typed error do not block recovery'."""
     eff = fx.fail_cause(Cause((Fail(ERROR), Interrupt(1))))
     assert isinstance(testing.run_test_exit(RECOVERIES[name](eff)), fx.Success)
+
+
+@dataclass
+class CodeError(fx.TaggedError):
+    code: str
+
+
+SKIPPED: dict[
+    str, Callable[[fx.Effect[str, CodeError | MixedError]], fx.Effect[str, CodeError]]
+] = {
+    "catch_tag": lambda e: e.pipe(fx.catch_tag(MixedError, lambda _: fx.succeed("recovered"))),
+    "catch_if": lambda e: e.pipe(fx.catch_if(_is_mixed, lambda _: fx.succeed("recovered"))),
+}
+
+
+@pytest.mark.parametrize("name", SKIPPED)
+def test_a_skipped_catch_tag_does_not_expose_the_excluded_error_downstream(name: str):
+    """Effect.test.ts 'a skipped catchTag does not expose the excluded error downstream'.
+    Downstream is ``map_error``: until 0.8.0 ``catch_filter`` re-fails with its own input."""
+    reasons: list[Reason[CodeError | MixedError]] = [
+        Fail(CodeError("a")),
+        Interrupt(1),
+        Fail(ERROR),
+    ]
+    skipped = SKIPPED[name](fx.fail_cause(Cause(tuple(reasons))))
+    ex = testing.run_test_exit(skipped.map_error(lambda e: e.code.upper()))
+    assert _reasons(ex) == [("Fail", "A"), ("Interrupt", 1)]
 
 
 def test_error_mapping_keeps_defects_and_interrupts():

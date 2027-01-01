@@ -14,7 +14,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Never, overload
 
-from pyfect._reasons import HasReason, ReasonCatch, ReasonHandler
+from pyfect._reasons import HasReason, ReasonCatch, ReasonHandler, reason_of
+from pyfect.channel import _errors
 from pyfect.stream._base import AnyStream, StreamBase
 from pyfect.stream._catch import catch_if
 from pyfect.stream._constructors import fail
@@ -555,4 +556,5 @@ class _UnwrapReason[T, P]:
 
 def unwrap_reason[T: HasReason[Any]](tag: type[T]) -> _UnwrapReason[T, T]:
     """Fail with the ``reason`` of a ``tag`` error instead of the error."""
-    return _UnwrapReason(_reason_catch(tag, (), lambda reason, _: fail(reason)))
+    unwrap = reason_of(tag)
+    return _UnwrapReason(lambda s: Stream(_errors.map_error(s._channel, unwrap)))

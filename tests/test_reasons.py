@@ -119,11 +119,13 @@ def _failing(*reasons: cause.Reason[ApiError]) -> fx.Effect[Any, ApiError]:
 
 @pytest.mark.parametrize("name", RECOVERIES)
 def test_defects_take_precedence_over_a_reason_error(name: str) -> None:
-    """Effect's "typed recovery with mixed causes" for the reason combinators."""
+    """Effect's "typed recovery with mixed causes" for the reason combinators.
+    ``unwrap_reason`` maps the error first, so the reason is what becomes a defect."""
     recover = RECOVERIES[name]
     failed = testing.run_test(recover(_failing(cause.Fail(ERROR), cause.Die(DEFECT))).exit())
     assert isinstance(failed, fx.Failure)
-    expected: Cause[Any] = cause.die(ERROR) + cause.die(DEFECT)
+    error = ERROR.reason if name == "unwrap_reason" else ERROR
+    expected: Cause[Any] = cause.die(error) + cause.die(DEFECT)
     assert failed.cause == expected
 
 
@@ -146,12 +148,11 @@ def test_channel_catch_reasons_without_or_else_keeps_other_reasons():
     testing.assert_exit_failure(ex, cause.fail(error))
 
 
-def test_unwrap_reason_replaces_the_whole_cause() -> None:
-    """Effect's ``unwrapReason`` is a ``catchFilter``: the reason's failure
-    replaces the cause, dropping an interrupt beside it (checked under
-    Node: only ``Fail``)."""
+def test_unwrap_reason_keeps_an_interruption_beside_the_error() -> None:
+    """Effect's ``unwrapReason`` is a ``mapError`` (Effect #12220)."""
     reason = Quota(4)
     eff = _failing(cause.Fail(ApiError(reason)), cause.Interrupt(1)).pipe(
         fx.unwrap_reason(ApiError)
     )
-    testing.assert_exit_failure(testing.run_test(eff.exit()), cause.fail(reason))
+    kept = cause.from_reasons([cause.Fail(reason), cause.Interrupt(1)])
+    testing.assert_exit_failure(testing.run_test(eff.exit()), kept)

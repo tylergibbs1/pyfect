@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, Never, overload
 
 from pyfect import _core
+from pyfect._cause_rejection import rejected_cause
 from pyfect._effect_base import A_co, E_co, EffectBase, R_co, Step, as_effect
 from pyfect._tags import Tags
 from pyfect.cause import Cause, Fail
@@ -339,14 +340,19 @@ def _catching_if(
     or_else: Callable[[Any], Effect[Any, Any, Any]] | None,
 ) -> Callable[[Cause[Any]], Effect[Any, Any, Any]]:
     """The failure handler of ``catch_if`` and ``catch_tag``. An error that
-    fails ``predicate`` goes to ``or_else``, or re-fails with the whole cause."""
+    fails ``predicate`` goes to ``or_else``, or fails again with the cause,
+    less the later errors that pass it."""
 
     def handle(cause: Cause[Any]) -> Effect[Any, Any, Any]:
         found = cause.find_recoverable_error()
         if not isinstance(found, Fail):
             return _core._FailCause(found)
-        if predicate(found.error):
-            return f(found.error)
-        return _core._FailCause(cause) if or_else is None else or_else(found.error)
+        error = found.error
+        if predicate(error):
+            return f(error)
+        if or_else is not None:
+            return or_else(error)
+        rejected = rejected_cause(cause, lambda e: Ok(e) if predicate(e) else Err(e), found, error)
+        return _core._FailCause(rejected)
 
     return handle

@@ -448,6 +448,18 @@ def test_error_mapping_keeps_defects_and_interrupts():
         )
 
 
+@testing.effect
+def test_unwrap_reason_keeps_the_other_errors():
+    """unwrapReason keeps the other errors"""
+    failed: Cause[ReasonError | str] = cause.from_reasons(
+        [cause.Fail(ReasonError(_mixed)), cause.Fail("other")]
+    )
+    ex = yield from (
+        stream.fail_cause(failed).pipe(stream.unwrap_reason(ReasonError)).run_collect().exit()
+    )
+    assert _reasons_of(ex) == [("Fail", _mixed), ("Fail", "other")]
+
+
 # --- retry ----------------------------------------------------------------------
 
 

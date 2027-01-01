@@ -28,6 +28,12 @@ class HasReason[RE](Protocol):
     def reason(self) -> RE: ...
 
 
+def reason_of(tag: type[Any]) -> Callable[[Any], Any]:
+    """What ``unwrap_reason(tag)`` maps each typed error with: the ``reason``
+    of an instance of ``tag``, any other error as it is."""
+    return lambda error: error.reason if isinstance(error, tag) else error
+
+
 class ReasonCatch[H]:
     """Decides which errors a reason combinator catches and runs the handler.
 

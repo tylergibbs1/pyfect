@@ -22,7 +22,7 @@ from collections.abc import Callable
 from typing import Any, Never, overload
 
 from pyfect._core import Effect, _catching_if, _FailCause, _MatchCause
-from pyfect._reasons import HasReason, ReasonCatch, ReasonHandler
+from pyfect._reasons import HasReason, ReasonCatch, ReasonHandler, reason_of
 from pyfect.cause import fail as fail_cause
 
 
@@ -584,5 +584,5 @@ class _UnwrapReason[T, P]:
 def unwrap_reason[T: HasReason[Any]](tag: type[T]) -> _UnwrapReason[T, T]:
     """Fail with the ``reason`` of a ``tag`` error instead of the error
     itself, promoting the reasons into ``E``."""
-    run = _reason_catch(tag, (), lambda reason, _: _fail(reason))
-    return _UnwrapReason(run)
+    unwrap = reason_of(tag)
+    return _UnwrapReason(lambda eff: eff.map_error(unwrap))
