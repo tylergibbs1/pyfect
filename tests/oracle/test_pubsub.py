@@ -585,6 +585,50 @@ def test_shutdown_interrupts_suspended_subscribers():
 
 
 @testing.effect
+def test_shutdown_interrupts_suspended_publishers():
+    """shutdown interrupts suspended publishers"""
+    pubsub = yield from PubSub[int].bounded(1)
+    yield from pubsub.subscribe()
+    yield from pubsub.publish(1)
+    publish = yield from pubsub.publish(2).fork(start_immediately=True)
+    publish_all = yield from pubsub.publish_all([3, 4]).fork(start_immediately=True)
+
+    yield from pubsub.shutdown()
+
+    assert _interrupted((yield from publish.await_exit()))
+    assert _interrupted((yield from publish_all.await_exit()))
+
+
+@testing.effect
+def test_shutdown_interrupts_all_waiters_when_a_fiber_observer_throws():
+    """shutdown interrupts all waiters when a fiber observer throws"""
+    full = yield from PubSub[int].bounded(1)
+    full_subscription = yield from full.subscribe()
+    yield from full.publish(1)
+    empty = yield from PubSub[int].bounded(1)
+    subscription = yield from empty.subscribe()
+
+    def boom(_: object) -> None:
+        raise RuntimeError("boom")
+
+    cases: list[tuple[PubSub[int], fx.Effect[object]]] = [
+        (full, full.publish(2)),
+        (empty, subscription.take()),
+    ]
+    for pubsub, wait in cases:
+        first = yield from wait.fork(start_immediately=True)
+        second = yield from wait.fork(start_immediately=True)
+        first.add_observer_unsafe(boom)
+
+        stopped = yield from pubsub.shutdown().exit()
+        assert isinstance(stopped, fx.Failure)
+        assert stopped.cause.has_dies
+        assert _interrupted(second.poll_unsafe())
+    assert _interrupted((yield from full_subscription.take().exit()))
+    assert _interrupted((yield from subscription.take().exit()))
+
+
+@testing.effect
 def test_publish_succeeds_after_interrupting_a_suspended_subscriber():
     """publish succeeds after interrupting a suspended subscriber"""
     pubsub = yield from PubSub[int].dropping(1)
@@ -602,6 +646,23 @@ _BUDGETS = range(1, 65)
 
 @pytest.mark.parametrize("ops", _BUDGETS)
 @testing.effect
+def test_shutdown_never_admits_a_suspended_publisher_when_a_subscription_closes_concurrently(
+    ops: int,
+):
+    """shutdown never admits a suspended publisher when a subscription closes concurrently"""
+    pubsub = yield from PubSub[int].bounded(1)
+    scope = fx.CloseableScope()
+    yield from pubsub.subscribe().pipe(fx.provide_service(fx.Scope, scope))
+    yield from pubsub.publish(1)
+    publisher = yield from pubsub.publish(2).fork(start_immediately=True)
+    yield from _budget(pubsub.shutdown(), ops).fork(start_immediately=True)
+    yield from pubsub.await_shutdown()
+    yield from scope.close(fx.Success(None))
+    assert _interrupted((yield from publisher.await_exit()))
+
+
+@pytest.mark.parametrize("ops", _BUDGETS)
+@testing.effect
 def test_an_interrupted_take_never_swallows_the_next_message(ops: int):
     """an interrupted take never swallows the next message"""
     pubsub = yield from PubSub[int].bounded(4)
@@ -610,6 +671,54 @@ def test_an_interrupted_take_never_swallows_the_next_message(ops: int):
     yield from fiber.interrupt()
     yield from pubsub.publish(1)
     assert len((yield from subscription.take_up_to(1))) == 1
+
+
+_TAKES: dict[str, Callable[[Subscription[int]], fx.Effect[list[int]]]] = {
+    "take": lambda sub: sub.take().map(lambda message: [message]),
+    "take_all": lambda sub: sub.take_all().map(list),
+}
+
+
+@pytest.mark.parametrize("take", list(_TAKES))
+@pytest.mark.parametrize("ops", _BUDGETS)
+@testing.effect
+def test_takes_keep_removed_messages_when_interrupted_at_a_scheduler_yield(take: str, ops: int):
+    """takes keep removed messages when interrupted at a scheduler yield"""
+    pubsub = yield from PubSub[int].unbounded()
+    subscription = yield from pubsub.subscribe()
+    yield from pubsub.publish(1)
+    received: list[int] = []
+    taking = _TAKES[take](subscription).map(received.extend)
+    fiber = yield from _budget(taking, ops).fork(start_immediately=True)
+    yield from fiber.interrupt()
+    received.extend((yield from subscription.take_up_to(1)))
+    assert received == [1]
+
+
+@pytest.mark.parametrize("take", list(_TAKES))
+@testing.effect
+def test_takes_deliver_removed_messages_before_an_interrupt_from_a_resumed_publisher(take: str):
+    """takes deliver removed messages before an interrupt from a resumed publisher"""
+    pubsub = yield from PubSub[int].bounded(1)
+    subscription = yield from pubsub.subscribe()
+    latch = yield from fx.Latch.make()
+    yield from pubsub.publish(1)
+    received: list[int] = []
+    ran_after: list[bool] = []
+
+    def taker():
+        yield from latch.wait()
+        received.extend((yield from _TAKES[take](subscription)))
+        yield from fx.yield_now()
+        ran_after.append(True)
+
+    fiber = yield from fx.gen(taker).fork(start_immediately=True)
+    yield from pubsub.publish(2).and_then(fiber.interrupt()).fork(start_immediately=True)
+    yield from latch.open()
+    assert _interrupted((yield from fiber.await_exit()))
+    assert ran_after == []
+    assert received == [1]
+    assert (yield from subscription.take()) == 2
 
 
 @pytest.mark.parametrize("ops", _BUDGETS)

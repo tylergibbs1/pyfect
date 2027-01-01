@@ -13,8 +13,8 @@ from typing import NotRequired, TypedDict
 import pytest
 
 import pyfect as fx
+from pyfect import duration, stream, testing
 from pyfect import schema as S
-from pyfect import stream, testing
 from pyfect.encoding import sse
 from pyfect.encoding.sse import AnyEvent, Event
 
@@ -266,3 +266,44 @@ def test_decode_data_schema_decodes_json_payload_from_sse_stream():
     )
 
     assert events == [{"event": "message", "id": None, "data": {"type": "ok"}}]
+
+
+@testing.effect
+def test_reads_past_retry_directives_and_fails_with_the_latest_delay_and_committed_id_at_the_end():
+    """reads past retry directives and fails with the latest delay and committed id at end of
+    stream"""
+    data: list[str] = []
+    error = yield from (
+        stream.make(
+            "retry: 1000\n\n",
+            "id: 1\ndata: a\n\n",
+            "retry: 3000\n\n",
+            "data: b\n\n",
+            "id: 2\n\n",
+            "id: 3\ndata: cut off\n",
+        )
+        .rechunk(1)
+        .pipe_through_channel(sse.decode())
+        .run_for_each(lambda event: fx.sync(lambda: data.append(event.data)))
+        .flip()
+    )
+
+    assert data == ["a", "b"]
+    assert error == sse.Retry(duration.millis(3000), last_event_id="2")
+
+
+@testing.effect
+def test_preserves_an_upstream_error_that_follows_a_retry_directive():
+    """preserves an upstream error that follows a retry directive"""
+    data: list[str] = []
+    error = yield from (
+        stream.make("retry: 3000\n\n", "data: a\n\n")
+        .rechunk(1)
+        .concat(stream.fail("boom"))
+        .pipe_through_channel(sse.decode())
+        .run_for_each(lambda event: fx.sync(lambda: data.append(event.data)))
+        .flip()
+    )
+
+    assert data == ["a"]
+    assert error == "boom"

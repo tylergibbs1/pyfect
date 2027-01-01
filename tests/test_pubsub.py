@@ -173,14 +173,36 @@ def test_subscribing_after_shutdown_gives_an_unsubscribed_subscription():
 
 
 @testing.effect
-def test_shutdown_lets_a_waiting_publish_complete():
+def test_shutdown_does_not_report_a_waiting_publish_as_published():
     pubsub = yield from PubSub[int].bounded(1)
     yield from pubsub.subscribe()
     yield from pubsub.publish(1)
     publisher = yield from pubsub.publish(2).fork(start_immediately=True)
     yield from pubsub.shutdown()
-    assert (yield from publisher.await_exit()) == fx.Success(True)
+    assert _interrupted((yield from publisher.await_exit()))
     assert (yield from pubsub.size()) == 0
+
+
+@testing.effect
+def test_a_waiting_take_between_fills_up_to_its_maximum():
+    pubsub = yield from PubSub[int].unbounded()
+    sub = yield from pubsub.subscribe()
+    taker = yield from sub.take_between(1, 3).fork(start_immediately=True)
+    yield from pubsub.publish_all([1, 2, 3, 4])
+    assert (yield from taker.join()) == [1, 2, 3]
+    assert (yield from sub.take_all()) == (4,)
+
+
+@testing.effect
+def test_a_take_between_still_short_of_its_minimum_waits_again():
+    pubsub = yield from PubSub[int].bounded(1)
+    sub = yield from pubsub.subscribe()
+    taker = yield from sub.take_between(3, 4).fork(start_immediately=True)
+    yield from pubsub.publish(1)
+    yield from pubsub.publish(2)
+    assert taker.poll_unsafe() is None
+    yield from pubsub.publish(3)
+    assert (yield from taker.join()) == [1, 2, 3]
 
 
 @testing.effect

@@ -1520,6 +1520,142 @@ def test_runs_atom_fn_writes_from_batch_commit_listeners(timers: FakeTimers) -> 
     registry.dispose()
 
 
+def test_rebuilds_an_observed_diamond_atom_once_with_consistent_values_on_unbatched_set(
+    timers: FakeTimers,
+) -> None:
+    """rebuilds an observed diamond atom once with consistent values on unbatched set"""
+    registry = timers.registry()
+    price = atom.make(10)
+    net = price.map(lambda p: p)
+    tax = price.map(lambda p: p).map(lambda p: p // 10)
+    rebuilds = [0]
+
+    def read(get: atom.AtomContext) -> str:
+        rebuilds[0] += 1
+        return f"{get(price)}: net {get(net)}, tax {get(tax)}"
+
+    label = atom.make(read)
+    seen: list[str] = []
+    registry.subscribe(label, seen.append)
+    assert registry.get(label) == "10: net 10, tax 1"
+    assert rebuilds[0] == 1
+
+    registry.set(price, 20)
+    assert seen == ["20: net 20, tax 2"]
+    assert rebuilds[0] == 2
+
+
+def test_does_not_rebuild_an_atom_when_its_with_equality_dependency_is_unchanged_on_unbatched_set(
+    timers: FakeTimers,
+) -> None:
+    """does not rebuild an atom when its withEquality dependency is unchanged on unbatched set"""
+    registry = timers.registry()
+    source = atom.make(1)
+    parity = atom.make(lambda get: {"odd": get(source) % 2 == 1}).with_equality(
+        lambda a, b: a["odd"] == b["odd"]
+    )
+    rebuilds = [0]
+
+    def read(get: atom.AtomContext) -> str:
+        rebuilds[0] += 1
+        return "odd" if get(parity)["odd"] else "even"
+
+    label = atom.make(read)
+    summary = atom.make(lambda get: f"{get(source)} is {get(label)}")
+    registry.mount(summary)
+
+    registry.set(source, 3)
+    assert registry.get(summary) == "3 is odd"
+    assert rebuilds[0] == 1
+
+    registry.set(source, 4)
+    assert registry.get(summary) == "4 is even"
+    assert rebuilds[0] == 2
+
+
+def test_does_not_rebuild_a_dependency_that_an_atom_stops_reading_in_the_same_update(
+    timers: FakeTimers,
+) -> None:
+    """does not rebuild a dependency that an atom stops reading in the same update"""
+    registry = timers.registry()
+    user = atom.make("admin")
+    is_admin = user.map(lambda name: name).map(lambda name: name == "admin")
+
+    def reveal(name: str) -> str:
+        if name != "admin":
+            raise PermissionError("forbidden")
+        return "secret"
+
+    secret = user.map(reveal)
+    page = atom.make(lambda get: get(secret) if get(is_admin) else "sign in")
+    seen: list[str] = []
+    registry.subscribe(page, seen.append)
+
+    registry.set(user, "")
+    registry.set(user, "admin")
+    assert seen == ["sign in", "secret"]
+
+
+def test_lets_a_listener_read_fresh_derived_values_immediately_after_writing_during_an_update(
+    timers: FakeTimers,
+) -> None:
+    """lets a listener read fresh derived values immediately after writing during an update"""
+    registry = timers.registry()
+    source = atom.make(0)
+    doubled = source.map(lambda n: n * 2)
+    tripled = source.map(lambda n: n * 3)
+    pair = atom.make(lambda get: (get(doubled), get(tripled)))
+    read_in_listener: list[tuple[int, int]] = []
+    seen: list[tuple[int, int]] = []
+
+    def listener(n: int) -> None:
+        if n == 1:
+            registry.set(source, 2)
+            read_in_listener.append(registry.get(pair))
+
+    registry.subscribe(source, listener)
+    registry.subscribe(pair, seen.append)
+
+    registry.set(source, 1)
+    assert read_in_listener == [(4, 6)]
+    assert seen == [(4, 6)]
+
+
+def test_stops_retrying_a_failed_dependency_when_multiple_dependents_recover_from_it(
+    timers: FakeTimers,
+) -> None:
+    """stops retrying a failed dependency when multiple dependents recover from it"""
+    registry = timers.registry()
+    source = atom.make(0)
+    reads = [0]
+
+    def check(n: int) -> int:
+        if n == 1:
+            reads[0] += 1
+            if reads[0] < 100:
+                raise ValueError("boom")
+        return n
+
+    checked = source.map(check)
+
+    def recover(get: atom.AtomContext) -> int:
+        try:
+            return get(checked)
+        except ValueError:
+            return -1
+
+    first = atom.make(recover)
+    second = atom.make(recover)
+    registry.mount(first)
+    registry.mount(second)
+
+    with pytest.raises(ValueError, match="boom"):
+        registry.set(source, 1)
+    assert registry.get(first) == -1
+    assert registry.get(second) == -1
+    assert reads[0] < 100
+
+
 def test_initial_values(timers: FakeTimers) -> None:
     """initialValues"""
     state = atom.make(0)
