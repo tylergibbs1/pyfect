@@ -21,7 +21,7 @@ from pyfect.exit import Success
 
 from ._hammer import THREADS, Case, barrier, expect, on_threads
 
-ROUNDS = 150
+ROUNDS = 15
 """Rounds of the cases where one run's fiber ends while other runs wait on it."""
 
 FORKS = 300

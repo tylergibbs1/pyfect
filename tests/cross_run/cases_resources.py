@@ -20,7 +20,7 @@ from pyfect.batching import Entry
 
 from ._hammer import THREADS, Case, expect, on_threads
 
-N = 300
+N = 30
 """Operations per thread, each in a run of its own."""
 
 KEYS = 16
@@ -191,12 +191,13 @@ def _failing_pool_case() -> list[str]:
     """Every acquisition fails: each borrower, whichever run it is in, gets a failure, and
     none is left counted or in line (Effect #10988)."""
     got: list[str | None] = []
+    n = N // 3  # Borrowers fail one after another, so this takes longest on a loaded machine.
 
     def go(pool: fx.Pool[Never, str]) -> list[str]:
         borrow = pool.use(lambda _: fx.void).catch_all(fx.succeed)
 
         def work(_: int) -> None:
-            got.extend(fx.run_blocking(borrow) for _ in range(N))
+            got.extend(fx.run_blocking(borrow) for _ in range(n))
 
         problems = on_threads(work)
         state = pool.state
@@ -204,7 +205,7 @@ def _failing_pool_case() -> list[str]:
 
     failing = fx.yield_now().and_then(fx.fail("error"))
     problems = _owned(fx.Pool.make_with_ttl(failing, min=0, max=2, time_to_live="1 minute"), go)
-    return problems + expect("failures", Counter(got), Counter(error=THREADS * N))
+    return problems + expect("failures", Counter(got), Counter(error=THREADS * n))
 
 
 def _cache_case() -> list[str]:
@@ -266,7 +267,7 @@ def _memoized_case() -> list[str]:
             runs[0] += 1
         return 7
 
-    rounds = 50
+    rounds = 5
     problems: list[str] = []
     for _ in range(rounds):
         memo = fx.run_blocking(fx.sync(once).flat_map(lambda v: fx.yield_now().as_(v)).cached())

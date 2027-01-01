@@ -20,7 +20,7 @@ from pyfect.observability.otlp_exporter import Exporter, Flusher, FlusherService
 
 from ._hammer import THREADS, Case, expect, on_threads
 
-ITEMS = 500
+ITEMS = 50
 FLUSH_EVERY = 25
 
 

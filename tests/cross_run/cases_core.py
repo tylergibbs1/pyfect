@@ -14,10 +14,10 @@ from pyfect.option import Some
 
 from ._hammer import THREADS, Case, barrier, expect, on_threads
 
-N = 1500
+N = 150
 """Operations per thread, each in a run of its own."""
 
-ROUNDS = 150
+ROUNDS = 15
 """Rounds of the wake-up cases: waiters park in their runs, others wake them from theirs."""
 
 

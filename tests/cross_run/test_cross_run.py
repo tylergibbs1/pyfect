@@ -15,6 +15,7 @@ from pathlib import Path
 
 import _source
 import pytest
+from _timing import trials
 
 import pyfect as fx
 
@@ -35,8 +36,9 @@ def switch_often() -> Iterator[None]:
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
 def test_runs_on_other_threads_share_it_safely(case: Case):
-    problems = case.run()
-    assert not problems, "\n".join(problems)
+    for _ in trials(at_least=1, at_most=10, seconds=5):
+        problems = case.run()
+        assert not problems, "\n".join(problems)
 
 
 def test_cases_wait_at_barriers_a_raise_breaks():

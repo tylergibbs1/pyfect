@@ -23,9 +23,11 @@ THREADS = 8
 
 @dataclass(frozen=True)
 class Case:
-    """``run()`` does the work and returns the problems it found; ``covers`` are the classes
-    whose state it shares across runs (``test_cross_run.py`` checks every shared-state class
-    is covered)."""
+    """``run()`` does one batch of the work and returns the problems it found.
+    ``test_cross_run.py`` repeats it while it has time, so keep a batch small: handing over to
+    another thread takes microseconds on an idle machine and milliseconds on a loaded one.
+    ``covers`` are the classes whose state it shares across runs (``test_cross_run.py`` checks
+    every shared-state class is covered)."""
 
     name: str
     covers: tuple[type, ...]

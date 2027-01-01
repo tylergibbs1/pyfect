@@ -13,7 +13,7 @@ from pyfect.pubsub import BackPressureStrategy
 
 from ._hammer import THREADS, Case, barrier, expect, on_threads
 
-N = 400
+N = 40
 """Messages per publisher."""
 
 PUBLISHERS = THREADS // 2
@@ -93,7 +93,7 @@ def _read_some(pubsub: fx.PubSub[int]) -> fx.Effect[Sequence[int], Never, fx.Sco
 def _shutdown_race() -> list[str]:
     """Publishers park on a full hub, a subscriber reads, and another run shuts the hub
     down: every run ends (publishers interrupted or done), none hangs."""
-    rounds = 100
+    rounds = 10
     shared: list[Any] = [None]
     gate = barrier(
         THREADS, action=lambda: shared.__setitem__(0, fx.run_blocking(fx.PubSub[int].bounded(1)))

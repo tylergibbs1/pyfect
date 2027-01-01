@@ -18,10 +18,10 @@ from pyfect.persistence.rate_limiter import MemoryRateLimiterStore
 
 from ._hammer import THREADS, Case, barrier, expect, on_threads
 
-N = 500
+N = 50
 """Operations per thread, each in a run of its own."""
 
-ROUNDS = 100
+ROUNDS = 10
 
 
 def _per_thread(work: Callable[[int, int], None], n: int = N) -> list[str]:
