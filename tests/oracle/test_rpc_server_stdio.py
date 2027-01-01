@@ -8,12 +8,15 @@ from __future__ import annotations
 import json
 from typing import Any, TypedDict
 
+import pytest
+
 import pyfect as fx
 from pyfect import effect, layer, sink, stream, testing
 from pyfect import schema as S
 from pyfect.deferred import Deferred
 from pyfect.exit import Failure, Success
 from pyfect.exit import succeed as succeed_exit
+from pyfect.platform_error import system_error
 from pyfect.queue import Queue
 from pyfect.rpc import RpcGroup, make
 from pyfect.rpc import serialization as rs
@@ -206,6 +209,29 @@ def test_should_shut_down_unsuccessfully_when_stdio_writing_defects():
     terminated = yield from server.await_exit().timeout("1 second").fork()
     yield from testing.adjust("1 second")
     assert default_teardown((yield from terminated.join())) != 0
+
+
+@testing.effect
+def test_should_shut_down_unsuccessfully_when_stdio_writing_fails():
+    """RpcServer / should shut down unsuccessfully when STDIO writing fails (Effect main, #12145)
+
+    The input stays open, and the failure is logged to standard error, as its changeset says."""
+    write_started = Deferred[None]()
+    error = system_error("WriteZero", module="Stdio", method="stdout")
+
+    def stdout(*, end_on_done: bool = False) -> Any:
+        return sink.for_each(
+            lambda _: write_started.succeed(None).flat_map(lambda _: effect.fail(error))
+        )
+
+    stdio = layer_test(stdin=stream.make(b'{"_tag":"Ping"}\n').concat(stream.never), stdout=stdout)
+    server = yield from _server(Empty, None, stdio).launch().fork_scoped()
+    yield from write_started.wait()
+    terminated = yield from server.await_exit().timeout("1 second").fork()
+    yield from testing.adjust("1 second")
+    assert default_teardown((yield from terminated.join())) == 1
+    logged = yield from testing.error_lines
+    assert "WriteZero: Stdio.stdout" in "\n".join(map(str, logged))
 
 
 @testing.effect
@@ -460,6 +486,63 @@ def test_answers_a_malformed_json_rpc_line_with_a_parse_error():
     ]
     yield from close_stdin.succeed(None)
     yield from server.await_exit()
+
+
+@pytest.mark.parametrize("json_rpc", [False, True], ids=["ndjson", "strict JSON-RPC"])
+@testing.effect
+def test_answers_a_line_over_the_limit_once_and_serves_the_requests_around_it(json_rpc: bool):
+    """A line over ``max_buffer_size`` that names no request is answered once, and the requests
+    before and after it are served (Effect main, #12097: the one before it in the same chunk was
+    lost, and the rest of the line was read as more lines)."""
+
+    def hello(id: int) -> str:
+        effect_rpc = {"_tag": "Request", "id": id, "tag": "hello", "payload": None, "headers": []}
+        request = {"jsonrpc": "2.0", "id": id, "method": "hello"} if json_rpc else effect_rpc
+        return json.dumps(request) + "\n"
+
+    output: list[str] = []
+    handlers = Hello.to_layer(
+        Hello.handlers().handle(Hello.hello)(lambda _: effect.succeed("world"))
+    )
+    pad = "x" * 200
+    chunks = [hello(1) + '{"pad":"' + pad, pad, '"}\n' + hello(2)]
+    stdio = layer_test(
+        stdin=stream.from_iterable([chunk.encode() for chunk in chunks]),
+        stdout=_output_into(output),
+    )
+    server = yield from (
+        rpc_server.layer(Hello)
+        .pipe(layer.provide(handlers))
+        .pipe(layer.provide(rpc_server.layer_protocol_stdio))
+        .pipe(
+            layer.provide(
+                rs.layer_nd_json_rpc(max_buffer_size=128, strict=True)
+                if json_rpc
+                else rs.layer_ndjson_with(max_buffer_size=128)
+            )
+        )
+        .pipe(layer.provide(stdio))
+        .launch()
+        .fork_scoped()
+    )
+    assert default_teardown((yield from server.await_exit())) == 0
+    messages = _messages(output)
+    answers = {message.get("requestId", message.get("id")): message for message in messages}
+    assert len(messages) == 3
+    if json_rpc:
+        assert answers == {
+            None: {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "Parse error"},
+            },
+            1: {"jsonrpc": "2.0", "id": 1, "result": "world"},
+            2: {"jsonrpc": "2.0", "id": 2, "result": "world"},
+        }
+    else:
+        assert answers[None]["_tag"] == "Defect"
+        assert answers[None]["defect"]["name"] == "MaxBufferSizeExceeded"
+        assert [answers[id]["exit"]["value"] for id in (1, 2)] == ["world", "world"]
 
 
 @testing.effect

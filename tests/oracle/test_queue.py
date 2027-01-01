@@ -22,6 +22,7 @@ Omitted, with the reason:
   taker ...", "flush releases a waiting taker ...", "flushUnsafe coalesces
   scheduled releases ...", "flush is a no-op after shutdown", "flush keeps a
   buffered message ...", "flushUnsafe preserves later offers ...").
+- "zero-capacity peek views a pending offer" (after 4.2.1): waits for 0.8.0.
 """
 
 from collections.abc import Callable, Sequence
@@ -943,3 +944,28 @@ def test_an_offer_to_a_bounded_queue_waits_only_while_the_queue_is_open_and_full
     assert (yield from offer) is False
     assert (yield from queue.take()) == 1
     assert (yield from offer) is False
+
+
+# --- after Effect 4.2.1 (#12338) ----------------------------------------------------------
+
+
+@testing.effect
+def test_zero_capacity_waiting_takers_receive_pending_offers():
+    """zero-capacity waiting takers receive pending offers"""
+    queue = yield from fx.Queue[int].bounded(0)
+    yield from queue.take_all().fork(start_immediately=True)
+    taker = yield from queue.take().fork(start_immediately=True)
+    yield from queue.offer_all([1, 2, 3]).fork(start_immediately=True)
+    yield from fx.yield_now()
+    assert taker.poll_unsafe() == fx.Success(3)
+
+
+@testing.effect
+def test_a_resumed_producer_does_not_offer_ahead_of_a_pending_offer():
+    """a resumed producer does not offer ahead of a pending offer"""
+    queue = yield from fx.Queue[int].bounded(2)
+    yield from queue.offer_all([1, 2])
+    yield from queue.offer(3).and_then(queue.offer(5)).fork(start_immediately=True)
+    yield from queue.offer(4).fork(start_immediately=True)
+    yield from queue.take_all()
+    assert (yield from queue.take_all()) == (3, 4)

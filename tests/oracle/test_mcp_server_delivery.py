@@ -1,7 +1,7 @@
 """Ports of Effect 4.1.2's new ``test/ai/McpServer/McpServer.test.ts`` titles
-on delivery and encoding: list changes per HTTP session, Effect RPC control
-methods over stdio, and tool results and declared failures encoded through
-their JSON codecs."""
+on delivery and encoding: list changes per HTTP session and originating
+request, Effect RPC control methods over stdio, and tool results and declared
+failures encoded through their JSON codecs."""
 
 from __future__ import annotations
 
@@ -24,12 +24,20 @@ from pyfect.deferred import Deferred
 from pyfect.queue import Queue
 from pyfect.schema import getter as G
 from pyfect.schema import transformation as Tr
+from pyfect.scope import Scope
 
 from ._held_scheduler import held_scheduler
 from ._mcp import stdio_harness
-from ._mcp_http import http_harness, initialize_session, server_layer, sse_reader
+from ._mcp_http import (
+    HttpHarness,
+    http_harness,
+    initialize_session,
+    server_layer,
+    sse_reader,
+)
 
 HOLD: Any = {"name": "Hold", "inputSchema": {"type": "object"}}
+NOTHING = fx.succeed(None)
 
 
 @testing.effect
@@ -128,6 +136,111 @@ def test_should_not_deliver_list_changes_from_before_an_http_session_initialized
     assert [message.get("method", message.get("id")) for message in messages] == [
         "notifications/tools/list_changed",
         "hold",
+    ]
+
+
+@testing.effect
+def test_an_event_stream_nobody_reads_gets_few_list_changes_and_then_its_answer():
+    """Not an Effect title: what #12167 does for a slow client, for each of a session's
+    event streams."""
+    holding = Deferred[None]()
+    finish = Deferred[None]()
+    servers: list[M.McpServerService] = []
+
+    @fx.gen
+    def register():
+        server = yield from M.McpServer()
+        servers.append(server)
+        yield from server.add_tool(_tool("Hold", holding.succeed(None).and_then(finish.wait())))
+
+    harness = yield from http_harness(server_layer("HttpUnread", (P.v2025_11_25,), register))
+    headers = yield from initialize_session(harness, P.v2025_11_25)
+    body = {"jsonrpc": "2.0", "id": "hold", "method": "tools/call", "params": {"name": "Hold"}}
+    call = yield from harness.post(body, headers).fork_scoped()
+    yield from holding.wait()
+    for _ in range(100):
+        yield from servers[0].notify("notifications/tools/list_changed")
+        yield from fx.yield_now()
+    yield from finish.succeed(None)
+    stream = yield from sse_reader((yield from call.join()))
+    *changes, answer = yield from stream.drain()
+    assert answer["id"] == "hold"
+    # The stream's buffer of 16, and the few on their way in and out of it.
+    assert 16 <= len(changes) <= 20
+
+
+def _tool(name: str, handle: fx.Effect[object]) -> ToolEntry:
+    described: Any = {"name": name, "inputSchema": {"type": "object"}}
+    return ToolEntry(described, Context.empty(), lambda _: handle.as_({"content": []}))
+
+
+def _received(
+    harness: HttpHarness, headers: dict[str, str], name: str
+) -> fx.Effect[list[object], Any, Scope]:
+    """The methods and ids on the event stream answering a call of tool ``name``."""
+    body = {"jsonrpc": "2.0", "id": name, "method": "tools/call", "params": {"name": name}}
+    return (
+        harness.post(body, headers)
+        .flat_map(sse_reader)
+        .flat_map(lambda reader: reader.drain())
+        .map(lambda messages: [message.get("method", message.get("id")) for message in messages])
+    )
+
+
+@testing.effect
+def test_should_deliver_tool_list_change_on_the_originating_http_post_when_a_tool_registers_another_tool():  # noqa: E501
+    """McpServer / list-change notification scheduling / should deliver tool list change on the originating HTTP POST when a tool registers another tool (Effect main, #12165)"""  # noqa: E501
+
+    def register(server: M.McpServerService) -> fx.Effect[None]:
+        return server.add_tool(_tool("Register", server.add_tool(_tool("Dynamic", NOTHING))))
+
+    harness = yield from http_harness(
+        server_layer("HttpDynamicTool", (P.v2025_11_25,), M.McpServer().flat_map(register))
+    )
+    # The startup registration's change is still pending: the tool's joins it.
+    headers = yield from initialize_session(harness, P.v2025_11_25)
+    assert (yield from _received(harness, headers, "Register")) == [
+        "notifications/tools/list_changed",
+        "Register",
+    ]
+
+
+@testing.effect
+def test_should_deliver_a_coalesced_tool_list_change_on_every_originating_http_post():
+    """McpServer / list-change notification scheduling / should deliver a coalesced tool list change on every originating HTTP POST (Effect main, #12165)"""  # noqa: E501
+    started: list[str] = []
+    both_started = Deferred[None]()
+
+    @fx.gen
+    def register():
+        server = yield from M.McpServer()
+
+        def adding(name: str) -> fx.Effect[None]:
+            @fx.gen
+            def run():
+                started.append(name)
+                if len(started) == 2:
+                    yield from both_started.succeed(None)
+                yield from both_started.wait()
+                yield from server.add_tool(_tool(f"{name}Dynamic", NOTHING))
+
+            return run
+
+        for name in ("First", "Second"):
+            yield from server.add_tool(_tool(name, adding(name)))
+
+    harness = yield from http_harness(
+        server_layer("HttpCoalescedTools", (P.v2025_11_25,), register)
+    )
+    headers = yield from initialize_session(harness, P.v2025_11_25)
+    received = yield from fx.for_each(
+        ("First", "Second"),
+        lambda name: _received(harness, headers, name),
+        concurrency="unbounded",
+    )
+    assert received == [
+        ["notifications/tools/list_changed", "First"],
+        ["notifications/tools/list_changed", "Second"],
     ]
 
 

@@ -63,6 +63,30 @@ def test_a_bounded_publish_all_waits_for_room_then_completes():
     assert (yield from publisher.join()) is True
 
 
+@pytest.mark.parametrize("method", ["publish", "publish_all", "publish_unsafe"])
+@testing.effect
+def test_a_resumed_publisher_does_not_publish_ahead_of_one_waiting(method: str):
+    """Effect's publishes 5 first; its ``Queue`` no longer does (#12338)."""
+    pubsub = yield from PubSub[int].bounded(2)
+    sub = yield from pubsub.subscribe()
+    yield from pubsub.publish_all([1, 2])
+    match method:
+        case "publish":
+            again = pubsub.publish(5)
+        case "publish_all":
+            again = pubsub.publish_all([5])
+        case _:
+            again = fx.sync(lambda: pubsub.publish_unsafe(5))
+    resumed = yield from pubsub.publish(3).and_then(again).fork(start_immediately=True)
+    yield from pubsub.publish(4).fork(start_immediately=True)
+    assert (yield from sub.take_all()) == (1, 2)
+    assert (yield from sub.take_all()) == (3, 4)
+    if method == "publish_unsafe":
+        assert (yield from resumed.join()) is False
+    else:
+        assert (yield from sub.take_all()) == (5,)
+
+
 @pytest.mark.parametrize("ops", range(1, 40))
 @testing.effect
 def test_a_message_read_for_an_interrupted_taker_goes_to_the_next_take(ops: int):

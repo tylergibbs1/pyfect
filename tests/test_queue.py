@@ -504,6 +504,58 @@ def test_a_parked_taker_of_a_sliding_queue_of_capacity_zero_gets_the_offered_ite
     assert run(program) == (fx.Success(1), 0)
 
 
+# --- offers behind waiting offers ------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["offer", "offer_all"])
+def test_a_resumed_producer_does_not_offer_ahead_of_one_waiting_at_a_rendezvous(method: str):
+    """The ``take_all`` offers 4 while the taker behind it is still parked: that
+    taker gets the 3 that was waiting."""
+
+    @fx.gen
+    def program():
+        q = yield from fx.Queue[int].bounded(0)
+        again = q.offer(4).as_void() if method == "offer" else q.offer_all([4]).as_void()
+        yield from q.take_all().and_then(again).fork(start_immediately=True)
+        taker = yield from q.take().fork(start_immediately=True)
+        yield from q.offer_all([1, 2, 3]).fork(start_immediately=True)
+        yield from _settle()
+        return taker.poll_unsafe(), (yield from q.take())
+
+    assert run(program) == (fx.Success(3), 4)
+
+
+def test_a_resumed_producer_can_wait_for_the_offer_admitted_after_it():
+    """The offer of 3 is resumed before 4 is added, and waits for two items."""
+
+    @fx.gen
+    def program():
+        q = yield from fx.Queue[int].bounded(2)
+        yield from q.offer_all([1, 2])
+        producer = yield from q.offer(3).and_then(q.take_n(2)).fork(start_immediately=True)
+        yield from q.offer(4).fork(start_immediately=True)
+        yield from q.take_all()
+        yield from _settle()
+        return producer.poll_unsafe()
+
+    assert run(program) == fx.Success([3, 4])
+
+
+def test_a_new_offer_ends_a_peek_at_a_rendezvous_where_another_offer_waits():
+    """In 0.7.x ``peek`` does not see the offer that waits, so the new one goes ahead."""
+
+    @fx.gen
+    def program():
+        q = yield from fx.Queue[int].bounded(0)
+        yield from q.offer(1).fork(start_immediately=True)
+        peeker = yield from q.peek().fork(start_immediately=True)
+        before = peeker.poll_unsafe()
+        yield from q.offer(2)
+        return before, peeker.poll_unsafe(), (yield from q.take_all())
+
+    assert run(program) == (None, fx.Success(2), (2,))
+
+
 # --- take_between, peek, clear, Done (checked against Effect 4.0.6 under Node) -------
 
 

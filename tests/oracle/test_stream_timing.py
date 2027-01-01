@@ -24,10 +24,13 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any, Literal
 
+import pytest
+
 import pyfect as fx
 from pyfect import schedule, stream, testing
 from pyfect.clock import Clock, ClockService
 from pyfect.duration import Duration
+from pyfect.duration import Input as DurationInput
 from pyfect.pull import catch_done
 from pyfect.queue import Done, Queue
 from pyfect.stream import Stream
@@ -503,6 +506,25 @@ def test_throttle_enforce_refill_bucket_tokens():
     assert (yield from fiber.join()) == [0, 2, 4, 6, 8]
 
 
+@pytest.mark.parametrize(
+    ("units", "duration"),
+    [
+        pytest.param(1, 0, id="zero duration"),
+        pytest.param(math.inf, "1 second", id="infinite units"),
+    ],
+)
+@testing.effect
+def test_throttle_enforce_infinite_bandwidth(units: float, duration: DurationInput):
+    """throttleEnforce - infinite bandwidth %#"""
+    result = yield from (
+        stream.make(1, 2, 3, 4)
+        .rechunk(1)
+        .throttle(cost=lambda _: 1, units=units, duration=duration, strategy="enforce")
+        .run_collect()
+    )
+    assert result == [1, 2, 3, 4]
+
+
 def _pull_three(burst: float) -> fx.Effect[list[tuple[int, ...]], Any]:
     """Offer 1, 2 and 3 one at a time to a throttled queue stream, pulling
     each; without burst sleep 4 seconds before the third, with burst move
@@ -725,6 +747,47 @@ def test_timeout_should_end_the_stream():
         stream.range(0, 4).tap(lambda _: fx.sleep(math.inf)).timeout(0).run_collect()
     )
     assert result == []
+
+
+@testing.effect
+def test_timeout_or_else_should_not_switch_streams_when_interrupt_when_completes_the_source():
+    """timeoutOrElse - should not switch streams when interruptWhen completes the source"""
+    source = stream.never.interrupt_when(fx.succeed(True))
+    timed = source.timeout_or_else("1 hour", lambda: stream.succeed("fallback"))
+    assert (yield from timed.run_collect()) == []
+
+
+@pytest.mark.parametrize("kind", ["timeout", "timeoutOrElse"])
+@testing.effect
+def test_timeout_does_not_leak_internal_defect_when_interrupted_during_source_cleanup(
+    kind: Literal["timeout", "timeoutOrElse"],
+):
+    """%s does not leak internal defect when interrupted during source cleanup"""
+    closing = yield from fx.Deferred[None].make()
+    finish_closing = yield from fx.Deferred[None].make()
+    fallbacks: list[str] = []
+
+    def fallback() -> Stream[str]:
+        fallbacks.append("called")
+        return stream.succeed("fallback")
+
+    source = stream.from_effect(
+        fx.never.on_interrupt(closing.succeed(None).and_then(finish_closing.wait()))
+    )
+    timed = (
+        source.timeout("10 millis")
+        if kind == "timeout"
+        else source.timeout_or_else("10 millis", fallback)
+    )
+    fiber = yield from timed.run_drain().fork()
+    yield from testing.adjust("10 millis")
+    yield from closing.wait()
+    fiber.interrupt_as_unsafe(None)
+    yield from finish_closing.succeed(None)
+    ended = yield from fiber.await_exit()
+    assert isinstance(ended, fx.Failure)
+    assert ended.cause.has_interrupts_only
+    assert fallbacks == []
 
 
 # --- haltWhen -------------------------------------------------------------------

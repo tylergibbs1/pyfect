@@ -831,6 +831,85 @@ def test_layer_memory_records_a_failed_activity_whose_wait_for_a_sibling_lost_a_
 
 
 @testing.effect
+def test_layer_memory_keeps_a_failed_activity_inside_into_parked_on_automatic_wakes():
+    """layerMemory keeps a failed activity inside DurableDeferred.into parked on automatic
+    wakes (Effect main, #12305)"""
+    gate = durable_deferred.make("gate")
+    result = durable_deferred.make("result", error=S.String)
+    broken = True
+    runs = 0
+    wf = workflow.make(
+        "WorkflowEngine/SuspendOnFailureHeld",
+        payload=S.Struct(Id),
+        error=S.String,
+        idempotency_key=lambda payload: payload["id"],
+    ).annotate(workflow.SuspendOnFailure, True)
+
+    def execute() -> fx.Effect[None, str]:
+        nonlocal runs
+        runs += 1
+        return fx.fail("boom") if broken else fx.succeed(None)
+
+    step = activity.make(name="step", error=S.String, execute=fx.suspend(execute))
+
+    def handler(_p: Id, _id: str):
+        return fx.all([result.into(step), gate.wait()], concurrency="unbounded").as_void()
+
+    def program():
+        nonlocal broken
+        execution_id = yield from wf.execute({"id": "a"}, discard=True)
+        yield from _poll_until_suspended(wf, execution_id)
+        assert runs == 1
+
+        broken = False
+        token = gate.token_from_execution_id(workflow=wf, execution_id=execution_id)
+        yield from gate.succeed(token=token, value=None)
+        yield from testing.adjust("1 millis")
+        yield from _settle_fibers
+        assert runs == 1, "only an explicit resume may replay the failed activity"
+        parked = yield from wf.poll(execution_id)
+        assert isinstance(parked, Suspended)
+        assert parked.failed
+        assert parked.cause is not None
+        assert str(parked.cause.squash()) == "boom"
+
+        yield from wf.resume(execution_id)
+        yield from _poll_until_complete(wf, execution_id)
+        assert runs == 2
+
+    yield from fx.gen(program).pipe(_with_engine(wf.to_layer(handler)))
+
+
+@testing.effect
+def test_layer_memory_lets_a_durable_timeout_win_race_all_after_an_activity_fails():
+    """layerMemory lets a durable timeout win DurableDeferred.raceAll after an activity fails
+    (Effect main, #12305)"""
+    wf = workflow.make(
+        "WorkflowEngine/SuspendOnFailureRaceTimeout",
+        payload=S.Struct(Id),
+        success=S.String,
+        error=S.String,
+        idempotency_key=lambda payload: payload["id"],
+    ).annotate(workflow.SuspendOnFailure, True)
+
+    def handler(_p: Id, _id: str):
+        step = activity.make(name="step", success=S.String, error=S.String, execute=fx.fail("boom"))
+        timeout = durable_clock.sleep(name="timeout", duration="10 minutes").as_("timeout")
+        return durable_deferred.race_all(
+            name="race", success=S.String, error=S.String, effects=[step, timeout]
+        )
+
+    def program():
+        execution_id = yield from wf.execute({"id": "a"}, discard=True)
+        yield from _poll_until_suspended(wf, execution_id)
+        yield from testing.adjust("10 minutes")
+        completed = yield from _poll_until_complete(wf, execution_id)
+        assert completed == Complete(fx.Success("timeout"))
+
+    yield from fx.gen(program).pipe(_with_engine(wf.to_layer(handler)))
+
+
+@testing.effect
 def test_discard_returns_the_deterministic_execution_id():
     """WorkflowEngine / discard returns the deterministic execution ID"""
 

@@ -781,6 +781,49 @@ def test_prev_across_a_spring_forward_gap(
     assert cron.prev(parsed, utc(start)).astimezone(UTC) == utc(expected)
 
 
+@pytest.mark.parametrize("policy", ["earlier", "later", "both"])
+@pytest.mark.parametrize(
+    ("expression", "tz", "start", "expected"),
+    [
+        # skips local 02:00-02:59 on 2026-03-29; 02:30 resolves to 03:30 (01:30Z)
+        pytest.param(
+            _DAILY,
+            "Europe/Berlin",
+            "2026-03-29T01:10:00Z",
+            ["2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z"],
+            id="Berlin",
+        ),
+        # skips local 02:45-03:44 on 2022-09-25; 03:00 resolves to 04:00 (14:15Z) and
+        # 03:50 exists (14:05Z)
+        pytest.param(
+            "0 0,50 3 * * *",
+            "Pacific/Chatham",
+            "2022-09-24T12:00:00Z",
+            ["2022-09-24T14:05:00Z", "2022-09-24T14:15:00Z", "2022-09-25T13:15:00Z"],
+            id="Chatham",
+        ),
+        # skips local 02:00-02:29 on 2021-10-03; 02:13 resolves to 02:43 (15:43Z) and
+        # 02:30 exists (15:30Z)
+        pytest.param(
+            "0 13,30 2 * * *",
+            "Australia/Lord_Howe",
+            "2021-10-02T13:00:00Z",
+            ["2021-10-02T15:30:00Z", "2021-10-02T15:43:00Z", "2021-10-03T15:13:00Z"],
+            id="Lord Howe",
+        ),
+    ],
+)
+def test_next_and_prev_visit_every_occurrence_around_a_spring_forward_gap(
+    policy: cron.DstOverlapPolicy, expression: str, tz: str, start: str, expected: list[str]
+):
+    """next and prev visit every occurrence around a spring-forward gap"""
+    parsed = cron.parse_unsafe(expression, tz, on_dst_overlap=policy)
+    times = [utc(text) for text in expected]
+    found = cron.sequence(parsed, utc(start))
+    assert [builtins_next(found).astimezone(UTC) for _ in times] == times
+    assert [cron.prev(parsed, time).astimezone(UTC) for time in times[1:]] == times[:-1]
+
+
 def test_sequence_with_both_visits_every_instant_of_the_fold_in_order():
     """sequence with both visits every instant of the fold in order"""
     parsed = cron.parse_unsafe(_EVERY5, "Europe/Berlin", on_dst_overlap="both")

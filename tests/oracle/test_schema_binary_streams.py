@@ -118,6 +118,31 @@ def test_keeps_the_reader_in_step_when_a_frame_fails_to_encode() -> None:
     assert decoded == [first, following]
 
 
+def test_keeps_the_reader_in_step_when_a_union_retries_candidates() -> None:
+    """keeps the reader in step when a union retries candidates"""
+    x, v = S.Literal("x"), S.Literal("v")
+    overlapping = S.Array(
+        S.Union(
+            struct(tag=x, name=S.String, n=S.Number),
+            struct(tag=x, version=v, name=S.String, n=S.String),
+        )
+    )
+    frames = [
+        (
+            {"tag": "x", "name": "shared", "n": 1},
+            {"tag": "x", "version": "v", "name": "retried", "n": "text"},
+        ),
+        ({"tag": "x", "name": "shared", "n": 2},),
+        ({"tag": "x", "name": "retried", "n": 3},),
+    ]
+    for fingerprint in (False, True):
+        encoder = B.encoder(overlapping, dictionary=True, fingerprint=fingerprint)
+        parser = B.parser(overlapping, dictionary=True, fingerprint=fingerprint)
+        decoded = [out for frame in frames for out in parser.feed_sync(encoder.encode(frame))]
+        assert decoded == frames
+        parser.end_sync()
+
+
 def test_reports_excess_properties_before_advancing_the_dictionary() -> None:
     """reports excess properties before advancing the dictionary"""
     encoder = B.encoder(Message, dictionary=True, on_excess_property="error")

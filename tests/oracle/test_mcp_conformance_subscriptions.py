@@ -820,6 +820,92 @@ def test_should_isolate_resource_subscriptions_and_clear_disconnected_sessions()
 
 
 @testing.effect
+def test_should_bound_pending_updates_for_a_slow_client_and_release_waiting_callers():
+    """McpServer / resource subscriptions / should bound pending updates for a slow client and release waiting callers (Effect main, #12167)
+
+    Adapted: this transport writes a client's answers after its notifications, so the
+    subscriptions come before the blocked update and only the unsubscribing after it. Outside
+    a request no caller waits, so none has to be released."""  # noqa: E501
+    sent: list[str] = []
+    release = Deferred[None]()
+
+    def send(_: int, message: Json) -> fx.Effect[None]:
+        if message["_tag"] != "Request" or message["tag"] != RESOURCE_UPDATED:
+            return fx.succeed(None)
+        sent.append(message["payload"]["uri"])
+        return release.wait()
+
+    transport = yield from custom_transport(client_ids={1}, send=send)
+    served = M.layer_rpc_protocol(
+        name="TestServer", version="1.0.0", protocols=[P.v2025_11_25]
+    ).pipe(layer.provide(layer.succeed(rpc_server.ServerProtocol, transport.protocol)))
+    server = (yield from served.build()).get(M.McpServer)
+    write = yield from transport.ready.wait()
+    inbox = Inbox.of(transport)
+
+    def ask(id: str, method: str, payload: Json) -> fx.Effect[Json]:
+        return write(1, rpc_request(id, method, payload)).and_then(inbox.exit(1, id))
+
+    def update(uri: str) -> fx.Effect[None]:
+        return server.notify(RESOURCE_UPDATED, {"uri": uri})
+
+    client = {"name": "TestClient", "version": "1.0.0"}
+    version = P.v2025_11_25.protocol_version
+    hello: Json = {"protocolVersion": version, "capabilities": {}, "clientInfo": client}
+    yield from ask("initialize", "initialize", hello)
+    yield from write(1, rpc_request("", "notifications/initialized", {}, notification=True))
+    dynamic = [f"file:///dynamic/{n}" for n in range(5)]
+    for uri in ("file:///a", "file:///b", *dynamic):
+        yield from ask(f"subscribe {uri}", "resources/subscribe", {"uri": uri})
+
+    for uri in (*["file:///a"] * 100, *dynamic):
+        yield from update(uri)
+    for uri in dynamic:
+        yield from write(1, rpc_request(uri, "resources/unsubscribe", {"uri": uri}))
+    for _ in range(20):  # the handlers run; their answers wait behind the blocked update
+        yield from fx.yield_now()
+    yield from update("file:///b")
+    yield from release.succeed(None)
+    while (yield from inbox.request(1, RESOURCE_UPDATED))["payload"]["uri"] != "file:///b":
+        pass
+    assert sent == ["file:///a", "file:///a", "file:///b"]
+
+
+@testing.effect
+def test_a_stdio_client_that_stopped_reading_gets_few_updates_and_every_resource_changed():
+    """Not an Effect title: #12167 bounds the updates whatever the transport. What still
+    waits when stdin ends goes out before the server does."""
+    stalled = Deferred[None]()
+    release = Deferred[None]()
+
+    def before_write(message: Json) -> fx.Effect[None]:
+        if message.get("method") != RESOURCE_UPDATED:
+            return fx.succeed(None)
+        return stalled.succeed(None).and_then(release.wait())
+
+    fixture = yield from stdio_harness(P.v2025_11_25, before_write=before_write)
+    yield from fixture.initialize()
+    for uri in ("file:///a", "file:///b"):
+        yield from fixture.send_request("resources/subscribe", {"uri": uri})
+    yield from fixture.server.notify(RESOURCE_UPDATED, {"uri": "file:///a"})
+    yield from stalled.wait()
+    for _ in range(100):
+        yield from fixture.server.notify(RESOURCE_UPDATED, {"uri": "file:///a"})
+    yield from fixture.server.notify(RESOURCE_UPDATED, {"uri": "file:///b"})
+    yield from fixture.close
+    for _ in range(20):
+        yield from fx.yield_now()
+    yield from release.succeed(None)
+    yield from fixture.fiber.await_exit()
+
+    written = yield from fixture.stdout.take_all()
+    updated = [message["params"]["uri"] for message in written]
+    assert updated[-1] == "file:///b"
+    # The one being written, the output buffer of 8, and the two on their way to it.
+    assert len(updated[:-1]) < 20
+
+
+@testing.effect
 def test_should_emit_correlated_cancellation_when_a_stdio_subscription_backlog_overflows():
     """McpServer / resource subscriptions / should emit correlated cancellation when a STDIO subscription backlog overflows"""  # noqa: E501
     started = Deferred[None]()

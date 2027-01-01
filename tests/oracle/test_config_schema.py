@@ -14,6 +14,9 @@ Adapted, with the reason:
 - "supports declarations with concrete StringTree encodings" checks the
   ``urllib`` split result (``S.URL``), which keeps the text as given (no
   trailing ``/`` added, as ``new URL`` does).
+- "decodes records and arrays under env prefixes containing underscores"
+  reads the record with ``S.Record``: ``config.dict_of`` does not read one
+  there in 0.7.x (docs/PARITY.md).
 - "loads matching numeric record keys" gives ``int`` / ``float`` keys:
   Python mappings keep a key's type.
 
@@ -118,6 +121,19 @@ class _ANumberTuple(TypedDict):
 
 class _APair(TypedDict):
     a: tuple[str, float]
+
+
+class _ApiKey(TypedDict):
+    API_KEY: str
+
+
+class _CamelApiKey(TypedDict):
+    apiKey: str
+
+
+class _HostPort(TypedDict):
+    HOST: str
+    PORT: float
 
 
 # --- withDefault, option and absence -----------------------------------------------------
@@ -570,6 +586,23 @@ def test_decodes_indexed_array_properties_without_treating_co_located_scalars_as
     assert_failure(cfg, env({}), "Expected object")
 
 
+def test_from_env_struct_decodes_structs_under_env_prefixes_containing_underscores():
+    """fromEnv provider: Struct: decodes structs under env prefixes containing underscores"""
+    key = env({"MY_APP_API_KEY": "k"})
+    assert_success(config.schema(S.Struct(_ApiKey), "MY_APP"), key, {"API_KEY": "k"})
+    assert_success(
+        config.schema(S.Struct(_CamelApiKey), "myApp"), key.constant_case(), {"apiKey": "k"}
+    )
+
+    defaulted = config.schema(S.Struct(_HostPort), "MY_APP").with_default(
+        {"HOST": "default", "PORT": 80}
+    )
+    assert_success(defaulted, env({}), {"HOST": "default", "PORT": 80})
+    assert_failure(
+        defaulted, env({"MY_APP_HOST": "localhost"}), 'Missing key\n  at ["MY_APP"]["PORT"]'
+    )
+
+
 def test_from_env_decodes_and_validates_record_values():
     """fromEnv provider: decodes and validates Record values"""
     cfg = config.schema(S.Record(S.String, S.Finite))
@@ -580,6 +613,20 @@ def test_from_env_decodes_and_validates_record_values():
         cfg,
         env({"a": "1", "b": "value"}),
         'Expected a string representing a finite number\n  at ["b"]',
+    )
+
+
+def test_from_env_decodes_records_and_arrays_under_env_prefixes_containing_underscores():
+    """fromEnv provider: decodes records and arrays under env prefixes containing underscores"""
+    assert_success(
+        config.schema(S.Record(S.String, S.String), "MY_APP"),
+        env({"MY_APP_HOST": "localhost", "MY_APP_PORT": "5432"}),
+        {"HOST": "localhost", "PORT": "5432"},
+    )
+    assert_success(
+        config.schema(S.Array(S.String), "MY_APP"),
+        env({"MY_APP_0": "a", "MY_APP_1": "b"}),
+        ("a", "b"),
     )
 
 

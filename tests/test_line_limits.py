@@ -11,10 +11,11 @@ buffered past its limit would never finish. The MCP stdio server has Effect's 16
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from typing import Any, cast
 
 import pyfect as fx
-from pyfect import stream, testing
+from pyfect import sink, stream, testing
 from pyfect.channel import LineTooLongError
 from pyfect.encoding import ndjson
 from pyfect.encoding.ndjson import NdjsonError
@@ -91,23 +92,33 @@ def test_ndjson_decode_string_keeps_lines_up_to_the_limit():
     assert list(values) == [{"a": 1}, [2]]
 
 
-def test_mcp_stdio_server_ends_on_a_line_past_16_mib():
-    """(pyfect) the MCP stdio server stops reading a line past 16 MiB (Effect's NDJSON-RPC
-    max_buffer_size), instead of holding it"""
+def test_mcp_stdio_server_answers_a_line_past_16_mib_before_it_ends():
+    """(pyfect) the MCP stdio server refuses a line once 16 MiB of it has arrived (Effect's
+    NDJSON-RPC max_buffer_size), instead of holding it until it ends"""
     from pyfect import stdio
     from pyfect.ai import mcp_protocol as P
     from pyfect.ai import mcp_server as M
-    from pyfect.rpc.serialization import DEFAULT_MAX_BUFFER_SIZE, MaxBufferSizeExceeded
 
-    chunk = b"x" * (1024 * 1024)
-    serving = M.run_stdio(name="test-server", version="1.0.0", protocols=(P.v2025_11_25,)).pipe(
-        fx.provide_service(M.McpServer, fx.run_blocking(M.make()))
+    endless = stream.succeed(b"x" * (1024 * 1024)).forever()
+    answered = fx.Deferred[str | bytes]()
+
+    def stdout(*, end_on_done: bool = False) -> stdio.Output:
+        def write(chunk: str | bytes) -> fx.Effect[None]:
+            return answered.succeed(chunk).as_void()
+
+        return cast("stdio.Output", sink.for_each(write))
+
+    serving = (
+        M.run_stdio(name="test-server", version="1.0.0", protocols=(P.v2025_11_25,))
+        .pipe(fx.provide_service(M.McpServer, fx.run_blocking(M.make())))
+        .pipe(fx.provide(stdio.layer_test(stdin=endless, stdout=stdout)))
     )
-    endless = stream.succeed(chunk).forever()
     exit_ = fx.run_blocking(
-        serving.pipe(fx.provide(stdio.layer_test(stdin=endless))).timeout("1 minute").exit()
+        answered.wait().race_first(serving.and_then(fx.never)).timeout("1 minute").exit()
     )
-    assert isinstance(exit_, fx.Failure)
-    [defect] = exit_.cause.defects
-    assert isinstance(defect, MaxBufferSizeExceeded), exit_.cause.pretty()
-    assert defect.max_buffer_size == DEFAULT_MAX_BUFFER_SIZE
+    assert isinstance(exit_, fx.Success), exit_.cause.pretty()
+    assert json.loads(exit_.value) == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32700, "message": "Parse error"},
+    }

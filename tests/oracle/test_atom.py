@@ -1336,6 +1336,87 @@ def test_read_correct_updated_state_in_batch(timers: FakeTimers) -> None:
     assert count[0] == 3
 
 
+def test_reads_and_updates_see_earlier_writes_through_observed_derived_atoms_in_a_batch(
+    timers: FakeTimers,
+) -> None:
+    """reads and updates see earlier writes through observed derived atoms in a batch"""
+    registry = timers.registry()
+    count = atom.make(1)
+    doubled = count.map(lambda n: n * 2)
+
+    def write(ctx: atom.WriteContext[int], value: int) -> None:
+        ctx.set_self(value)
+
+    total = atom.writable(lambda get: get(doubled), write)
+    registry.mount(total)
+    seen: list[int] = []
+
+    def body() -> None:
+        registry.set(count, 2)
+        seen.append(registry.get(total))
+        registry.set(count, 3)
+        registry.update(total, lambda n: n + 10)
+
+    atom.batch(body)
+    assert seen == [4]
+    assert registry.get(total) == 16
+
+
+def test_reads_in_a_batch_do_not_rebuild_an_atom_when_its_with_equality_dependency_is_unchanged(
+    timers: FakeTimers,
+) -> None:
+    """reads in a batch do not rebuild an atom when its withEquality dependency is unchanged"""
+    registry = timers.registry()
+    source = atom.make(1)
+    parity = atom.make(lambda get: {"odd": get(source) % 2 == 1}).with_equality(
+        lambda a, b: a["odd"] == b["odd"]
+    )
+    builds = [0]
+
+    def read(get: atom.AtomContext) -> str:
+        builds[0] += 1
+        return "odd" if get(parity)["odd"] else "even"
+
+    label = atom.make(read)
+    registry.mount(label)
+    seen: list[str] = []
+
+    def body() -> None:
+        registry.set(source, 3)
+        seen.append(registry.get(label))
+
+    atom.batch(body)
+    assert seen == ["odd"]
+    assert builds[0] == 1
+
+
+def test_runs_a_function_atom_once_when_its_dependent_is_written_between_two_calls_in_a_batch(
+    timers: FakeTimers,
+) -> None:
+    """runs a function atom once when its dependent is written between two calls in a batch"""
+    registry = timers.registry()
+    calls: list[int] = []
+
+    def run(n: int, _get: atom.FnContext) -> fx.Effect[None]:
+        return fx.sync(lambda: calls.append(n))
+
+    save = atom.fn(run)
+
+    def write(ctx: atom.WriteContext[str], value: str) -> None:
+        ctx.set_self(value)
+
+    status = atom.writable(lambda get: type(get(save)).__name__, write)
+    registry.mount(status)
+
+    def body() -> None:
+        registry.set(save, 1)
+        registry.set(status, "edited")
+        registry.set(save, 2)
+
+    atom.batch(body)
+    assert calls == [2]
+
+
 def test_notifies_listeners_after_batch_commit(timers: FakeTimers) -> None:
     """notifies listeners after batch commit"""
     r = timers.registry()

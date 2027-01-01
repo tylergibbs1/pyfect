@@ -38,8 +38,9 @@ from pyfect.eventlog import event_log_message as M
 from pyfect.eventlog.event_journal import EntryId, RemoteId, StoreId
 from pyfect.eventlog.event_log_encryption import EncryptedBatch, EncryptedRemoteBatch
 from pyfect.http import headers
+from pyfect.option import Some
 
-from ._schema_binary import Opt, struct
+from ._schema_binary import Opt, decode, encode, roundtrip, struct
 from ._schema_binary_frames import (
     CLUSTER,
     DICTIONARY_LIMITS,
@@ -123,6 +124,63 @@ def test_a_dictionary_stream_stops_at_effects_limits() -> None:
     for i in (*range(64), 0):
         digest.update(give_up.encode(f"value-{i}"))
     assert digest.hexdigest() == DICTIONARY_LIMITS
+
+
+# --- unions whose members encode alike ------------------------------------------------------
+
+
+_X = S.Literal("x")
+_positive = struct(tag=_X, n=S.NumberFromString.check(S.is_greater_than(0)))
+_versioned = struct(tag=_X, version=S.Literal("v"), n=S.String)
+_VERSIONED: dict[str, Any] = {"tag": "x", "version": "v", "n": "-1"}
+
+
+@pytest.mark.parametrize(
+    ("schema", "value"),
+    [
+        pytest.param(S.Union(S.Union(_positive, _versioned), S.Null), _VERSIONED, id="nested"),
+        pytest.param(
+            S.Union(S.suspend(lambda: _positive), S.suspend(lambda: _versioned)),
+            _VERSIONED,
+            id="suspended members",
+        ),
+        pytest.param(
+            S.Union(S.suspend(lambda: S.Union(_positive, _versioned)), S.Null),
+            _VERSIONED,
+            id="suspended union",
+        ),
+        pytest.param(
+            S.Option(S.Union(_positive, _versioned)), Some(_VERSIONED), id="in a declaration"
+        ),
+        pytest.param(
+            struct(a=Opt(S.Union(_positive, _versioned))), {"a": _VERSIONED}, id="optional key"
+        ),
+    ],
+)
+def test_a_value_is_written_as_the_member_the_schema_chose(schema: Any, value: object) -> None:
+    """``_versioned`` has the shape ``_positive`` is written in, so only the schema pass can
+    tell that the value is not a ``_positive``."""
+    assert roundtrip(schema, value) == value
+
+
+def test_an_opaque_members_mapping_keeps_every_key() -> None:
+    """The mapping also has the struct's shape, and was written without the keys it lacks."""
+    schema = S.Union(S.Unknown, struct(a=S.String), S.NumberFromString)
+    value = {"a": "x", "b": 2}
+    assert roundtrip(schema, value) == value
+
+
+def test_an_opaque_members_value_json_would_change_goes_to_the_member_that_keeps_it() -> None:
+    schema = S.Union(S.Unknown, struct(at=S.DateTimeUtc), S.NumberFromString)
+    assert roundtrip(schema, {"at": _second}) == {"at": _second}
+
+
+def test_refusing_excess_keys_picks_the_member_that_has_them() -> None:
+    schema = S.Union(struct(tag=_X, n=S.Number), struct(tag=_X, version=S.Literal("v"), n=S.Number))
+    value = {"tag": "x", "version": "v", "n": 1}
+    write = S.encode_unknown_sync(B.to_codec(schema), on_excess_property="error")
+    assert decode(schema, write(value)) == value
+    assert decode(schema, encode(schema, value)) == {"tag": "x", "n": 1}
 
 
 # --- event log ---------------------------------------------------------------------------
