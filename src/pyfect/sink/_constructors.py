@@ -16,9 +16,10 @@ from pyfect.channel._base import end_with, require_channel
 from pyfect.channel._loop import PullLoop
 from pyfect.errors import Done
 from pyfect.pull import catch_done
+from pyfect.queue._queue import is_open
 from pyfect.scope import CloseableScope, Scope
 from pyfect.sink._combinators import map_end, with_duration
-from pyfect.sink._for_each import for_each_array
+from pyfect.sink._for_each import for_each_while_array
 from pyfect.sink._sink import End, Sink, Upstream, require_sink
 
 if TYPE_CHECKING:
@@ -175,15 +176,24 @@ took, in seconds."""
 
 def from_queue[A](queue: Enqueue[A, Done]) -> Sink[None, A]:
     """A sink that offers its input to ``queue`` and ends the queue when the
-    input ends."""
+    input ends. It stops reading once ``queue`` is ended or shut down."""
 
-    def transform(upstream: Upstream[A], _scope: CloseableScope) -> AnyEffect:
-        offered = PullLoop(upstream.flat_map(queue.offer_all), _ignore)
-        return catch_done(offered, lambda _: queue.end().and_then(_END_VOID))
+    def offer(chunk: tuple[A, ...]) -> Effect[bool]:
+        return queue.offer_all(chunk).map(lambda _: is_open(queue))
+
+    offering = for_each_while_array(offer)
+
+    def transform(upstream: Upstream[A], scope: CloseableScope) -> AnyEffect:
+        return offering._transform(upstream, scope).and_then(queue.end()).and_then(_END_VOID)
 
     return Sink(transform)
 
 
 def from_pubsub[A](pubsub: PubSub[A]) -> Sink[None, A]:
-    """A sink that publishes its input to ``pubsub``."""
-    return for_each_array(pubsub.publish_all)
+    """A sink that publishes its input to ``pubsub``. It stops reading once
+    ``pubsub`` is ended or shut down."""
+
+    def publish(chunk: tuple[A, ...]) -> Effect[bool]:
+        return pubsub.publish_all(chunk).map(lambda _: pubsub._hub.accepts())
+
+    return for_each_while_array(publish)

@@ -66,6 +66,19 @@ def run_for_each(self: AnyChannel, f: Callable[[Any], AnyEffect]) -> AnyEffect:
     return _run_with(self, lambda pull: PullLoop(pull.flat_map(f), _ignore))
 
 
+def run_for_each_when(
+    self: AnyChannel, is_open: Callable[[], bool], f: Callable[[Any], AnyEffect]
+) -> AnyEffect:
+    """``run_for_each``, pulling only while ``is_open()``; succeeds with
+    ``None`` if that stopped it."""
+
+    def consume(pull: AnyPull) -> AnyEffect:
+        step = pull.flat_map(f)
+        return PullLoop(_Suspend(lambda: step if is_open() else ENDED), _ignore)
+
+    return _run_with(self, consume)
+
+
 def run_for_each_while(self: AnyChannel, f: Callable[[Any], Effect[bool, Any, Any]]) -> AnyEffect:
     def go_on(more: bool) -> AnyEffect:
         return _VOID if more else ENDED

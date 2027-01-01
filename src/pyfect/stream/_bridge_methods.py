@@ -55,8 +55,12 @@ class BridgeMethods(StreamBase[A_co, E_co, R_co]):
         self, pubsub: PubSub[A_co], *, shutdown_on_end: bool = False
     ) -> Effect[None, E_co, R_co]:
         """Publish every item to ``pubsub``; with ``shutdown_on_end``, shut it
-        down when the run ends."""
-        return self._channel.run_into_pubsub_array(pubsub, shutdown_on_end=shutdown_on_end)
+        down when the run ends. The run stops once ``pubsub`` is ended or shut
+        down; one that was ended is not shut down, so its subscribers still
+        get their messages."""
+        from pyfect.channel._sinks import run_while_open
+
+        return run_while_open(self._channel, pubsub, shutdown_on_end, array=True)
 
     @overload
     def to_pubsub(

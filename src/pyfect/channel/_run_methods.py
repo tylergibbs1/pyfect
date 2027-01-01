@@ -220,8 +220,10 @@ class RunMethods(
         *,
         shutdown_on_end: bool = False,
     ) -> Effect[D, E, R]:
-        """Publish every item to ``pubsub``; with ``shutdown_on_end``, shut it
-        down when the run ends."""
+        """Publish every item to ``pubsub`` and succeed with the channel's end
+        value, which it runs to even once ``pubsub`` is closed; with
+        ``shutdown_on_end``, shut it down when the run ends, unless it was
+        ended: its subscribers still get their messages."""
         from pyfect.channel import _sinks
 
         return _sinks.run_into_pubsub(self, pubsub, shutdown_on_end, array=False)

@@ -787,6 +787,12 @@ def _catch_done[T](cause: Cause[Any], value: T) -> Effect[T, Any]:
             return _FailCause(rest.error)
 
 
+def is_open(queue: Enqueue[Any, Any]) -> bool:
+    """Whether ``queue`` was neither ended nor shut down. An offer's result
+    does not tell: a full dropping queue is still open."""
+    return not isinstance(queue, Queue) or isinstance(queue._state, st.Open)
+
+
 def _made[Q](make: Callable[[], Q]) -> Effect[Q]:
     """As Effect's ``Queue.make``: ``withFiber``, then ``succeed(queue)``."""
     return _WithFiber(lambda _: _Succeed(make()))

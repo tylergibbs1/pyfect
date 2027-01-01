@@ -1,7 +1,7 @@
 """Ports of Effect's ``Stream.test.ts``: the ``grouping``, ``share``,
 ``groupAdjacentBy``, ``partition`` (both sections), ``broadcast`` and
-``broadcastN`` sections, and the ``toAsyncIterable`` titles of
-``destructors``.
+``broadcastN`` sections, the ``PubSub sinks`` section, and the
+``toAsyncIterable`` titles of ``destructors``.
 
 Each test's docstring is the Effect test title. Effect's inclusive
 ``Stream.range(a, b)`` is ``stream.range(a, b)``,
@@ -499,6 +499,78 @@ def test_broadcast_n_propagates_failures_to_all_downstream_streams():
         left.run_collect().exit(), right.run_collect().exit(), concurrency="unbounded"
     )
     assert result == (fx.exit.fail("boom"), fx.exit.fail("boom"))
+
+
+# --- PubSub sinks ------------------------------------------------------------------
+
+
+@testing.effect
+def test_run_into_pubsub_stops_pulling_when_the_pubsub_is_shut_down():
+    """runIntoPubSub - stops pulling when the PubSub is shut down"""
+    pubsub = yield from fx.PubSub[int].unbounded()
+    pulled: list[int] = []
+    finalized: list[bool] = []
+
+    def pull(n: int) -> fx.Effect[object]:
+        pulled.append(n)
+        return pubsub.shutdown() if n == 1 else fx.void
+
+    source = stream.make(1, 2, 3).rechunk(1).tap(pull)
+    yield from source.ensuring(fx.sync(lambda: finalized.append(True))).run_into_pubsub(pubsub)
+    assert pulled == [1]
+    assert finalized == [True]
+
+
+@testing.effect
+def test_run_into_pubsub_keeps_pulling_when_a_dropping_pubsub_is_full():
+    """runIntoPubSub - keeps pulling when a dropping PubSub is full"""
+    pubsub = yield from fx.PubSub[int].dropping(1)
+    subscription = yield from pubsub.subscribe()
+    pulled: list[int] = []
+    counted = stream.range(1, 3).rechunk(1).tap(lambda n: fx.sync(lambda: pulled.append(n)))
+    yield from counted.run_into_pubsub(pubsub)
+    assert pulled == [1, 2, 3]
+    assert (yield from subscription.take_all()) == (1,)
+
+
+@testing.effect
+def test_to_pubsub_stops_pulling_and_keeps_buffered_messages_when_the_pubsub_is_ended():
+    """toPubSub - stops pulling and keeps buffered messages when the PubSub is ended"""
+    pulled = 0
+    finalized: list[bool] = []
+
+    def pull() -> int:
+        nonlocal pulled
+        pulled += 1
+        return pulled
+
+    ticks = stream.from_effect_repeat(fx.sleep("10 millis").and_then(fx.sync(pull)))
+    pubsub = yield from ticks.ensuring(fx.sync(lambda: finalized.append(True))).to_pubsub(
+        capacity="unbounded"
+    )
+    subscription = yield from pubsub.subscribe()
+    yield from testing.adjust("15 millis")
+    yield from pubsub.end(0)
+    yield from testing.adjust("1 second")
+    assert pulled == 2
+    assert finalized == [True]
+    assert (yield from subscription.take()) == 1
+    assert (yield from subscription.take()) == 0
+
+
+@testing.effect
+def test_to_pubsub_take_stops_pulling_when_the_pubsub_is_shut_down():
+    """toPubSubTake - stops pulling when the PubSub is shut down"""
+    pulled: list[int] = []
+    finalized: list[bool] = []
+    counted = stream.make(1, 2, 3).rechunk(1).tap(lambda n: fx.sync(lambda: pulled.append(n)))
+    pubsub = yield from counted.ensuring(fx.sync(lambda: finalized.append(True))).to_pubsub_take(
+        capacity="unbounded"
+    )
+    yield from pubsub.shutdown()
+    yield from fx.yield_now()
+    assert pulled == []
+    assert finalized == [True]
 
 
 # --- toAsyncIterable ---------------------------------------------------------------
