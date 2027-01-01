@@ -48,6 +48,7 @@ from pyfect.cluster.snowflake import Generator as SnowflakeGenerator
 from pyfect.cluster.snowflake import Snowflake
 from pyfect.latch import Latch
 from pyfect.sql.client import SqlClient
+from pyfect.sql.error import ConstraintError, UniqueViolation, is_sql_error
 
 from ._cluster_messages import (
     LongKeyPayload,
@@ -419,6 +420,56 @@ def test_detects_duplicates(backend: Backend):
         yield from env.storage.save_request((yield from make))
         result = yield from env.storage.save_request((yield from make))
         assert isinstance(result, SaveDuplicate)
+
+    yield from run(backend, body)
+
+
+@testing.live
+def test_fails_when_a_keyed_request_collides_on_an_existing_request_id(backend: Backend):
+    """fails when a keyed request collides on an existing request id (Effect main, #12617)"""
+
+    def body(env: Env) -> Generator[fx.Effect[Any, Any, Any], Any]:
+        storage = env.storage
+        first = yield from make_request(rpc=PrimaryKeyTest, payload=PrimaryKeyPayload(id=1))
+        assert isinstance((yield from storage.save_request(first)), SaveSuccess)
+        colliding = yield from make_request(
+            rpc=PrimaryKeyTest,
+            payload=PrimaryKeyPayload(id=2),
+            request_id=first.envelope.request_id,
+        )
+        error = yield from storage.save_request(colliding).flip()
+        assert isinstance(error, PersistenceError)
+        assert is_sql_error(error.cause)
+        assert isinstance(error.cause.reason, (UniqueViolation, ConstraintError)), error.cause
+
+    yield from run(backend, body)
+
+
+@testing.live
+def test_returns_duplicate_when_saving_the_same_keyed_request_again(backend: Backend):
+    """returns Duplicate when saving the same keyed request id and primary key
+    (Effect main, #12617)"""
+
+    def body(env: Env) -> Generator[fx.Effect[Any, Any, Any], Any]:
+        storage = env.storage
+        request = yield from make_request(rpc=PrimaryKeyTest, payload=PrimaryKeyPayload(id=123))
+        assert isinstance((yield from storage.save_request(request)), SaveSuccess)
+        duplicate = yield from storage.save_request(request)
+        assert isinstance(duplicate, SaveDuplicate)
+        assert duplicate.original_id == request.envelope.request_id
+
+    yield from run(backend, body)
+
+
+@pytest.mark.parametrize("backend", ["mysql"], indirect=True)
+@testing.live
+def test_fails_when_a_keyed_request_payload_exceeds_the_column_limit(backend: Backend):
+    """fails when a keyed request payload exceeds the column limit (Effect main, #12617)"""
+
+    def body(env: Env) -> Generator[fx.Effect[Any, Any, Any], Any]:
+        request = yield from make_request(rpc=LongKeyRpc, payload=LongKeyPayload(id="x" * 70_000))
+        error = yield from env.storage.save_request(request).flip()
+        assert isinstance(error, PersistenceError)
 
     yield from run(backend, body)
 

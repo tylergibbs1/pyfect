@@ -62,8 +62,7 @@ from pyfect.persistence._sql_keys import MYSQL_EXACT_TEXT, key_equals, mssql_mat
 from pyfect.sql import migrator
 from pyfect.sql.client import BeginTransaction, SqlClient, SqlClientService, TransactionLevel
 from pyfect.sql.connection import Row
-from pyfect.sql.error import SqlError, UnknownError, is_sql_error
-from pyfect.sql.result import affected_rows
+from pyfect.sql.error import SqlError, UniqueViolation, UnknownError, is_sql_error
 from pyfect.sql.statement import Fragment, Statement
 
 _REQUEST, _ACK_CHUNK, _INTERRUPT = 0, 1, 2
@@ -364,22 +363,8 @@ class _Storage:
         """Inserts the request ``row`` unless one with ``message_id`` is
         stored, giving that one (with its last reply) when it is."""
         sql = self.sql
-        if sql.dialect == "pg":
-            return self.insert_unless_exists(
-                message_id,
-                sql(
-                    "INSERT INTO {} {} ON CONFLICT (message_id) DO NOTHING RETURNING id",
-                    self.messages,
-                    sql.insert(row),
-                ).map(lambda rows: len(rows) > 0),
-            )
         if sql.dialect == "mysql":
-            return self.insert_unless_exists(
-                message_id,
-                sql("INSERT IGNORE INTO {} {}", self.messages, sql.insert(row)).raw.map(
-                    lambda result: affected_rows(result) > 0
-                ),
-            )
+            return self.insert_mysql(row, message_id)
         if sql.dialect == "mssql":
             return self.insert_unless_exists(
                 message_id,
@@ -392,11 +377,36 @@ class _Storage:
                     sql.insert(row),
                 ).map(lambda rows: len(rows) > 0),
             )
-        # SQLite has a single writer, so no delete can run between read and insert
-        insert = sql("INSERT OR IGNORE INTO {} {}", self.messages, sql.insert(row))
-        return sql.with_transaction(
-            self.select_by_message_id(message_id).tap(lambda _: insert)
-        ).retry(times=3)
+        return self.insert_unless_exists(
+            message_id,
+            sql(
+                "INSERT INTO {} {} ON CONFLICT (message_id) DO NOTHING RETURNING 1 AS inserted",
+                self.messages,
+                sql.insert(row),
+            ).map(lambda rows: len(rows) > 0),
+        )
+
+    def insert_mysql(
+        self, row: Mapping[str, object], message_id: str, attempt: int = 1
+    ) -> Effect[Sequence[Row], SqlError]:
+        """Not ``INSERT IGNORE``, which also ignores a taken id and cuts
+        values that are too long. MySQL may report either key when both are
+        taken, so this looks for ``message_id`` whichever one failed."""
+
+        def taken(error: SqlError) -> Effect[Sequence[Row], SqlError]:
+            def existing(rows: Sequence[Row]) -> Effect[Sequence[Row], SqlError]:
+                if rows:
+                    return succeed(rows)
+                if attempt < _MAX_INSERT_ATTEMPTS:
+                    return self.insert_mysql(row, message_id, attempt + 1)
+                return fail(error)
+
+            return self.select_duplicate(message_id).flat_map(existing)
+
+        insert = self.sql("INSERT INTO {} {}", self.messages, self.sql.insert(row))
+        return insert.as_(list[Row]()).catch_if(
+            lambda error: isinstance(error.reason, UniqueViolation), taken
+        )
 
     def select_duplicate(self, message_id: str) -> Effect[Sequence[Row], SqlError]:
         """The stored row an insert conflicted with. Effect locks every such
