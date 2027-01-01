@@ -15,7 +15,9 @@ values while something uses them, and rebuilds an atom when an atom it read chan
 whose type you give, where the value alone would be too narrow (Effect's
 `Atom.make<A>(value)`). `atom.make(lambda get: get(count) * 2)` is a
 derived atom: `get` reads another atom and records it as a dependency, so setting `count`
-rebuilds `doubled` and notifies its subscribers. `atom.family(f)` gives one atom per key,
+rebuilds `doubled` and notifies its subscribers. An atom that depends on `count` in several ways
+is rebuilt once, after the others it reads, so it never mixes old and new values.
+`atom.family(f)` gives one atom per key,
 compared with `Equal`, so `todo(1)` is the same atom each time it is called.
 
 <CodeOutput>

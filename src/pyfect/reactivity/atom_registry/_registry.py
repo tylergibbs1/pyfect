@@ -21,13 +21,13 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar
 from pyfect._core import Effect
 from pyfect._effect_args import require_effect
 from pyfect._root import ambient_run, new_root, start_root
+from pyfect._run_all import run_all
 from pyfect._wake_tracking import Tracking
 from pyfect.context import Context
 from pyfect.duration import Input as DurationInput
 from pyfect.duration import from_input_unsafe, millis, to_millis
 from pyfect.reactivity._hydration import should_hydrate
 from pyfect.reactivity._time import now_millis
-from pyfect.reactivity.atom_registry._batch import run_all
 from pyfect.reactivity.atom_registry._dispatcher import Dispatcher
 from pyfect.reactivity.atom_registry._node import INITIALIZED, REMOVED, WAITING_FOR_VALUE, Node
 from pyfect.scheduler import Cancel, Scheduler

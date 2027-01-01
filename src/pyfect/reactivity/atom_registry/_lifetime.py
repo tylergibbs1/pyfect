@@ -12,12 +12,12 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from pyfect._core import Effect, _Callback, _Succeed, _Sync
+from pyfect._run_all import run_all
 from pyfect.effect import never
 from pyfect.option import Option
 from pyfect.reactivity import async_result
 from pyfect.reactivity._result_effect import result_effect
 from pyfect.reactivity.async_result import AsyncResult, Initial
-from pyfect.reactivity.atom_registry._batch import run_all
 from pyfect.reactivity.atom_registry._unsubscribe import Unsubscribe
 
 if TYPE_CHECKING:

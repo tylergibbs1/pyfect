@@ -15,11 +15,11 @@ import contextlib
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from pyfect._run_all import run_all
 from pyfect.option import Option, Some
 from pyfect.reactivity._live import live_keys
 from pyfect.reactivity.async_result import Failure, Initial, is_async_result
 from pyfect.reactivity.atom_registry import _batch
-from pyfect.reactivity.atom_registry._batch import run_all
 
 if TYPE_CHECKING:
     from pyfect.reactivity.atom._types import Atom, Writable
@@ -34,6 +34,15 @@ UNINITIALIZED = ALIVE | WAITING_FOR_VALUE
 STALE = ALIVE | INITIALIZED | WAITING_FOR_VALUE
 VALID = ALIVE | INITIALIZED
 REMOVED = 0
+
+# ``Node.failed``: its last build gave a value; it failed, and a parent changed since;
+# it failed, and its children have been told.
+NOT_FAILED = 0
+FAILED_BEFORE = 1
+FAILED = 2
+
+_ANCESTOR_BUILDING = object()
+"""``Node.settled_at``: settled but for an ancestor whose build is still running."""
 
 type NodeState = Literal["uninitialized", "stale", "valid", "removed"]
 
@@ -80,7 +89,7 @@ class Node[A]:
         self.refreshed = False
         # The batch's ``version`` this node was last brought up to date for.
         self.settled_at: object = None
-        self.failed = False
+        self.failed = NOT_FAILED
         # Every parent holding this node as a child. A stale node keeps the
         # parents of its last build, so they are not released and their next
         # change still reaches it; a build drops the parents it did not read.
@@ -132,13 +141,12 @@ class Node[A]:
             parent.child_observed(delta)
 
     def value(self) -> A:
-        if (
-            _batch.state.phase == _batch.COLLECT
-            and self.state == VALID
-            and self.settled_at is not _batch.state.version
-            and not self.building
-        ):
-            self.settle(writing=False)
+        state = _batch.state
+        if state.collecting and self.state == VALID and not self.building:
+            if self.invalidated_during_build:
+                self.reopen()
+            elif self.settled_at is not state.version:
+                self.settle(writing=False)
         # A build can be superseded by a nested one, and that one go stale
         # again before the outer read returns.
         while self.state & WAITING_FOR_VALUE:
@@ -149,28 +157,43 @@ class Node[A]:
         """Bring the parents up to date in a batch, where one that went stale
         has not told this node. Rebuilding them makes this node stale only if
         one of them really changed."""
-        self.settled_at = _batch.state.version
+        version = _batch.state.version
+        self.settled_at = version
+        failed = self.failed == FAILED
         for parent in list(self.parents):
-            if parent.state == VALID:
-                if parent.building:
-                    continue
-            elif not parent.untold or (writing and parent.refreshed):
-                # Its children know already, or its function runs when the batch commits.
+            if parent.building:
+                self.settled_at = _ANCESTOR_BUILDING
                 continue
-            try:
-                parent.value()
-            except Exception as error:
-                # A parent left without a value made this node stale, so its
-                # next build meets the failure.
-                if parent.state == VALID:
-                    _batch.state.failure = _batch.state.failure or error
-            if not writing and self.state != VALID:
+            if parent.state == VALID:
+                parent.try_value()
+            elif parent.failed == FAILED:
+                # Only a change above it is a reason to build it again.
+                if parent.settled_at is not version:
+                    parent.settle(writing=False)
+                if parent.failed != FAILED:
+                    parent.try_value()
+            elif parent.untold and not (writing and parent.refreshed):
+                parent.try_value()
+            # Else its children know already, or its function runs when the batch commits.
+            if parent.settled_at is _ANCESTOR_BUILDING:
+                self.settled_at = _ANCESTOR_BUILDING
+            if not writing and (self.failed != FAILED if failed else self.state != VALID):
                 return
+
+    def try_value(self) -> None:
+        """Bring this node up to date for its dependents."""
+        try:
+            self.value()
+        except Exception as error:
+            # Left without a value, it made its dependents stale, so their next
+            # builds meet the failure.
+            if self.state == VALID:
+                _batch.state.failure = _batch.state.failure or error
 
     def before_write(self) -> None:
         """Settle what changed before a write, so that it does not replace the
         written value when the batch commits."""
-        if _batch.state.phase != _batch.COLLECT:
+        if not _batch.state.collecting:
             return
         if not self.building:
             self.settle(writing=True)
@@ -221,7 +244,7 @@ class Node[A]:
                 self.preserve_initial_value_on_build = False
                 if self.skip_initial_run:
                     self.kept_parents = [(parent, parent.lifetime) for parent in self.parents]
-                self.failed = False
+                self.failed = NOT_FAILED
                 self.state = VALID
             else:
                 self.commit_value(value)
@@ -231,8 +254,13 @@ class Node[A]:
     def fail(self) -> None:
         """A build that raised leaves its dependents holding (or reading) a
         value this node no longer stands behind: they go stale and rebuild
-        when pulled or observed. The read's error is the one reported."""
-        self.failed = True
+        when pulled or observed. The read's error is the one reported.
+
+        They are told once for each change above: two that recover from the
+        failure would otherwise make each other try again without end."""
+        told, self.failed = self.failed == FAILED, FAILED
+        if told:
+            return
         # an observed dependent may rebuild and meet the same failure
         with contextlib.suppress(Exception):
             self.invalidate_children()
@@ -265,13 +293,14 @@ class Node[A]:
                 lifetime.reads[parent] = None
 
     def drop_unread(self, reads: dict[Node[Any], None]) -> None:
-        if len(reads) == len(self.parents):
+        # In the order read, so settling meets a condition before what it guards.
+        parents, self.parents = self.parents, reads
+        if len(reads) == len(parents):
             return
         observed = self.is_observed
-        for parent in list(self.parents):
+        for parent in parents:
             if parent in reads:
                 continue
-            del self.parents[parent]
             parent.children.pop(self, None)
             if observed:
                 parent.child_observed(-1)
@@ -319,20 +348,30 @@ class Node[A]:
                 self.fail()
             raise
         # dependents that failed along with this node get another try
-        recovered = self.failed
-        self.failed = False
+        recovered = self.failed != NOT_FAILED
+        self.failed = NOT_FAILED
         self.state = VALID
+        if self.settled_at is _ANCESTOR_BUILDING:
+            self.settled_at = None
         if unchanged:
             if recovered:
                 self.invalidate_children()
             return
         self._value = value
+        if (initialized or recovered) and len(self.children) > 1 and not _batch.state.collecting:
+            _batch.fork(lambda: self.tell(children=True))
+        else:
+            self.tell(children=initialized or recovered)
+
+    def tell(self, *, children: bool) -> None:
+        """A new value is committed: its ``children`` go stale, and its
+        listeners hear of it."""
         failure: Exception | None = None
         try:
             # A first value cannot replace one held by a dependent. Recovery
             # still retries dependents whose reads failed before this node
             # had a value.
-            if initialized or recovered:
+            if children:
                 self.invalidate_children()
         except Exception as error:
             failure = error
@@ -347,50 +386,52 @@ class Node[A]:
             raise failure
 
     def announce(self) -> None:
-        if _batch.state.phase == _batch.COLLECT:
+        if _batch.state.collecting:
             _batch.state.notify[self] = None
         else:
             self.notify()
 
     def invalidate(self) -> None:
+        if self.failed == FAILED:
+            self.failed = FAILED_BEFORE
         if self.state == VALID:
             self.state = STALE
             try:
                 self.dispose_lifetime()
             finally:
                 self.propagate()
-        elif self.building and _batch.state.phase != _batch.COLLECT:
+        elif self.building and not _batch.state.collecting:
             # the running build read a parent that has changed since
             self.build()
         else:
             self.propagate()
 
     def propagate(self) -> None:
-        collecting = _batch.state.phase == _batch.COLLECT
-        self.untold = collecting and not self.building
-        if collecting:
+        state = _batch.state
+        collected = state.collecting and (self.building or self.is_observed or not state.lazy)
+        self.untold = collected and not self.building
+        if collected:
             if self.building:
                 self.invalidated_during_build = True
-            _batch.state.stale.append(self)
+            state.stale.append(self)
         elif self.is_observed:
             self.value()
         else:
             self.invalidate_children()
 
     def invalidate_children(self) -> None:
-        if not self.children:
+        if len(self.children) > 1 and not _batch.state.collecting:
+            _batch.fork(self.invalidate_children)
             return
-        failure: Exception | None = None
         # a snapshot: a rebuild adds and drops children
-        for child in list(self.children):
-            if not child.affected_by(self):
-                continue
-            try:
-                child.invalidate()
-            except Exception as error:
-                failure = failure or error
-        if failure is not None:
-            raise failure
+        children = list(self.children)
+        if _batch.state.lazy:
+            children.reverse()  # the last one collected is rebuilt first
+        run_all(children, self.invalidate_child)
+
+    def invalidate_child(self, child: Node[Any]) -> None:
+        if child.affected_by(self):
+            child.invalidate()
 
     def affected_by(self, parent: Node[Any]) -> bool:
         """Whether a change of ``parent`` reaches this node: it holds the
@@ -403,22 +444,36 @@ class Node[A]:
             return True
         reads = None if self.lifetime is None else self.lifetime.reads
         if reads is not None:
-            return parent in reads
+            if parent in reads:
+                return True
+            if self.failed == FAILED and parent.state == VALID:
+                self.failed = FAILED_BEFORE
+            return False
         return self.is_observed and parent.state == VALID
 
     def notify(self) -> None:
-        if _batch.state.phase == _batch.COMMIT:
-            _batch.state.notify.pop(self, None)
+        for pending in _batch.state.notifying:
+            pending.pop(self, None)
         run_all(live_keys(self.listeners), _call)
 
     def batch_rebuild(self) -> None:
         if self.state == VALID:
             if not self.invalidated_during_build:
                 return
-            self.invalidated_during_build = False
-            self.state = STALE
-            self.dispose_lifetime()
-        self.value()
+            self.reopen()
+        if self.is_observed or not _batch.state.lazy:
+            self.value()
+        elif self.state != REMOVED:
+            # Nobody observes it any more: its children hear of it, and its next read
+            # rebuilds it.
+            self.untold = False
+            self.invalidate_children()
+
+    def reopen(self) -> None:
+        """A parent changed while this value was built."""
+        self.invalidated_during_build = False
+        self.state = STALE
+        self.dispose_lifetime()
 
     def dispose_lifetime(self) -> None:
         lifetime = self.lifetime
@@ -500,6 +555,6 @@ class WriteContextImpl[A]:
         self.node.set_value(value)
 
     def refresh_self(self) -> None:
-        if _batch.state.phase == _batch.COLLECT:
+        if _batch.state.collecting:
             self.node.refreshed = True
         self.node.refresh()
