@@ -24,6 +24,7 @@ from _threaded_server import serving
 
 pytest.importorskip("websockets")
 
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect as sync_connect
 from websockets.sync.server import Server as SyncServer
 from websockets.sync.server import ServerConnection as SyncServerConnection
@@ -31,7 +32,7 @@ from websockets.sync.server import serve as sync_serve
 
 from pyfect import testing
 from pyfect.deferred import Deferred
-from pyfect.effect import blocking, gen, provide_service, service_option, succeed, sync
+from pyfect.effect import blocking, gen, provide_service, service_option, succeed, sync, void
 from pyfect.exit import Failure, Success
 from pyfect.layer import provide
 from pyfect.net.net_address import InetAddressV4
@@ -185,6 +186,17 @@ def test_closes_with_pending_pre_run_web_socket():
     yield from ws_client(f"ws://127.0.0.1:{port_of(srv.address)}")
     exit = yield from scope.close(Success(None)).timeout("1 second").exit()
     assert isinstance(exit, Success)
+
+
+@live
+def test_closes_a_web_socket_when_its_handler_ends_without_opening_the_socket():
+    """closes a WebSocket when its handler ends without opening the socket"""
+    srv = yield from socket_server.make_web_socket(0, "127.0.0.1")
+    yield from srv.run(lambda _: void).fork_scoped()
+    client = yield from ws_client(f"ws://127.0.0.1:{port_of(srv.address)}")
+    closed = yield from blocking(lambda: client.recv(timeout=2)).exit()
+    assert isinstance(closed, Failure)
+    assert isinstance(closed.cause.squash(), ConnectionClosed)
 
 
 @live

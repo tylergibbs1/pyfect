@@ -177,7 +177,7 @@
   },
   "postgres": {
     "date": "2027-01-01",
-    "sha256": "20ac6a8a21d7f2bf79242d6da1ba3be36fb42a504b3b7c91611376eda057c0bf"
+    "sha256": "240d75201334188fde97d293d2d7be008190d2f58af1a9666a8afd0bfb534b1a"
   },
   "pydantic-msgspec": {
     "date": "2026-11-25",

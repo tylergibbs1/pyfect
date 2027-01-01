@@ -115,7 +115,8 @@ def _query(url: _Url, key: str, value: str) -> None:
                 raise _Invalid(f'Unrecognized sslmode in URL: "{value}"')
             url.ssl = _SSLMODES[value]
         case _:
-            # Unknown parameters are ignored, as libpq ignores them.
+            # libpq rejects parameters it does not know, but providers' URLs carry
+            # ones that are not read here, such as channel_binding.
             pass
 
 

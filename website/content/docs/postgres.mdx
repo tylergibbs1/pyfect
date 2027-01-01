@@ -33,6 +33,12 @@ Without one, the client falls back to the `USER` (or `USERNAME`) environment var
 `PGUSER` is not read, as in Effect's PostgreSQL client. Most Docker images set no `USER`, so
 there a URL like `postgresql:///app` fails every connection with `No username configured`.
 
+Without `sslmode` in the URL or `PgPoolConfig(ssl=...)`, connections are not encrypted.
+`sslmode=require` turns TLS on and verifies the server's certificate and host name. URL
+parameters the client does not read are ignored without an error. `channel_binding`, which some
+providers put in the URLs they give out, is one of them, so `channel_binding=require` by itself
+does not turn TLS on.
+
 Statements use the same `{}` placeholders as every `SqlClient`. Three things are specific to
 PostgreSQL or easy to miss:
 

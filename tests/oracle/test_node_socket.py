@@ -45,7 +45,7 @@ from _threaded_server import serving
 
 from pyfect import stream, testing
 from pyfect._core import Effect
-from pyfect.effect import gen, never, provide_service, succeed, sync, void
+from pyfect.effect import blocking, gen, never, provide_service, succeed, sync, void
 from pyfect.exit import Success
 from pyfect.net.net_address import InetAddressV4, InetAddressV6
 from pyfect.redacted import Redacted
@@ -229,6 +229,18 @@ def test_closes_with_pending_pre_run_socket():
     finally:
         conn.close()
     assert isinstance(exit, Success)
+
+
+@live
+def test_closes_a_tcp_connection_when_its_handler_ends_without_opening_the_socket():
+    """closes a TCP connection when its handler ends without opening the socket"""
+    srv = yield from server.make(0, "127.0.0.1")
+    yield from srv.run(lambda _: void).fork_scoped()
+    client = yield from acquire_release(
+        sync(lambda: socket.create_connection(("127.0.0.1", port_of(srv)), timeout=2)),
+        lambda client, _: sync(client.close),
+    )
+    assert (yield from blocking(lambda: client.recv(1))) == b""
 
 
 @live

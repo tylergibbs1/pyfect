@@ -40,7 +40,11 @@ class PgConnectionConfig:
     """How to open a session.
 
     - ``url``: a libpq URI (``postgres://`` or ``postgresql://``); the
-      fields below win over what it says
+      fields below win over what it says. Parameters that are not read are
+      ignored without an error, ``channel_binding`` among them: it neither
+      turns TLS on nor is enforced. ``sslmode=require`` verifies the server's
+      certificate and host name; ``ssl={"channel_binding": "require"}`` also
+      asks libpq for channel binding
     - ``host`` / ``port`` / ``path``: where to connect; a ``host`` starting
       with ``/`` is a socket directory, a ``path`` a socket file named
       ``.s.PGSQL.<port>``
