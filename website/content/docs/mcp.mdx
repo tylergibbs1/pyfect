@@ -290,7 +290,8 @@ Custom transports).
 Adding a tool, prompt or resource sends its list change for you. When a resource's content
 changes, say so with `server.notify("notifications/resources/updated", {"uri": uri})` on the
 `McpServer`: it reaches the subscriptions that named that URI in `resourceSubscriptions`
-(and, before 2026-07-28, the stdio clients that sent `resources/subscribe` for it).
+(and, before 2026-07-28, the stdio clients that sent `resources/subscribe` for it). While such
+a client is too slow to take them, changes to the same resource merge into one notification.
 
 A route on the router `layer_http` serves can't ask for that `McpServer` per request:
 `provide_merge(layer_http(...))` doesn't remove the handler's `Requires[McpServer]`, as in

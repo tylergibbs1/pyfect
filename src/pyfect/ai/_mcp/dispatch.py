@@ -11,12 +11,13 @@ when done; a response to a server request completes the waiting call.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Never, cast
 
 from pyfect import _json_text
 from pyfect import schema as S
+from pyfect._all import all as all_effects
 from pyfect._core import Effect
 from pyfect._fiber import Fiber
 from pyfect._peer_keys import PeerKeyDict, PeerKeySet
@@ -31,12 +32,18 @@ from pyfect.ai._mcp import (
     subscriptions,
 )
 from pyfect.ai._mcp.cache_hints import TtlMillis
-from pyfect.ai._mcp.core import McpServerService, RequestOutbound, RequestServices
+from pyfect.ai._mcp.core import (
+    SUBSCRIPTION_EVENTS,
+    McpServerService,
+    RequestOutbound,
+    RequestServices,
+)
 from pyfect.ai._mcp.failure import INTERNAL_ERROR, interrupted_failure
 from pyfect.ai._mcp.http_status import fail_with_http_status
 from pyfect.ai._mcp.input_wire import CONTINUATION_PARAMS, INPUT_REQUESTS, ContinuationParams
 from pyfect.ai._mcp.invoke import RequestRejected, ResourceNotFound, unwrap_rejected
 from pyfect.ai._mcp.liveness import Liveness, Progress, RequestLiveness
+from pyfect.ai._mcp.outbox import Outbox
 from pyfect.ai.mcp_protocol import AnyProtocolAdapter, Registry
 from pyfect.ai.mcp_schema import (
     CALL_TOOL_PARAMS,
@@ -212,6 +219,14 @@ def notification(method: str, params: JsonObject) -> JsonObject:
     return {"jsonrpc": "2.0", "method": method, "params": params}
 
 
+def _change_key(method: str, params: Mapping[str, Any]) -> Hashable:
+    """What a notification says changed, the same for two that say the same;
+    one that reports no change says something of its own."""
+    if method == subscriptions.UPDATED:
+        return method, params.get("uri")
+    return method if method in SUBSCRIPTION_EVENTS else object()
+
+
 type Kind = Literal["request", "notification", "response", "invalid", "invalid_params", "ignored"]
 """``invalid_params``: a request whose params are not an object; ``ignored``:
 a notification whose params are not (answered by nothing)."""
@@ -324,7 +339,6 @@ class Connection:
     registry: Registry
     client_id: int
     transport: Literal["stdio", "http", "custom"]
-    broadcast: Send
     default_log_level: Severity
     """The session's threshold until it sets one: the ``CurrentLogLevel``
     the server was built with (Effect's ``defaultLogLevel``)."""
@@ -334,9 +348,9 @@ class Connection:
     initialized: bool = False
     closed: bool = False
     """Whether the session ended (closed by the client, idle or evicted)."""
-    streams: list[Send] = field(default_factory=list[Send])
-    """An HTTP session's event streams of the requests in flight, where its
-    ``broadcast`` writes (a stdio client has the one output)."""
+    streams: list[Outbox] = field(default_factory=list[Outbox])
+    """Where broadcast notifications go: an HTTP session's event streams of
+    the requests in flight, any other client's one output."""
     log_level: LoggingLevel | None = None
     """The level the client set with ``logging/setLevel``."""
     subscriptions: set[str] = field(default_factory=set[str])
@@ -556,16 +570,25 @@ class Connection:
         return True
 
     def deliver(self, method: str, params: JsonObject, revision: int | None = None) -> Effect[None]:
-        """A broadcast notification, sent once the client is initialized
+        """A broadcast notification, queued once the client is initialized
         and if it wants it (``Peer``)."""
         protocol = self.protocol
         if protocol is None or not self.initialized or not self.wants(method, params):
             return _VOID
         if revision is not None and revision <= self.list_change_revision:
             return _VOID
-        return self.broadcast(
-            notification(method, projection.notification(protocol, method, params))
-        )
+        message = notification(method, projection.notification(protocol, method, params))
+        key = _change_key(method, params)
+        return all_effects([out.put(key, message) for out in self.streams], discard=True)
+
+    @property
+    def settled(self) -> Effect[None]:
+        """Wait until the client's one output took what is queued on it
+        (``Peer``). An HTTP session's streams are not waited for, as one may
+        have no reader; the answer on each follows what is queued there."""
+        if self.transport == "http":
+            return _VOID
+        return all_effects([out.settled for out in self.streams], discard=True)
 
     def _request_outbound(
         self, out: Send, protocol: AnyProtocolAdapter, metadata: JsonObject
@@ -952,6 +975,8 @@ class Connection:
             self.subscriptions.add(uri)
         else:
             self.subscriptions.discard(uri)
+            for out in self.streams:
+                out.drop(_change_key(subscriptions.UPDATED, {"uri": uri}))
         return {}
 
     def _read(

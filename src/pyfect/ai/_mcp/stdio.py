@@ -13,6 +13,7 @@ from pyfect.ai._mcp import batch, frames, liveness
 from pyfect.ai._mcp.core import McpServer
 from pyfect.ai._mcp.dispatch import Connection, ServerInfo, error_response
 from pyfect.ai._mcp.ndjson import ndjson_lines
+from pyfect.ai._mcp.outbox import Outbox
 from pyfect.ai.mcp_protocol import Registry
 from pyfect.ai.mcp_schema import InvalidRequest, JsonObject, ParseError
 from pyfect.channel import LineTooLongError
@@ -76,8 +77,8 @@ def serve(
             registry,
             server.next_client_id(),
             "stdio",
-            broadcast=write,
             default_log_level=level,
+            streams=[Outbox(write)],
         )
 
         def unreadable() -> Effect[None]:
@@ -121,7 +122,9 @@ def serve(
             # Nothing written after the queued output: the interrupted requests answer nothing.
             lines.end().and_then(writer.await_exit()).and_then(connection.close())
             if on_stdin_end == "interrupt"
-            else connection.drain(complete_subscriptions=True).and_then(finished)
+            else connection.drain(complete_subscriptions=True)
+            .and_then(finished)
+            .and_then(connection.settled)
         )
         serving = yield from (
             reading.and_then(ended)

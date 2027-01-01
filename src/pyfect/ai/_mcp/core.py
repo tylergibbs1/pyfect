@@ -90,7 +90,7 @@ _LIST_CHANGES = frozenset(
         "notifications/prompts/list_changed",
     }
 )
-_SUBSCRIPTION_EVENTS = _LIST_CHANGES | {"notifications/resources/updated"}
+SUBSCRIPTION_EVENTS = _LIST_CHANGES | {"notifications/resources/updated"}
 _NO_CLIENT_INPUT = "Client input is not supported by this MCP protocol"
 
 type CompletionHandler = Callable[
@@ -242,9 +242,14 @@ class Peer(Protocol):
     def client_id(self) -> int: ...
 
     def deliver(self, method: str, params: JsonObject, revision: int | None = None) -> Effect[None]:
-        """Send a notification (the peer drops one it does not want). A
-        list change carries its ``revision``: a peer drops one from before it
-        initialized."""
+        """Queue a notification (the peer drops one it does not want, and one
+        that says the same as another still queued). A list change carries its
+        ``revision``: a peer drops one from before it initialized."""
+        ...
+
+    @property
+    def settled(self) -> Effect[None]:
+        """Wait until the client took what is queued now."""
         ...
 
 
@@ -756,8 +761,9 @@ class McpServerService:
         a request goes to that request's client. List changes of a kind made
         in one scheduling window go out once, after it. The others go to
         every connected client that wants them and every subscription that
-        asked; a request waits for its own client's copy, so that it precedes
-        the response."""
+        asked; a client too slow to take them gets those that say the same of
+        a list or resource once. A request waits for its own client's copy,
+        so that it precedes the response."""
         body: JsonObject = {} if params is None else params
 
         @gen
@@ -810,13 +816,14 @@ class McpServerService:
 
         @gen
         def run():
-            if method in _SUBSCRIPTION_EVENTS:
+            if method in SUBSCRIPTION_EVENTS:
                 yield from self._events.publish(Event(method, body, revision))
             for peer in list(self._peers.values()):
                 delivery = peer.deliver(method, body, revision)
                 delivered = origins.pop(peer.client_id, None)
                 if delivered is not None:
-                    delivery = delivery.ensuring(delivered.succeed(None))
+                    taken = delivery.and_then(peer.settled)
+                    delivery = taken.ensuring(delivered.succeed(None))
                 # On its own fiber, so one client that stopped reading holds up no other.
                 yield from delivery.fork_daemon(start_immediately=True)
 
@@ -833,7 +840,8 @@ class McpServerService:
         peer = self._peers.get(client_id)
         if peer is None:
             return _VOID
-        return peer.deliver("notifications/elicitation/complete", {"elicitationId": elicitation_id})
+        complete: JsonObject = {"elicitationId": elicitation_id}
+        return peer.deliver("notifications/elicitation/complete", complete).and_then(peer.settled)
 
 
 class McpServer(Tag[McpServerService], key="effect/ai/McpServer"):

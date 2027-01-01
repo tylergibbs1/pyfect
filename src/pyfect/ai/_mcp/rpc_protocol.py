@@ -24,8 +24,9 @@ from pyfect._core import Effect
 from pyfect._json_value import JsonValue
 from pyfect.ai._mcp import liveness
 from pyfect.ai._mcp.core import McpServer, McpServerService
-from pyfect.ai._mcp.dispatch import Connection, ServerInfo
+from pyfect.ai._mcp.dispatch import Connection, Send, ServerInfo
 from pyfect.ai._mcp.failure import INTERNAL_ERROR
+from pyfect.ai._mcp.outbox import Outbox
 from pyfect.ai.mcp_protocol import Registry
 from pyfect.ai.mcp_schema import JsonObject
 from pyfect.deferred import Deferred
@@ -91,9 +92,10 @@ def _outbound(message: JsonObject) -> Message:
 
 @dataclass(eq=False, slots=True)
 class _Client:
-    """One client of the protocol: its session."""
+    """One client of the protocol: its session, and how to write to it."""
 
     connection: Connection
+    write: Send
 
 
 @dataclass(eq=False, slots=True)
@@ -153,10 +155,11 @@ class _Transport:
                 self.registry,
                 client_id,
                 "custom",
-                broadcast=writes.write,
                 default_log_level=self.level,
+                streams=[Outbox(writes.write)],
                 supports_subscriptions=self.protocol.supports_notifications,
-            )
+            ),
+            writes.write,
         )
         self.clients[client_id] = created
         self.server.connect(_Peer(self, created))
@@ -173,8 +176,8 @@ class _Transport:
     def receive(self, client_id: int, message: Message) -> Effect[None]:
         match message.get("_tag"):
             case "Request":
-                connection = self.client(client_id).connection
-                return connection.dispatch(_request(message), connection.broadcast)
+                client = self.client(client_id)
+                return client.connection.dispatch(_request(message), client.write)
             case "Exit" | "Interrupt":
                 return self._to_session(client_id, message)
             case "Ping":
@@ -195,7 +198,7 @@ class _Transport:
         else:
             cancelled = {"requestId": message.get("requestId")}
             body = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": cancelled}
-        return client.connection.dispatch(body, client.connection.broadcast)
+        return client.connection.dispatch(body, client.write)
 
     def ended(self, client_id: int) -> Effect[None]:
         """The client sent its last message: its session ends now, and the
@@ -240,6 +243,10 @@ class _Peer:
         if client_ids is None:
             return connected({self.client_id})
         return client_ids.flat_map(connected)
+
+    @property
+    def settled(self) -> Effect[None]:
+        return self.client.connection.settled
 
 
 def serve(info: ServerInfo, registry: Registry) -> Effect[Never, Never, McpServer | ServerProtocol]:

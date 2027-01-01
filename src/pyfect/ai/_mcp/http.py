@@ -26,7 +26,6 @@ from pyfect.ai._mcp.core import McpServer, McpServerService
 from pyfect.ai._mcp.dispatch import (
     Connection,
     Request,
-    Send,
     ServerInfo,
     classify,
     invalid_params_response,
@@ -41,6 +40,7 @@ from pyfect.ai._mcp.http_admission import (
     Unparsable,
     invalid_request,
 )
+from pyfect.ai._mcp.outbox import Outbox
 from pyfect.ai.mcp_protocol import Registry
 from pyfect.ai.mcp_schema import SUBSCRIPTIONS_LISTEN, JsonObject
 from pyfect.byte_size import ByteSize
@@ -93,22 +93,6 @@ def _event(message: JsonObject | list[JsonObject]) -> bytes:
     return text_encode(f"data: {_json(message)}\n\n")
 
 
-def _to_each(streams: list[Send]) -> Send:
-    """A notification no request owns, on every open stream of a session; each
-    on its own fiber, whose offer keeps its place in that stream, so a stream
-    nobody reads holds up neither the others nor the sender."""
-
-    def send(message: JsonObject) -> Effect[None]:
-        @gen
-        def run():
-            for out in list(streams):
-                yield from out(message).fork_daemon(start_immediately=True)
-
-        return run
-
-    return send
-
-
 class _Sessions:
     def __init__(
         self,
@@ -128,16 +112,13 @@ class _Sessions:
         self.allow_subscriptions = allow_subscriptions
 
     def connection(self) -> Connection:
-        streams: list[Send] = []
         return Connection(
             self.server,
             self.info,
             self.registry,
             self.server.next_client_id(),
             "http",
-            broadcast=_to_each(streams),
             default_log_level=self.log_level,
-            streams=streams,
             supports_subscriptions=self.allow_subscriptions,
         )
 
@@ -167,13 +148,19 @@ def _answer_on_stream(
     ``_STREAM_BUFFER`` messages behind."""
     messages = Queue[_Message, Done](_STREAM_BUFFER)
 
-    def out(message: _Message) -> Effect[None]:
+    def offer(message: _Message) -> Effect[None]:
         return messages.offer(message).as_void()
 
+    broadcasts = Outbox(offer)
+
+    def out(message: _Message) -> Effect[None]:
+        """What the request writes, after the broadcasts queued before it."""
+        return broadcasts.settled.and_then(offer(message))
+
     def finished() -> Effect[None]:
-        connection.streams.remove(out)
+        connection.streams.remove(broadcasts)
         # The reader takes the answer now, not after a scheduler round.
-        return messages.end().and_then(messages.flush())
+        return broadcasts.settled.and_then(messages.end()).and_then(messages.flush())
 
     def abandon(serving: Fiber[None, Never]) -> Effect[None]:
         """No reader is left: release the broadcasts waiting for room as well."""
@@ -181,7 +168,7 @@ def _answer_on_stream(
 
     @gen
     def started():
-        connection.streams.append(out)
+        connection.streams.append(broadcasts)
         serving = yield from serve(out)
         scope = yield from service_option(Scope)
         if scope is not None:

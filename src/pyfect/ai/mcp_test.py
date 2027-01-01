@@ -44,6 +44,7 @@ from pyfect.ai._mcp.dispatch import (
     error_response,
     notification,
 )
+from pyfect.ai._mcp.outbox import Outbox
 from pyfect.ai.mcp_protocol import AnyProtocolAdapter, make_registry
 from pyfect.ai.mcp_schema import (
     INTERNAL_ERROR_CODE,
@@ -296,8 +297,8 @@ def make_client[RE = Never, RR = Never](
             registry,
             server.next_client_id(),
             "stdio",
-            broadcast=_from_server(receive),
             default_log_level=level,
+            streams=[Outbox(_from_server(receive))],
         )
         wire = _Wire(connection)
         client = McpTestClient(selected.protocol_version, server, queue, wire, metadata)

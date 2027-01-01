@@ -139,6 +139,36 @@ def test_should_not_deliver_list_changes_from_before_an_http_session_initialized
     ]
 
 
+@testing.effect
+def test_an_event_stream_nobody_reads_gets_few_list_changes_and_then_its_answer():
+    """Not an Effect title: what #12167 does for a slow client, for each of a session's
+    event streams."""
+    holding = Deferred[None]()
+    finish = Deferred[None]()
+    servers: list[M.McpServerService] = []
+
+    @fx.gen
+    def register():
+        server = yield from M.McpServer()
+        servers.append(server)
+        yield from server.add_tool(_tool("Hold", holding.succeed(None).and_then(finish.wait())))
+
+    harness = yield from http_harness(server_layer("HttpUnread", (P.v2025_11_25,), register))
+    headers = yield from initialize_session(harness, P.v2025_11_25)
+    body = {"jsonrpc": "2.0", "id": "hold", "method": "tools/call", "params": {"name": "Hold"}}
+    call = yield from harness.post(body, headers).fork_scoped()
+    yield from holding.wait()
+    for _ in range(100):
+        yield from servers[0].notify("notifications/tools/list_changed")
+        yield from fx.yield_now()
+    yield from finish.succeed(None)
+    stream = yield from sse_reader((yield from call.join()))
+    *changes, answer = yield from stream.drain()
+    assert answer["id"] == "hold"
+    # The stream's buffer of 16, and the few on their way in and out of it.
+    assert 16 <= len(changes) <= 20
+
+
 def _tool(name: str, handle: fx.Effect[object]) -> ToolEntry:
     described: Any = {"name": name, "inputSchema": {"type": "object"}}
     return ToolEntry(described, Context.empty(), lambda _: handle.as_({"content": []}))
