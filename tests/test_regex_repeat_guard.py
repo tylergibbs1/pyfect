@@ -77,7 +77,7 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
     ("src/pyfect/encoding/toml.py", "f'[0-9A-Fa-f]{{{length}}}'"): "a fixed count of hex digits",
     ("src/pyfect/encoding/yaml.py", "f'[0-9A-Fa-f]{{{length}}}'"): "a fixed count of hex digits",
     (
-        "src/pyfect/http/find_my_way/_router.py",
+        "src/pyfect/http/find_my_way/_parameters.py",
         "'(?:' + ''.join(regexps) + ')\\\\Z'",
     ): "a route's own parameter patterns, as find-my-way joins them",
     ("src/pyfect/http/_redacted_path.py", "regex"): (

@@ -18,12 +18,11 @@ from pyfect.http.find_my_way._nodes import (
     StaticNode,
     WildcardNode,
 )
+from pyfect.http.find_my_way._parameters import read_parameters
 from pyfect.http.find_my_way._paths import (
-    closing_parenthesis,
     lower,
     remove_duplicate_slashes,
     trim_last_slash,
-    trim_regex_anchors,
 )
 
 _FULL_PATH = re.compile(r"^https?://.*?/")
@@ -263,7 +262,7 @@ class Router[A]:
         insensitive = not self.config.case_sensitive
         # Decoded lookups see a literal % in the request as %25.
         escape = self.config.decode_static_path
-        i: int = 0
+        i = 0
         while i <= len(pattern):
             char = pattern[i : i + 1]
             if char == ":" and pattern[i + 1 : i + 2] == ":":
@@ -281,66 +280,15 @@ class Router[A]:
                 assert not isinstance(current, WildcardNode)
                 current = current.create_static_child(static_path)
             if is_param:
-                is_regex_node = False
-                is_param_safe = True
-                backtrack = ""
-                regexps: list[str] = []
-                parts = ""
-                last_start = i + 1
-                j: int = last_start
-                while True:
-                    c = pattern[j : j + 1]
-                    is_regex_param = c == "("
-                    is_static_part = c in ("-", ".")
-                    is_end: bool = c == "/" or j == len(pattern)
-                    if is_regex_param or is_static_part or is_end:
-                        params.append(pattern[last_start:j])
-                        is_regex_node = is_regex_node or is_regex_param or is_static_part
-                        if is_regex_param:
-                            end: int = closing_parenthesis(pattern, j)
-                            regexps.append(trim_regex_anchors(pattern[j : end + 1]))
-                            j = end + 1
-                            is_param_safe = True
-                        else:
-                            regexps.append(
-                                "(.*?)" if is_param_safe else f"({backtrack}|(?:(?!{backtrack}).)*)"
-                            )
-                            is_param_safe = False
-                        static_start: int = j
-                        while j < len(pattern):
-                            c = pattern[j]
-                            if c == "/":
-                                break
-                            if c == ":":
-                                if pattern[j + 1 : j + 2] == ":":
-                                    j += 1
-                                else:
-                                    break
-                            j += 1
-                        static_part = pattern[static_start:j]
-                        if static_part:
-                            static_part = static_part.replace("::", ":")
-                            if escape:
-                                static_part = static_part.replace("%", "%25")
-                            backtrack = re.escape(static_part)
-                            regexps.append(backtrack)
-                        last_start = j + 1
-                        parts += "()" + static_part
-                        if is_end or pattern[j : j + 1] == "/" or j == len(pattern):
-                            node_pattern = parts if is_regex_node else static_part
-                            node_path = pattern[i:j]
-                            pattern = pattern[: i + 1] + node_pattern + pattern[j:]
-                            i += len(node_pattern)
-                            regex = (
-                                re.compile("(?:" + "".join(regexps) + r")\Z", re.ASCII)
-                                if is_regex_node
-                                else None
-                            )
-                            assert isinstance(current, StaticNode)
-                            current = current.create_parametric_child(regex, static_part, node_path)
-                            parent_index = i + 1
-                            break
-                    j += 1
+                read = read_parameters(pattern, i + 1, escape=escape)
+                params.extend(read.names)
+                assert isinstance(current, StaticNode)
+                current = current.create_parametric_child(
+                    read.regex, read.static_suffix, pattern[i : read.end]
+                )
+                pattern = pattern[: i + 1] + read.pattern + pattern[read.end :]
+                i += len(read.pattern)
+                parent_index = i + 1
             elif is_wildcard:
                 params.append("*")
                 assert isinstance(current, StaticNode)
