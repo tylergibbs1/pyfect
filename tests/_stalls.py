@@ -526,32 +526,31 @@ class _DumpTimer:
 
     Two armings can have written the file since the last read: the one this tick made, and
     the one it replaced, if the watchdog was starved after its last read and before its
-    re-arm. The replaced one wrote before the re-arm returned; the new one cannot write until
-    a threshold after it. So a dump written before half a threshold after the re-arm is the
-    replaced arming's. Made on the main thread."""
+    re-arm. The new one cannot write before its due time, so a dump written over half a tick
+    before that is the replaced arming's. Made on the main thread."""
 
     def __init__(self, threshold: float, tick: float) -> None:
         self._threshold = threshold
         self._tick = tick
         self._stacks = StackDumps()
-        self._current = _Arming(time.time() + threshold)
+        self._current: _Arming | None = None
         self._replaced: _Arming | None = None
-        self._split = 0.0
-        """Dumps written before it (wall time) are the replaced arming's."""
 
     def arm(self) -> None:
         now = time.time()
         arming = _Arming(now + self._threshold)
         self._stacks.arm(self._threshold, but=threading.get_ident())
-        self._current.replaced = now
+        if self._current is not None:
+            self._current.replaced = now
         self._replaced, self._current = self._current, arming
-        self._split = time.time() + self._threshold / 2
 
     def take(self, *, stalled: bool) -> _Dump | None:
         """What the armings saw since the last take: a dump, or one that missed its due time.
         After a stall whose current arming is past due, waits up to a tick for its dump: when
         a freeze ends, the threads writing it and this one wake together."""
         current, replaced = self._current, self._replaced
+        if current is None:
+            return None
         if stalled:
             deadline = time.time() + self._tick
             while not self._stacks.written and current.due < time.time() < deadline:
@@ -559,7 +558,8 @@ class _DumpTimer:
         written = self._stacks.take()
         if written:
             at = min(w.at for w in written)
-            arming = replaced if replaced is not None and at < self._split else current
+            early = at < current.due - self._tick / 2
+            arming = replaced if replaced is not None and early else current
             arming.read = True
             late = at - arming.due
             timing = (
@@ -620,6 +620,7 @@ class Watchdog:
         """The test thread's recent sampled stacks, with the wall time of each and the pyfect
         threads working then: 16 thresholds of them, so the samples taken between a failure
         and its report leave some from before it."""
+        self._watching = threading.Event()
         self._thread = threading.Thread(target=self._watch, name="stall-watchdog", daemon=True)
 
     @property
@@ -633,8 +634,12 @@ class Watchdog:
         return self._dumps is not None
 
     def start(self) -> None:
+        """Returns once the watchdog watches: a call that took the GIL before it had armed its
+        first dump would leave nothing to name it."""
         gc.callbacks.append(self._collections)
         self._thread.start()
+        while not self._watching.wait(self.tick) and self._thread.is_alive():
+            pass
 
     def stop(self) -> None:
         self._stop.set()
@@ -729,6 +734,7 @@ class Watchdog:
         while not self._stop.is_set():
             if self._dumps is not None:
                 self._dumps.arm()
+            self._watching.set()
             self._stop.wait(self.tick)
             # Before the clocks: a SIGCONT read here came before ``now``, so in this gap. Read
             # after them, one that ends a freeze starting just after them would be dropped by
@@ -797,7 +803,9 @@ class Watchdog:
         numbers = f"{steal}, {load}, process CPU {cpu:.1f} s"
         # A freeze uses no CPU: only then is a SIGCONT whose handler is slow worth a wait.
         idle = cpu < gap / 2
-        if collected >= self.threshold / 2 and not idle:
+        # A pass that computed for the threshold is a stall of its own, however late its turns
+        # on the CPU came; a shorter one explains the stall only if little else went on.
+        if collected >= (self.threshold if idle else self.threshold / 2):
             took = f"generation {generation}, {collected:.1f} s"
             return f"{head}: pyfect blocked in garbage collection ({took})"
         threads = [] if dump is None else dump.threads

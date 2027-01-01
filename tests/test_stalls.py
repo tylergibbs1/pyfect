@@ -984,6 +984,116 @@ def test_a_sample_signal_after_sampling_stopped_does_nothing() -> None:
     assert (done.returncode, done.stdout.strip()) == (0, "survived"), done.stderr[-2000:]
 
 
+HELD_AS_THE_WATCHDOG_STARTS = (
+    _SLEEP_HOLDING_THE_GIL
+    + """
+import time
+
+import _stalls
+
+cpu_times = _stalls._cpu_times
+
+
+def slow_cpu_times():
+    time.sleep(0.5)  # /proc on a loaded runner, read before the first dump is armed
+    return cpu_times()
+
+
+def sleep_on_purpose():
+    ctypes.PyDLL(None).read(*a_pipe_written_in(1))
+
+
+_stalls._cpu_times = slow_cpu_times
+watchdog = _stalls.Watchdog(0.3, dump=True)
+watchdog.start()
+watchdog.arm()
+_stalls._cpu_times = cpu_times
+sleep_on_purpose()
+time.sleep(0.3)
+print(*watchdog.take(), sep="\\n")
+watchdog.stop()
+"""
+)
+
+
+@_NEEDS_STACK_DUMPS
+@pytest.mark.skipif(
+    not getattr(sys, "_is_gil_enabled", lambda: True)(),
+    reason="free-threaded: no GIL to hold, so the watchdog keeps running",
+)
+def test_a_gil_held_call_right_after_the_start_is_named() -> None:
+    """The call took the GIL before the watchdog had armed its first dump, so none came:
+    "unexplained: the dump 0.8 s late, unwritten" (flakes-nightly, most nights of December
+    2026)."""
+    done = _run_with_stalls(HELD_AS_THE_WATCHDOG_STARTS)
+    assert ": pyfect blocked in sleep_on_purpose (" in done.stdout, (done.stdout, done.stderr)
+
+
+DUMP_NEVER_ARMED = """
+import time
+
+import _stalls
+
+timer = _stalls._DumpTimer(0.05, 0.01)
+time.sleep(0.2)
+timer.arm()
+assert timer.take(stalled=False) is None
+"""
+
+ARMING_HELD_UP = """
+import threading
+import time
+
+import _stalls
+
+threading.Thread(target=threading.Event().wait, daemon=True).start()  # for the dump to show
+timer = _stalls._DumpTimer(0.1, 0.025)
+arm = timer._stacks.arm
+
+
+def held_up(seconds, *, but):
+    arm(seconds, but=but)
+    time.sleep(0.3)
+
+
+timer.arm()
+timer._stacks.arm = held_up
+timer.arm()
+timer._stacks.arm = arm
+dump = timer.take(stalled=False)
+assert dump is not None and dump.timing is _stalls._Timing.ON_TIME and dump.threads, dump
+timer.arm()
+assert (missed := timer.take(stalled=False)) is None, missed
+"""
+
+
+@_NEEDS_STACK_DUMPS
+@pytest.mark.parametrize(
+    "source", [DUMP_NEVER_ARMED, ARMING_HELD_UP], ids=["never-armed", "held-up"]
+)
+def test_a_dump_that_was_not_missed_is_not_reported_missed(source: str) -> None:
+    """A timer never armed had a due time to miss. And starved after setting the timers and
+    before noting it had, the watchdog took the new arming's dump for the old one's, and at
+    its next tick reported the new one missed."""
+    done = _run_with_stalls(source)
+    assert done.returncode == 0, done.stderr
+
+
+@_NEEDS_STACK_DUMPS
+def test_a_process_has_one_set_of_stack_dumps() -> None:
+    """They share the process's signals: a second set, made by a test in the suite's own
+    process, took them from the suite's watchdog and turned them off as it closed."""
+    done = _run_with_stalls(
+        "from _thread_cpu_timer import StackDumps\n"
+        "StackDumps().close()\n"
+        "first = StackDumps()\n"
+        "print('closed ones make room')\n"
+        "StackDumps()\n"
+    )
+    assert done.stdout == "closed ones make room\n", done.stderr
+    assert "RuntimeError: this process has its stack dumps" in done.stderr
+
+
 def test_an_on_time_dump_with_no_busy_thread_and_no_cpu_is_unexplained() -> None:
     """Nothing in the process explains such a stall, so it is neither called in-process nor
     counted as a host freeze."""
@@ -1325,6 +1435,46 @@ def test_collects_for_long():
 """
 
 
+LONG_COLLECTION_ON_A_SHARED_CPU = (
+    _SLEEP_HOLDING_THE_GIL
+    + """
+import collections
+import gc
+import itertools
+import time
+
+import pyfect as fx
+import pyfect.testing as it
+
+work = False
+
+
+def compute_when_its_turn_comes(phase, info):
+    # As a long collection does on a loaded machine: 1.5 s without a CPU, then 1 s computing,
+    # in one C call, so the GIL is never released in between.
+    global work
+    if phase == "start" and work:
+        work = False
+        waited = itertools.starmap(ctypes.PyDLL(None).read, [a_pipe_written_in(1.5)])
+        until = time.process_time() + 1
+        clock = itertools.starmap(time.process_time, itertools.repeat(()))
+        computed = itertools.takewhile(until.__gt__, clock)
+        collections.deque(itertools.chain(waited, computed), maxlen=0)
+
+
+gc.callbacks.append(compute_when_its_turn_comes)
+
+
+@it.live(timeout="1 second")
+def test_collects_for_long():
+    global work
+    work = True
+    gc.collect(0)
+    yield from fx.never
+"""
+)
+
+
 def _limited(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, source: str, *, passed: bool = False
 ) -> str:
@@ -1464,11 +1614,23 @@ def test_a_freeze_inside_a_collection_is_left_out(
     assert re.search(r"host froze the process (0\.[89]|1\.[0-9]) s, not counted\)", out), out
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        LONG_COLLECTION,
+        pytest.param(
+            LONG_COLLECTION_ON_A_SHARED_CPU,
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="libc read through ctypes"),
+        ),
+    ],
+    ids=["own-cpu", "shared-cpu"],
+)
 def test_a_long_collection_is_named_and_counted(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
-    """A collection that computes for 1 s with no freeze is pyfect's own time."""
-    out = _limited(pytester, monkeypatch, LONG_COLLECTION)
+    """A collection that computes for 1 s with no freeze is pyfect's own time, also where the
+    machine gave it under half a CPU ("process stalled 2.1 s: unexplained", flakes-nightly)."""
+    out = _limited(pytester, monkeypatch, source)
     assert ": pyfect blocked in garbage collection (generation 0, " in out, out
     assert "TestTimeoutError: test timed out after 1.0s" in out, out
     assert "not counted" not in out, out

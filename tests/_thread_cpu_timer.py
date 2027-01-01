@@ -28,7 +28,7 @@ import sys
 import tempfile
 import threading
 from dataclasses import dataclass
-from typing import IO
+from typing import IO, ClassVar
 
 _SIGEV_THREAD_ID = 4
 _CLOCK_MONOTONIC = 1
@@ -145,10 +145,17 @@ class StackDumps:
     or cancelled first, each to a file of its own; ``take`` reads them.
 
     Made on the main thread (it sets the signals' dispositions), and only where ``AVAILABLE``.
-    A thread over the pool's 16 is not dumped. ``file`` instead has every thread write there,
-    ``_STAGGER`` apart."""
+    A thread over the pool's 16 is not dumped. One open per process, whose signals they take;
+    ``file`` instead takes them over for good and has every thread write there, ``_STAGGER``
+    apart."""
+
+    _open: ClassVar[bool] = False
 
     def __init__(self, file: IO[str] | None = None) -> None:
+        if file is None:
+            if StackDumps._open:
+                raise RuntimeError("this process has its stack dumps: make others in a subprocess")
+            StackDumps._open = True
         self._shared = file
         self._free: list[tuple[int, IO[str]]] = []
         self._slots: dict[int, _Slot] = {}
@@ -223,6 +230,8 @@ class StackDumps:
             if file is not self._shared:
                 file.close()
         self._free.clear()
+        if self._shared is None:
+            StackDumps._open = False
 
     def _release(self, native: int) -> None:
         slot = self._slots.pop(native)

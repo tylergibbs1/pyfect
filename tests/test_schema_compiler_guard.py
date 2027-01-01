@@ -10,64 +10,50 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from _subprocess import SUBPROCESS_TIMEOUT
 
 _CONFTEST = Path(__file__).with_name("conftest.py")
 
 
-def test_a_test_that_leaves_the_jit_installed_fails_and_the_next_parses_by_interpreting(
-    pytester: pytest.Pytester,
-) -> None:
+def _run(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, source: str
+) -> pytest.RunResult:
+    """In a process of its own: the suite's plugins take signals this one's already use."""
+    monkeypatch.setenv("PYTHONPATH", str(_CONFTEST.parent))
     pytester.makeconftest(_CONFTEST.read_text())
-    pytester.syspathinsert(_CONFTEST.parent)
-    pytester.makepyfile(
-        """
-        import importlib
-        import sys
+    pytester.makepyfile(source)
+    return pytester.runpytest_subprocess("-p", "no:randomly", timeout=SUBPROCESS_TIMEOUT)
 
+
+def test_a_test_that_leaves_the_jit_installed_fails_and_the_next_parses_by_interpreting(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = """
         from pyfect.schema.compiler import _registry
 
 
         def test_installs():
-            name = "pyfect.schema.jit_compiler.install"
-            if name in sys.modules:
-                importlib.reload(sys.modules[name])
-            else:
-                importlib.import_module(name)
+            import pyfect.schema.jit_compiler.install
 
 
         def test_after():
             assert not _registry.active()
         """
-    )
-    result = pytester.runpytest_inprocess("-p", "no:randomly")
+    result = _run(pytester, monkeypatch, source)
     result.assert_outcomes(passed=2, errors=1)
     result.stdout.fnmatch_lines(["*this test left a schema compiler installed*"])
 
 
-def test_collecting_tests_that_install_the_jit_stops_the_run(pytester: pytest.Pytester) -> None:
-    pytester.makeconftest(_CONFTEST.read_text())
-    pytester.syspathinsert(_CONFTEST.parent)
-    pytester.makepyfile(
-        """
-        import importlib
-        import sys
-
-        name = "pyfect.schema.jit_compiler.install"
-        if name in sys.modules:
-            importlib.reload(sys.modules[name])
-        else:
-            importlib.import_module(name)
+def test_collecting_tests_that_install_the_jit_stops_the_run(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = """
+        import pyfect.schema.jit_compiler.install
 
 
         def test_nothing():
             pass
         """
-    )
-    try:
-        result = pytester.runpytest_inprocess("-p", "no:randomly")
-        assert result.ret == pytest.ExitCode.USAGE_ERROR
-        result.stderr.fnmatch_lines(["*collecting the tests left a schema compiler installed*"])
-    finally:
-        from pyfect.schema.compiler import _registry
-
-        _registry.reset()
+    result = _run(pytester, monkeypatch, source)
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*collecting the tests left a schema compiler installed*"])
