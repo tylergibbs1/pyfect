@@ -17,6 +17,7 @@ import ast
 import collections
 import functools
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 import _source
 import pytest
@@ -36,27 +37,72 @@ def _head(expr: ast.expr) -> str:
     return ast.unparse(expr).split(".")[-1]
 
 
+def _statements(node: ast.AST) -> Iterator[ast.stmt]:
+    """The statements right inside ``node``, those of its ``except`` and ``case`` clauses too."""
+    for block in ("body", "handlers", "orelse", "finalbody", "cases"):
+        for child in getattr(node, block, ()):
+            if isinstance(child, ast.stmt):
+                yield child
+            else:
+                yield from _statements(child)
+
+
+@dataclass(frozen=True)
+class _Return:
+    """A function's return type, and what the names in it mean there."""
+
+    type: ast.expr
+    where: str
+    params: frozenset[str]
+    enclosing: str | None
+    renames: dict[str, str]
+
+
 class _Index:
-    """Every class, type alias and TypeVar defined under ``src/pyfect``, by
-    name."""
+    """Every class, type alias and TypeVar defined under ``src/pyfect``, by name, and every
+    function's return type. Each file is read once and its tree dropped: all of them together
+    are most of a gigabyte, and definitions are statements, so no expression is walked."""
 
     def __init__(self) -> None:
-        self.trees = {path: _source.tree(path) for path in _source.files(SRC)}
-        self.classes: dict[str, list[ast.ClassDef]] = collections.defaultdict(list)
+        self.bases: dict[str, set[str]] = collections.defaultdict(set)
         self.aliases: dict[str, ast.expr] = {}
         self.typevars: set[str] = set()
-        for path in self.trees:
-            for node in _source.walk(path):
-                if isinstance(node, ast.ClassDef):
-                    self.classes[node.name].append(node)
-                elif isinstance(node, ast.TypeAlias):
-                    self.aliases[node.name.id] = node.value
-                elif (
-                    isinstance(node, ast.Assign)
-                    and isinstance(node.value, ast.Call)
-                    and _head(node.value.func) in {"TypeVar", "ParamSpec", "TypeVarTuple"}
-                ):
-                    self.typevars.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        self.returns: list[_Return] = []
+        for path in _source.files(SRC):
+            self._read(_source.tree(path), str(path.relative_to(SRC)), {}, frozenset(), None)
+
+    def _read(
+        self,
+        node: ast.AST,
+        file: str,
+        renames: dict[str, str],
+        params: frozenset[str],
+        enclosing: str | None,
+    ) -> None:
+        for child in _statements(node):
+            inner_params, inner_class = params, enclosing
+            match child:
+                case ast.ClassDef(name=name):
+                    self.bases[name].update(_head(base) for base in child.bases)
+                    inner_params = params | {_param_name(t) for t in child.type_params}
+                    inner_class = name
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    inner_params = params | {_param_name(t) for t in child.type_params}
+                    if child.returns is not None:
+                        where = f"{file}:{child.lineno}"
+                        self.returns.append(
+                            _Return(child.returns, where, inner_params, enclosing, renames)
+                        )
+                case ast.TypeAlias(name=ast.Name(id=name)):
+                    self.aliases[name] = child.value
+                case ast.Assign(value=ast.Call(func=func)):
+                    if _head(func) in {"TypeVar", "ParamSpec", "TypeVarTuple"}:
+                        self.typevars.update(t.id for t in child.targets if isinstance(t, ast.Name))
+                case ast.ImportFrom():
+                    renames.update({a.asname: a.name for a in child.names if a.asname})
+                case _:
+                    pass
+            self._read(child, file, renames, inner_params, inner_class)
 
     def descends_from(self, name: str, roots: set[str], seen: frozenset[str] = frozenset()) -> bool:
         if name in roots:
@@ -64,9 +110,7 @@ class _Index:
         if name in seen:
             return False
         return any(
-            self.descends_from(_head(base), roots, seen | {name})
-            for cls in self.classes.get(name, [])
-            for base in cls.bases
+            self.descends_from(base, roots, seen | {name}) for base in self.bases.get(name, ())
         )
 
     def is_requirement(self, name: str) -> bool:
@@ -117,39 +161,19 @@ def _required_classes() -> dict[str, list[str]]:
     """Each class named as a requirement, with where."""
     index = _index()
     found: dict[str, list[str]] = collections.defaultdict(list)
-
-    def visit(node: ast.AST, scope: _Scope, params: frozenset[str], cls: str | None) -> None:
-        for child in ast.iter_child_nodes(node):
-            inner_params, inner_cls = params, cls
-            if isinstance(child, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-                inner_params = params | {_param_name(t) for t in child.type_params}
-            if isinstance(child, ast.ClassDef):
-                inner_cls = child.name
-            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) and child.returns:
-                returns = child.returns
-                if isinstance(returns, ast.Constant) and isinstance(returns.value, str):
-                    returns = _source.parse(returns.value, mode="eval").body
-                for sub in ast.walk(returns):
-                    if not isinstance(sub, ast.Subscript) or _head(sub) not in R_INDEX:
-                        continue
-                    args = sub.slice.elts if isinstance(sub.slice, ast.Tuple) else [sub.slice]
-                    if len(args) > R_INDEX[_head(sub)]:
-                        where = f"{rel}:{child.lineno}"
-                        requirement = args[R_INDEX[_head(sub)]]
-                        for name in scope.classes_in(requirement, inner_params, inner_cls):
-                            found[name].append(where)
-            visit(child, scope, inner_params, inner_cls)
-
-    for path, tree in index.trees.items():
-        rel = path.relative_to(SRC)
-        renames = {
-            alias.asname: alias.name
-            for node in _source.walk(path)
-            if isinstance(node, ast.ImportFrom)
-            for alias in node.names
-            if alias.asname
-        }
-        visit(tree, _Scope(index, renames), frozenset(), None)
+    for returned in index.returns:
+        returns = returned.type
+        if isinstance(returns, ast.Constant) and isinstance(returns.value, str):
+            returns = _source.parse(returns.value, mode="eval").body
+        scope = _Scope(index, returned.renames)
+        for sub in ast.walk(returns):
+            if not isinstance(sub, ast.Subscript) or _head(sub) not in R_INDEX:
+                continue
+            args = sub.slice.elts if isinstance(sub.slice, ast.Tuple) else [sub.slice]
+            if len(args) > R_INDEX[_head(sub)]:
+                requirement = args[R_INDEX[_head(sub)]]
+                for name in scope.classes_in(requirement, returned.params, returned.enclosing):
+                    found[name].append(returned.where)
     return found
 
 
