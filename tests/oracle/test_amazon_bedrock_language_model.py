@@ -7,7 +7,7 @@ from __future__ import annotations
 # pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
 # pyright: reportUnknownMemberType=false, reportUnknownLambdaType=false
 import json
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from typing import Any, TypedDict
 
 import pytest
@@ -425,6 +425,60 @@ def test_encodes_files():
         {"document": {"format": "pdf", "name": "report", "source": {"bytes": "JVBERg=="}}},
         {"text": "Summarize these"},
     ]
+
+
+@testing.effect
+def test_document_names_are_distinct_valid_and_stable():
+    """AmazonBedrockLanguageModel / generateText / assigns distinct, valid, stable document names
+    across a conversation"""
+    long_name = "a" * 195 + " bcdef"
+
+    def document(name: str | None = None, media_type: str = "application/pdf") -> Pr.FilePart:
+        return Pr.FilePart(media_type, b"%PDF", name)
+
+    def names(*messages: Pr.Message) -> Generator[Any, Any, list[str]]:
+        http = _replying(converse_response([{"text": "Hi"}]))
+        yield from _provided(lm.generate_text(Pr.make(messages)), http)
+        return [
+            block["document"]["name"]
+            for message in body_json(http.requests[0])["messages"]
+            for block in message["content"]
+            if "document" in block
+        ]
+
+    first = Pr.UserMessage(
+        [
+            Pr.TextPart("Compare these"),
+            document("report.pdf"),
+            document("report.csv", "text/csv"),
+            document("report (2).pdf"),
+            document("a_b.pdf"),
+            document("a+b.pdf"),
+        ]
+    )
+    answer = Pr.AssistantMessage([Pr.TextPart("Hi")])
+    second = Pr.UserMessage(
+        [
+            Pr.TextPart("And these"),
+            document("report.pdf"),
+            document("document 8.pdf"),
+            document(),
+            document(long_name),
+            document(long_name),
+        ]
+    )
+    first_turn = yield from names(first)
+    assert first_turn == ["report", "report (2)", "report (2) (2)", "a b", "a b (2)"]
+    second_turn = yield from names(first, answer, second)
+    assert second_turn == [
+        *first_turn,
+        "report (3)",
+        "document 8",
+        "document 8 (2)",
+        "a" * 195 + " bcde",
+        "a" * 195 + " (2)",
+    ]
+    assert max(map(len, second_turn)) == 200
 
 
 @testing.effect

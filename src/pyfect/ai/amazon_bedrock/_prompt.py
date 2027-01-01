@@ -85,17 +85,11 @@ def _file_bytes(data: Pr.FileData) -> str:
     return text
 
 
-def _document_name(file_name: str | None, position: int) -> str:
+def _document_name(file_name: str) -> str:
     """Bedrock takes alphanumerics, single runs of whitespace, hyphens,
     parentheses and square brackets in a document name; anything else
     becomes a space. The extension goes, the format is sent apart."""
-    if file_name is not None:
-        name = trim(
-            _WHITESPACE.sub(" ", _NAME_UNSAFE.sub(" ", _EXTENSION.sub("", file_name, count=1)))
-        )
-        if name:
-            return name
-    return f"document {position}"
+    return trim(_WHITESPACE.sub(" ", _NAME_UNSAFE.sub(" ", _EXTENSION.sub("", file_name, count=1))))
 
 
 def _tool_result_content(result: object) -> list[W.ToolResultContentBlock]:
@@ -177,16 +171,28 @@ class Prepared:
     messages: list[W.Message]
 
 
+_MAX_DOCUMENT_NAME = 200
+
+
 class _Documents:
-    """Document names must be present and distinct within a request, so
-    unnamed documents are numbered across the conversation."""
+    """Document names must be present, distinct within a request and at most
+    200 characters, so unnamed and repeated ones are numbered and long ones
+    cut. A name depends only on the documents before it: it stays the same as
+    the conversation grows."""
 
     def __init__(self) -> None:
-        self.count = 0
+        self._names: set[str] = set()
 
-    def next(self) -> int:
-        self.count += 1
-        return self.count
+    def name(self, file_name: str | None) -> str:
+        wanted = _document_name(file_name or "") or f"document {len(self._names) + 1}"
+        name = wanted[:_MAX_DOCUMENT_NAME].rstrip()
+        copy = 2
+        while name in self._names:
+            suffix = f" ({copy})"
+            name = wanted[: _MAX_DOCUMENT_NAME - len(suffix)].rstrip() + suffix
+            copy += 1
+        self._names.add(name)
+        return name
 
 
 def _user_part(
@@ -202,12 +208,11 @@ def _user_part(
                 {"image": {"format": image_format, "source": {"bytes": _file_bytes(part.data)}}}
             )
         elif document_format is not None:
-            name = _document_name(part.file_name, documents.next())
             content.append(
                 {
                     "document": {
                         "format": document_format,
-                        "name": name,
+                        "name": documents.name(part.file_name),
                         "source": {"bytes": _file_bytes(part.data)},
                     }
                 }
