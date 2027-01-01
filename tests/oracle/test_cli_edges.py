@@ -11,7 +11,7 @@ import pytest
 
 import pyfect as fx
 from pyfect import testing
-from pyfect.cli import Config, Flag, Setting, command, primitive, prompt
+from pyfect.cli import Argument, Config, Flag, Setting, command, primitive, prompt
 from pyfect.cli.cli_error import ShowHelp
 from pyfect.cli.prompt import Choice
 from pyfect.exit import Failure
@@ -98,6 +98,51 @@ def test_with_global_flags_applied_twice_keeps_both(env: Services[Any]):
     )
     yield from _run(app, "--region", "eu", "--zone", "b")
     assert seen == [("eu", "b")]
+
+
+class _Items(Config):
+    items = Argument.string("item").variadic()
+
+
+class _Forced(_Items):
+    force = Flag.boolean("force").with_alias("f")
+
+
+class _Silent(Config):
+    silent = Flag.boolean("silent").with_alias("s")
+
+
+class _Dry(Setting[bool]):
+    flag = Flag.boolean("dry").with_alias("d").with_default(False)
+
+
+@testing.effect
+def test_a_short_cluster_may_mix_shared_own_and_global_flags(env: Services[Any]):
+    """Only clusters with an unknown flag stopped being split (Effect #12152)."""
+    seen: list[tuple[bool, bool, bool, tuple[str, ...]]] = []
+    root = command.make("root").with_shared_flags(_Silent)
+
+    def handler(c: _Forced):
+        def body():
+            shared = yield from root
+            seen.append((shared.silent, c.force, (yield from _Dry()), c.items))
+
+        return fx.gen(body)
+
+    app = root.with_subcommands(command.make("child", _Forced, handler)).pipe(
+        command.with_global_flags(_Dry)
+    )
+    for args in (["child", "-sfd", "a"], ["child", "a", "-dfs"], ["-sd", "child", "-f", "a"]):
+        yield from _run(app, *args)
+    assert seen == [(True, True, True, ("a",))] * 3
+
+
+@testing.effect
+def test_an_argument_may_start_with_a_dash_if_it_holds_whitespace(env: Services[Any]):
+    seen: list[tuple[str, ...]] = []
+    app = command.make("add", _Items, lambda c: fx.sync(lambda: seen.append(c.items)))
+    yield from _run(app, "- help", "-v x").ignore()
+    assert seen == [("- help", "-v x")]
 
 
 @testing.effect

@@ -3,14 +3,16 @@
 options and clusters (``-x``, ``-abc``, ``-n=3``) and values.
 
 Everything after ``--`` is kept as trailing operands, so values that look
-like options survive exactly. A lone ``-`` and negative numbers (``-3``,
-``-3.70``) are values."""
+like options survive exactly. A lone ``-``, negative numbers (``-3``,
+``-3.70``) and text with whitespace before any ``=`` (``- item``) are values."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+
+from pyfect._js import SPACE
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,9 +24,24 @@ class LongOption:
 
 @dataclass(frozen=True, slots=True)
 class ShortOption:
+    """``-x``, or a cluster (``-abc``) while ``flag`` has more than one character: only the
+    parser knows the flags, so whether it is a cluster or a mistyped option."""
+
     flag: str
     raw: str
     value: str | None = None
+
+    @property
+    def is_cluster(self) -> bool:
+        return len(self.flag) > 1
+
+    def split(self) -> tuple[ShortOption, ...]:
+        """One option per flag, the last with the inline value."""
+        *flags, last = self.flag
+        return (
+            *(ShortOption(ch, f"-{ch}") for ch in flags),
+            ShortOption(last, f"-{last}", self.value),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,11 +59,12 @@ class LexResult:
     trailing_operands: tuple[str, ...]
 
 
+_WHITESPACE = re.compile(f"[{SPACE}]")
 _NEGATIVE_NUMBER = re.compile(r"-(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 def format_token(token: Token) -> str:
-    """``token`` as an argument again; a short option cluster gives one argument per flag."""
+    """``token`` as an argument again."""
     match token:
         case Value(value=value):
             return value
@@ -54,7 +72,8 @@ def format_token(token: Token) -> str:
             return raw
         case ShortOption(flag=flag, raw=raw, value=value):
             # A numeric alias needs the long syntax, or it reads as a negative number.
-            written = f"--{flag}" if _NEGATIVE_NUMBER.fullmatch(raw) else raw
+            numeric = not token.is_cluster and _NEGATIVE_NUMBER.fullmatch(raw)
+            written = f"--{flag}" if numeric else raw
             return written if value is None else f"{written}={value}"
 
 
@@ -67,28 +86,20 @@ def lex(argv: Sequence[str]) -> LexResult:
 
 
 def _lex_tokens(args: Sequence[str]) -> tuple[Token, ...]:
-    tokens: list[Token] = []
-    for arg in args:
-        if not arg.startswith("-") or _NEGATIVE_NUMBER.fullmatch(arg):
-            tokens.append(Value(arg))
-        elif arg.startswith("--"):
-            name, equals, value = arg[2:].partition("=")
-            if not equals:
-                tokens.append(LongOption(name, arg))
-            elif name == "":
-                tokens.append(Value(arg))
-            else:
-                tokens.append(LongOption(name, arg, value))
-        elif len(arg) > 1:
-            flags = arg[1:]
-            cluster, equals, value = flags.partition("=")
-            if equals:
-                chars = list(cluster)
-                last = chars.pop() if chars else ""
-                tokens.extend(ShortOption(ch, f"-{ch}") for ch in chars)
-                tokens.append(ShortOption(last, f"-{last}", value))
-            else:
-                tokens.extend(ShortOption(ch, f"-{ch}") for ch in flags)
-        else:
-            tokens.append(Value(arg))
-    return tuple(tokens)
+    return tuple(_lex_token(arg) for arg in args)
+
+
+def _lex_token(arg: str) -> Token:
+    long = arg.startswith("--")
+    option, equals, rest = arg.partition("=")
+    name = option[2 if long else 1 :]
+    # Option names never contain whitespace, so text such as "- item" is a value.
+    if (
+        not arg.startswith("-")
+        or name == ""
+        or _WHITESPACE.search(name)
+        or _NEGATIVE_NUMBER.fullmatch(arg)
+    ):
+        return Value(arg)
+    value = rest if equals else None
+    return LongOption(name, arg, value) if long else ShortOption(name, option, value)

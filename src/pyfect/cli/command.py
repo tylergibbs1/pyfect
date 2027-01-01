@@ -365,7 +365,7 @@ class _Runner:
                 continue
             parsed_flag = yield from flag.parse(empty).map_error(to_show_help)
             if action is Wizard:
-                return (yield from self._wizard(lexed.tokens, taken.remainder, path))
+                return (yield from self._wizard(taken.tokens, taken.remainder, path))
             return (yield from action.run(parsed_flag[1], context))
         if parsed.errors:
             return (yield from fail(ShowHelp(path, parsed.errors)))

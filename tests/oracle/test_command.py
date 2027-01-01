@@ -30,7 +30,7 @@ from pyfect.cli import (
     command,
     global_flag,
 )
-from pyfect.cli.cli_error import ShowHelp
+from pyfect.cli.cli_error import ShowHelp, UnrecognizedOption
 from pyfect.cli.help_doc import HelpDoc
 from pyfect.cli.prompt import PromptTheme, make_theme
 from pyfect.context import Context, Tag
@@ -228,6 +228,35 @@ def test_should_parse_negative_numbers_as_flag_and_argument_values(env: Services
     )
     yield from runner(app)(["--lat", "-40.41", "--lon", "-3.70", "-2"])
     assert captured == [(-40.41, -3.7, -2)]
+
+
+class _Text(Config):
+    text = Flag.string("text")
+
+
+@testing.effect
+def test_should_parse_leading_dash_text_values_without_triggering_built_in_flags(
+    env: Services[Any],
+):
+    """should parse leading-dash text values for non-boolean options without triggering built-in
+    flags"""
+    captured: list[str] = []
+    app = command.make("note", _Text, lambda c: fx.sync(lambda: captured.append(c.text)))
+    values = ["- check PR #123", "-- check PR #123"]
+    for value in values:
+        yield from ignore_help(runner(app)(["--text", value]))
+    assert captured == values
+
+
+@testing.effect
+def test_should_report_unrecognized_single_dash_words_as_one_error(env: Services[Any]):
+    """should report unrecognized single-dash words as one error instead of triggering built-in
+    flags"""
+    failure = yield from runner(command.make("tool", _Verbose))(["-verbose"]).flip()
+    assert isinstance(failure, ShowHelp)
+    (error,) = failure.errors
+    assert isinstance(error, UnrecognizedOption)
+    assert error.option == "-verbose"
 
 
 @testing.effect
@@ -2005,7 +2034,8 @@ def test_should_parse_combined_short_flags_including_one_that_expects_a_value(
         "tool", Tool, lambda c: fx.sync(lambda: captured.append((c.all, c.verbose, c.pkg)))
     )
     yield from runner(app)(["-avp", "cowsay"])
-    assert captured == [(True, True, "cowsay")]
+    yield from runner(app)(["-avp=cowsay"])
+    assert captured == [(True, True, "cowsay"), (True, True, "cowsay")]
 
 
 @testing.effect

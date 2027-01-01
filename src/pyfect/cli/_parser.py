@@ -117,21 +117,51 @@ def empty_flag_map(params: Sequence[Single[Any]]) -> FlagMap:
 
 
 class _Cursor:
-    def __init__(self, tokens: Sequence[Token]) -> None:
+    """Reads ``tokens`` one at a time. A short option cluster is split when it is reached, if
+    ``registries`` know all its flags; any other cluster is one unrecognized option. What is
+    taken is added to ``taken``."""
+
+    def __init__(
+        self,
+        tokens: Sequence[Token],
+        registries: Sequence[FlagRegistry] = (),
+        taken: list[Token] | None = None,
+    ) -> None:
         self._tokens = tokens
+        self._registries = registries
+        self._taken = taken
         self._index = 0
+        self._cluster: tuple[ShortOption, ...] = ()
 
     def peek(self) -> Token | None:
+        if self._cluster:
+            return self._cluster[0]
         return self._tokens[self._index] if self._index < len(self._tokens) else None
 
     def take(self) -> Token | None:
+        token = self._next()
+        if token is not None and self._taken is not None:
+            self._taken.append(token)
+        return token
+
+    def _next(self) -> Token | None:
+        if self._cluster:
+            flag, *cluster = self._cluster
+            self._cluster = tuple(cluster)
+            return flag
         token = self.peek()
-        if token is not None:
-            self._index += 1
+        if token is None:
+            return None
+        self._index += 1
+        if isinstance(token, ShortOption) and token.is_cluster:
+            flags = token.split()
+            if all(_resolve_any(flag, self._registries) is not None for flag in flags):
+                self._cluster = flags[1:]
+                return flags[0]
         return token
 
     def rest(self) -> tuple[Token, ...]:
-        return tuple(self._tokens[self._index :])
+        return (*self._cluster, *self._tokens[self._index :])
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +185,8 @@ def _token_name(token: FlagToken) -> str:
 
 
 def resolve_flag(token: FlagToken, registry: FlagRegistry) -> _Resolved | None:
+    if isinstance(token, ShortOption) and token.is_cluster:
+        return None  # so that ``-help`` is not ``--help``
     name = _token_name(token)
     direct = registry.index.get(name)
     if direct is not None and direct.name == name:
@@ -265,7 +297,7 @@ def _local_precedes_subcommand(
     sub_index: dict[str, AnyCommand],
     registries: Sequence[FlagRegistry],
 ) -> bool:
-    cursor = _Cursor(rest)
+    cursor = _Cursor(rest, registries)
     _consume(cursor, token, resolved)
     while (following := cursor.take()) is not None:
         if isinstance(following, Value):
@@ -276,26 +308,40 @@ def _local_precedes_subcommand(
     return False
 
 
+@dataclass(frozen=True, slots=True)
+class GlobalFlagsTaken:
+    """``tokens`` is every token read, with the clusters of known flags split; ``remainder``
+    is those of them that are not global flags."""
+
+    flag_map: FlagMap
+    tokens: tuple[Token, ...]
+    remainder: tuple[Token, ...]
+    errors: tuple[InvalidValue, ...]
+
+
 def consume_global_flags(
     tokens: Sequence[Token], command: AnyCommand, registry: FlagRegistry
-) -> FlagsTaken:
+) -> GlobalFlagsTaken:
     """Takes the global flags out of ``tokens``, level by level: a token a
     command's own or shared flag claims stays (with its value), unless a
     local flag of the same name only precedes a subcommand."""
     taking = _GlobalFlagTaking(registry)
     remainder = taking.level(tokens, command, ())
-    return FlagsTaken(taking.flag_map, tuple(remainder), tuple(taking.errors))
+    return GlobalFlagsTaken(
+        taking.flag_map, tuple(taking.tokens), tuple(remainder), tuple(taking.errors)
+    )
 
 
 class _GlobalFlagTaking:
-    """The global flags taken so far, and their errors."""
+    """The global flags taken so far, their errors, and every token read."""
 
-    __slots__ = ("errors", "flag_map", "registry")
+    __slots__ = ("errors", "flag_map", "registry", "tokens")
 
     def __init__(self, registry: FlagRegistry) -> None:
         self.registry = registry
         self.flag_map = empty_flag_map(registry.params)
         self.errors: list[InvalidValue] = []
+        self.tokens: list[Token] = []
 
     def level(
         self, tokens: Sequence[Token], command: AnyCommand, ignored: tuple[FlagRegistry, ...]
@@ -303,7 +349,8 @@ class _GlobalFlagTaking:
         local = create_flag_registry(_local_flags(command))
         inherited = create_flag_registry(_context_flags(command))
         sub_index = _subcommand_index(command)
-        cursor = _Cursor(tokens)
+        registries = (*ignored, inherited, local, self.registry)
+        cursor = _Cursor(tokens, registries, self.tokens)
         remainder: list[Token] = []
         awaiting_first_value = True
 
@@ -331,9 +378,7 @@ class _GlobalFlagTaking:
             if own is not None and (
                 global_ is None
                 or not awaiting_first_value
-                or not _local_precedes_subcommand(
-                    token, cursor.rest(), own, sub_index, (local, inherited, self.registry)
-                )
+                or not _local_precedes_subcommand(token, cursor.rest(), own, sub_index, registries)
             ):
                 preserve(token, own)
                 continue

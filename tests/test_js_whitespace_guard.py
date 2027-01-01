@@ -16,6 +16,7 @@ SRC = _source.SRC
 PORTED_PARSERS = [
     "big_decimal.py",
     "byte_size.py",
+    "cli/_lexer.py",
     "cron",
     "date_time",
     "duration.py",

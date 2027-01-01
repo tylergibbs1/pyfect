@@ -1167,6 +1167,29 @@ def test_power_shell_replay_resolves_a_custom_negation_before_a_conflicting_alia
     assert "--validate" not in completions
 
 
+# --- Short flag clusters ----------------------------------------------------------------
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not installed")
+def test_power_shell_replay_only_splits_a_cluster_of_known_flags():
+    """Short flag clusters / PowerShell replay only splits a cluster of known flags"""
+
+    class App(Config):
+        all = Flag.boolean("all").with_alias("a")
+        build = Flag.boolean("build").with_alias("b")
+        check = Flag.boolean("check").with_alias("c")
+        d = Flag.boolean("d")
+        env = Flag.literals("env", ["dev", "prod"]).with_alias("e")
+
+    descriptor = from_command(command.make("app", App))
+    assert _replay_power_shell(descriptor, "app -de ") == ["dev", "prod"]
+
+    completions = _replay_power_shell(descriptor, "app -xa -bc -")
+    assert "--all" in completions
+    assert "--build" not in completions
+    assert "--check" not in completions
+
+
 # --- Repeatable flags -------------------------------------------------------------------
 
 
