@@ -48,7 +48,7 @@ from pyfect.effect import interrupt
 from pyfect.exit import Exit, Failure, Success
 from pyfect.logger._log import log_unhandled
 from pyfect.scheduler import Scheduler
-from pyfect.scope import CloseableScope, Scope
+from pyfect.scope import CloseableScope, Scope, _interrupt_for_close
 
 _VOID: Final[Effect[None]] = _Succeed(None)
 _DONE: Final[Exit[None, Never]] = Success(None)
@@ -345,7 +345,7 @@ class RcRef(Generic[A_co, E_co]):
         if isinstance(state, _Acquired):
             return state.scope.close(_DONE)
         if isinstance(state, _Acquiring):
-            return state.fiber.interrupt()
+            return _interrupt_for_close(state.fiber)
         return _VOID
 
 

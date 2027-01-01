@@ -41,7 +41,13 @@ from pyfect.logger._log import log_unhandled
 from pyfect.pool._state import PoolConfig, PoolItem, PoolState, PoolStats, Strategy
 from pyfect.pool._waiters import Waiter
 from pyfect.scheduler import Scheduler
-from pyfect.scope import CloseableScope, Scope, acquire_release, fork_in
+from pyfect.scope import (
+    CloseableScope,
+    Scope,
+    _interrupt_for_close,
+    acquire_release,
+    fork_in,
+)
 from pyfect.semaphore import Semaphore
 
 _VOID: Final[Effect[None]] = _Succeed(None)
@@ -250,10 +256,10 @@ class Pool[A = Unsubscripted, E = Never]:
         yield from scope.add_finalizer(lambda _: self._shutdown())
         if self.config.min_size > 0:
             resizing = yield from restore(self._resize()).fork_daemon(start_immediately=True)
-            yield from scope.add_finalizer(lambda _: resizing.interrupt())
+            yield from scope.add_finalizer(lambda _: _interrupt_for_close(resizing))
         if self.config.strategy is not _NOOP:
             running = yield from restore(self.config.strategy.run(self)).fork_daemon()
-            yield from scope.add_finalizer(lambda _: running.interrupt())
+            yield from scope.add_finalizer(lambda _: _interrupt_for_close(running))
         return self
 
     # --- borrowing ------------------------------------------------------------
