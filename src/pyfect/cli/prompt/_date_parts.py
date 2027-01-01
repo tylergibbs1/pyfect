@@ -7,6 +7,7 @@ import re
 from abc import ABC, abstractmethod
 from calendar import monthrange
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -61,7 +62,8 @@ class Locales:
 class WallClock:
     """A local wall-clock time with JavaScript ``Date``'s setters: setting a
     field out of range carries into the larger ones (day 32 is the next
-    month's first). A year or month edit limits the day to the month's last."""
+    month's first). A year or month edit limits the day to the month's last.
+    An edit that leaves the years ``datetime`` holds (1 to 9999) does nothing."""
 
     def __init__(self, value: datetime) -> None:
         self.value = value
@@ -87,14 +89,15 @@ class WallClock:
         y = v.year if year is None else year
         m = v.month - 1 if month is None else month
         y, m = y + m // 12, m % 12
-        base = datetime(y, m + 1, 1)  # noqa: DTZ001  the prompt edits naive local time
-        self.value = base + timedelta(
+        since_first = timedelta(
             days=(v.day if day is None else day) - 1,
             hours=v.hour if hours is None else hours,
             minutes=v.minute if minutes is None else minutes,
             seconds=v.second if seconds is None else seconds,
             milliseconds=v.microsecond // 1000 if milliseconds is None else milliseconds,
         )
+        with suppress(ValueError, OverflowError):
+            self.value = datetime(y, m + 1, 1) + since_first  # noqa: DTZ001  naive local time
 
     @property
     def year(self) -> int:
@@ -334,7 +337,7 @@ class _Year(Part):
     def set_value(self, value: str) -> None:
         typed = _typed(value, 4)
         if typed is not None:
-            self.clock.set_year(typed)
+            self.clock.set_year(max(typed, 1))
 
     def render(self) -> str:
         year = str(self.clock.year).rjust(4, "0")

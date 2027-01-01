@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from pyfect.cli import _ansi as ansi
 from pyfect.cli.prompt._core import (
@@ -50,6 +50,19 @@ class _State:
     typed: str
     cursor: int
     error: str | None = None
+
+
+_FIRST = datetime.min + timedelta(days=2)  # noqa: DTZ901  naive local time
+_LAST = datetime.max - timedelta(days=2)  # noqa: DTZ901  naive local time
+
+
+def _aware(value: datetime) -> datetime:
+    """``value.astimezone()``, which fails within about a day of the first and last
+    ``datetime``: a naive one there gets the offset of the nearest that has one."""
+    if value.tzinfo is not None or _FIRST <= value <= _LAST:
+        return value.astimezone()
+    nearest = _FIRST if value < _FIRST else _LAST
+    return value.replace(tzinfo=nearest.astimezone().tzinfo)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,7 +145,7 @@ class _DatePrompt:
                     state, first_part(state.parts) if following is None else following
                 )
             case "enter" | "return":
-                return self.validate(state.clock.value.astimezone()).match(
+                return self.validate(_aware(state.clock.value)).match(
                     on_failure=lambda error: NextFrame(replace(state, error=error)),
                     on_success=Submit,
                 )
@@ -166,8 +179,9 @@ def date(
     move between fields, the arrows or ``j`` / ``k`` step the field, digits
     type into it; Enter submits once ``validate`` accepts the value. Gives
     an aware datetime in the local time zone (naive ``initial`` values are
-    read as local time)."""
-    start = (initial or datetime.now()).astimezone().replace(tzinfo=None)  # noqa: DTZ005  local time
+    read as local time). An edit that leaves the years 1 to 9999 does
+    nothing."""
+    start = _aware(initial or datetime.now()).replace(tzinfo=None)  # noqa: DTZ005  local time
     handlers = _DatePrompt(message, start, date_mask, validate, locales or Locales(), theme)
     return custom(
         sync(handlers.initial), Handlers(handlers.render, handlers.process, handlers.clear)
