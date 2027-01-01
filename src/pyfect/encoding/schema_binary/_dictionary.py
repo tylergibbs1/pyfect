@@ -28,7 +28,8 @@ class DictSlot:
     refs: dict[str, int] = field(default_factory=dict[str, int])
     state: int = WATCHING
     stamp: int = -1
-    """The frame that last touched this slot: one mark per frame."""
+    """The frame (or the part of one since ``save``) that last touched this
+    slot: one mark each."""
 
     def watch(self, value: str) -> None:
         if value in self.refs:
@@ -81,10 +82,18 @@ class DictWrite:
         self.frame += 1
 
     def rollback(self) -> None:
-        for mark in reversed(self.marks):
+        self.rollback_to(0)
+
+    def save(self) -> int:
+        """A point within the frame that ``rollback_to`` goes back to."""
+        self.frame += 1
+        return len(self.marks)
+
+    def rollback_to(self, saved: int) -> None:
+        for mark in reversed(self.marks[saved:]):
             for value in mark.slot.values[mark.length :]:
                 del mark.slot.refs[value]
             del mark.slot.values[mark.length :]
             mark.slot.state = mark.state
-        self.marks.clear()
+        del self.marks[saved:]
         self.frame += 1

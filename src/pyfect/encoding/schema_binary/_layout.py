@@ -182,6 +182,7 @@ class VariantRow:
     sentinels: tuple[Sentinel, ...]
     tuple_: bool
     payload: Layout
+    ast: ast.AST
     position: int = 0
 
 
@@ -189,7 +190,12 @@ class VariantRow:
 class UnionMember:
     wire_kind: int
     layout: Layout
+    ast: ast.AST | None
+    """``None`` for a row of literals, which has no node of its own."""
     position: int = 0
+
+
+type UnionCandidate = VariantRow | UnionMember
 
 
 @dataclass(slots=True, eq=False)

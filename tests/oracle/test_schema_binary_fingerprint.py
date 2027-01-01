@@ -7,7 +7,9 @@ Adapted:
 - Effect's ``Schema.optional`` is ``optionalKey(UndefinedOr)``; ``_optional``
   builds that, so the fingerprints pinned in Effect's tests hold.
 - "rejects an inherited discriminator": a Python mapping has no prototype, so a
-  subclass's class attribute stands in for an inherited key.
+  subclass's class attribute stands in for an inherited key. Effect main has
+  "matches schema property lookup for inherited union sentinels" in its place, which
+  encodes an inherited sentinel; without prototypes there is none to encode.
 - ``Schema.Any`` is pyfect's ``S.Any``; ``Symbol`` and ``Schema.Date`` lines are dropped (no
   Python schema).
 """
@@ -543,6 +545,46 @@ def test_owns_decoded_bytes_when_a_whole_frame_arrives_in_a_node_buffer() -> Non
     assert type(decoded["bytes"]) is bytes
     assert decoded == value
     parser.end_sync()
+
+
+_X = S.Literal("x")
+_V = S.Literal("v")
+
+
+def test_selects_the_union_member_that_accepts_the_payload_when_sentinels_overlap() -> None:
+    """selects the union member that accepts the payload when sentinels overlap"""
+    positive = S.NumberFromString.check(S.is_greater_than(0))
+    cases: list[tuple[Any, object, object, object]] = [
+        (
+            S.Union(struct(tag=_X, n=S.Number), struct(tag=_X, version=_V, n=S.String)),
+            {"tag": "x", "n": 1},
+            {"tag": "x", "version": "v", "n": "text"},
+            {"tag": "x", "n": "text"},
+        ),
+        (
+            S.Union(struct(tag=_X, n=positive), struct(tag=_X, version=_V, n=S.String)),
+            {"tag": "x", "n": 1},
+            {"tag": "x", "version": "v", "n": "-1"},
+            {"tag": "x", "n": -1},
+        ),
+        (
+            S.Union(
+                struct(tag=_X, n=S.Array(struct(value=S.Number))),
+                struct(tag=_X, version=_V, n=S.Array(S.Number)),
+            ),
+            {"tag": "x", "n": ({"value": 1},)},
+            {"tag": "x", "version": "v", "n": (1,)},
+            {"tag": "x", "n": (1,)},
+        ),
+    ]
+    for schema, first, second, invalid in cases:
+        for fingerprint in (False, True):
+            for make in (B.to_codec, B.to_codec_direct):
+                codec = make(schema, fingerprint=fingerprint)
+                write, read = S.encode_unknown_sync(codec), S.decode_unknown_sync(codec)
+                assert read(write(first)) == first
+                assert read(write(second)) == second
+                schema_error(lambda: write(invalid))  # noqa: B023
 
 
 # --- direct codec ---------------------------------------------------------------------

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -19,6 +19,7 @@ from pyfect.duration import Duration, Infinity, Millis, Nanos, NegativeInfinity
 from pyfect.encoding.schema_binary import _dictionary as D
 from pyfect.encoding.schema_binary import _layout as L
 from pyfect.encoding.schema_binary import _wire as W
+from pyfect.encoding.schema_binary._chosen import Chosen
 from pyfect.encoding.schema_binary._fingerprint import Mode
 from pyfect.encoding.schema_binary._literals import literal_key
 from pyfect.encoding.schema_binary._values import (
@@ -514,11 +515,8 @@ def _encode_variant(ctx: _Context, variant: L.VariantRow, value: object, w: W.Wr
     encode_value(ctx, variant.payload, value, w)
 
 
-def _find_variant(layout: L.UnionLayout, value: object) -> L.VariantRow | None:
-    discriminator = layout.discriminator
-    if discriminator is None:
-        return next((v for v in layout.variants if _matches_variant(v, value)), None)
-    # A miss rules out every variant: each pins this key to a literal of its own.
+def _discriminated(discriminator: L.Discriminator, value: object) -> L.VariantRow | None:
+    """A miss rules out every variant: each pins this key to a literal of its own."""
     if not isinstance(value, Mapping):
         return None
     record = cast("Mapping[Any, object]", value)
@@ -538,20 +536,77 @@ def _is_wide_number(member: L.Layout, union: L.UnionLayout, value: object) -> bo
     )
 
 
-def _encode_union(ctx: _Context, layout: L.UnionLayout, value: object, w: W.Writer) -> None:
-    variant = _find_variant(layout, value)
-    if variant is not None:
-        _encode_variant(ctx, variant, value, w)
-        return
+def _candidates(layout: L.UnionLayout, value: object) -> Iterator[L.UnionCandidate]:
+    """The members whose shape ``value`` has, in the order to try them."""
+    if layout.discriminator is None:
+        yield from (v for v in layout.variants if _matches_variant(v, value))
+    else:
+        variant = _discriminated(layout.discriminator, value)
+        if variant is not None:
+            yield variant
     for member in layout.others:
         if matches_layout(member.layout, value) or _is_wide_number(member.layout, layout, value):
-            if ctx.positional:
-                w.uvarint(member.position)
-            else:
-                w.byte(member.wire_kind)
-            encode_value(ctx, member.layout, value, w)
+            yield member
+
+
+def _encode_candidate(
+    ctx: _Context, candidate: L.UnionCandidate, value: object, w: W.Writer
+) -> None:
+    if isinstance(candidate, L.VariantRow):
+        _encode_variant(ctx, candidate, value, w)
+        return
+    if ctx.positional:
+        w.uvarint(candidate.position)
+    else:
+        w.byte(candidate.wire_kind)
+    encode_value(ctx, candidate.layout, value, w)
+
+
+def _refuse_excess(ctx: _Context, candidate: L.UnionCandidate, value: object) -> None:
+    """The binary layer drops excess keys, so only the schema can refuse them."""
+    if candidate.ast is None or ctx.options.get("on_excess_property") != "error":
+        return
+    parsed = ast.run_now(candidate.ast.parse(value, ctx.options))
+    issue = ast.issue_of(parsed) if isinstance(parsed, Failure) else None
+    if issue is not None:
+        raise ctx.error(issue)
+
+
+def _encode_first_fitting(
+    ctx: _Context, candidates: Sequence[L.UnionCandidate], value: object, w: W.Writer
+) -> None:
+    """``value`` as the first of ``candidates`` that takes what it holds; a
+    failed try leaves nothing behind."""
+    written, path, depth, intern = len(w.buf), len(ctx.path), ctx.depth, ctx.intern
+    saved = 0 if ctx.dict_ is None else ctx.dict_.save()
+    first: W.IssueError | None = None
+    for candidate in candidates:
+        try:
+            _refuse_excess(ctx, candidate, value)
+            _encode_candidate(ctx, candidate, value, w)
+        except W.IssueError as error:
+            first = first or error
+            del w.buf[written:], ctx.path[path:]
+            ctx.depth, ctx.intern = depth, intern
+            if ctx.dict_ is not None:
+                ctx.dict_.rollback_to(saved)
+        else:
             return
-    raise ctx.error(InvalidType(layout.ast, reported(value, ctx.options)))
+    assert first is not None
+    raise first
+
+
+def _encode_union(ctx: _Context, layout: L.UnionLayout, value: object, w: W.Writer) -> None:
+    if isinstance(value, Chosen):
+        _encode_candidate(ctx, value.member, value, w)
+        return
+    match tuple(_candidates(layout, value)):
+        case ():
+            raise ctx.error(InvalidType(layout.ast, reported(value, ctx.options)))
+        case (only,):
+            _encode_candidate(ctx, only, value, w)
+        case several:
+            _encode_first_fitting(ctx, several, value, w)
 
 
 # --- values ---------------------------------------------------------------------------

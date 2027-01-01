@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from pyfect import schema as S
 from pyfect.encoding.schema_binary import _encode, _wire
+from pyfect.encoding.schema_binary._chosen import keep_choices
 from pyfect.encoding.schema_binary._compile import (
     JSON_IDS,
     NATIVES,
@@ -77,9 +78,11 @@ class CompiledTarget:
 
 @lru_cache(maxsize=4096)
 def _compile_target_from_ast(node: ast.AST) -> CompiledTarget:
-    raw: S.Bottom[Any, Any, Any, Any] = S.Bottom(_Derivation()(node))
-    compiled = compile_layout(raw.ast)
-    target = _with_cycle_guard(raw) if compiled.recursive else raw
+    derived = _Derivation()(node)
+    compiled = compile_layout(derived)
+    target: S.Bottom[Any, Any, Any, Any] = S.Bottom(keep_choices(derived, compiled.overlapping))
+    if compiled.recursive:
+        target = _with_cycle_guard(target)
     return CompiledTarget(
         target, compiled.layout, compiled.exact, compiled.exit_success, compiled.recursive
     )

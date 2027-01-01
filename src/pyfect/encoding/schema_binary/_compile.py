@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass
 from typing import Any, Literal, cast
@@ -90,7 +90,7 @@ def _check_proves_integer(check: ast.Check[Any]) -> bool:
     return isinstance(check, FilterGroup) and any(map(_check_proves_integer, check.checks))
 
 
-def _resolve(node: ast.AST) -> ast.AST:
+def resolve(node: ast.AST) -> ast.AST:
     """Through suspends and to the struct of a class's encoded side."""
     while True:
         match node:
@@ -115,7 +115,7 @@ def _flatten_members(types: Sequence[ast.AST]) -> list[ast.AST]:
 
 
 def _flatten_member(node: ast.AST, out: list[ast.AST], seen: set[ast.AST]) -> None:
-    resolved = _resolve(node)
+    resolved = resolve(node)
     if resolved in seen:
         return
     seen.add(resolved)
@@ -191,7 +191,7 @@ def _ast_kind(node: ast.AST) -> int:  # noqa: PLR0911, PLR0912
                 return W.KIND_JSON
             raise ValueError(_no_codec(id))
         case ast.Suspend():
-            return _ast_kind(_resolve(node))
+            return _ast_kind(resolve(node))
         case _:
             raise ValueError(_NOT_IDENTIFIABLE)
 
@@ -248,12 +248,26 @@ def _find_discriminator(variants: Sequence[L.VariantRow]) -> L.Discriminator | N
 _MISSING_SENTINEL = object()
 
 
+def _members_overlap(layout: L.UnionLayout) -> bool:
+    """A value may have the shape of several members, so its shape alone does
+    not say which one the schema pass chose."""
+    variants, others = layout.variants, layout.others
+    return (
+        (len(variants) > 1 and layout.discriminator is None)
+        or bool(variants and others)
+        or (len(others) > 1 and any(m.layout.kind == "json" for m in others))
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class CompiledLayout:
     layout: L.Layout
     recursive: bool
     exact: bool
     exit_success: bool
+    overlapping: Mapping[tuple[ast.AST, ...], L.UnionLayout]
+    """The unions whose members overlap, by their encoded members; none for an
+    exact schema, whose values see no schema pass."""
 
 
 class _Compiler:
@@ -261,6 +275,7 @@ class _Compiler:
         self.memo: dict[ast.AST, L.Layout] = {}
         self.classes: dict[object, L.Layout] = {}
         self.optional_nodes: dict[tuple[ast.AST, int], ast.AST] = {}
+        self.overlapping: dict[tuple[ast.AST, ...], L.UnionLayout] = {}
         self.recursive = False
         self.string_slots = 0
 
@@ -501,11 +516,11 @@ class _Compiler:
             layout.variants.append(row)
             layout.by_tag[tag] = row
         for kind, row_layout in literal_rows.items():
-            layout.others.append(L.UnionMember(kind, row_layout))
+            layout.others.append(L.UnionMember(kind, row_layout, None))
             layout.by_kind[kind] = row_layout
         for member, kind in row_members:
             row_layout = self.compile(member)
-            layout.others.append(L.UnionMember(kind, row_layout))
+            layout.others.append(L.UnionMember(kind, row_layout, member))
             layout.by_kind[kind] = row_layout
         # Fingerprint positions are independent of declaration order.
         for row in sorted(layout.variants, key=lambda v: v.tag):
@@ -516,12 +531,14 @@ class _Compiler:
             layout.by_pos.append(L.UnionPosition(None, other.layout))
         layout.others.sort(key=lambda m: _match_rank(m.layout))
         layout.discriminator = _find_discriminator(layout.variants)
+        if isinstance(node, ast.Union) and _members_overlap(layout):
+            self.overlapping[node.types] = layout
         return layout
 
     def _variant(self, member: ast.AST, found: tuple[Sentinel, ...], tag: int) -> L.VariantRow:
         full = self.compile(member)
         if not isinstance(full, L.StructLayout):
-            return L.VariantRow(tag, found, True, full)
+            return L.VariantRow(tag, found, True, full, member)
         names = {key for key, _ in found}
         fields = [f for f in full.fields if f.name not in names]
         payload = L.StructLayout(
@@ -534,7 +551,7 @@ class _Compiler:
             sum(1 for f in fields if f.optional),
         )
         payload.compute_required()
-        return L.VariantRow(tag, found, False, payload)
+        return L.VariantRow(tag, found, False, payload, member)
 
 
 def _matches_every_key(parameter: ast.AST) -> bool:
@@ -620,4 +637,5 @@ def compile_layout(root: ast.AST) -> CompiledLayout:
     exit_success = not exact and _is_exit_with_exact_success(root)
     compiler = _Compiler()
     layout = compiler.compile(ast.to_encoded(root))
-    return CompiledLayout(layout, compiler.recursive, exact, exit_success)
+    overlapping = {} if exact else compiler.overlapping
+    return CompiledLayout(layout, compiler.recursive, exact, exit_success, overlapping)
