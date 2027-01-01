@@ -244,6 +244,12 @@ def _record_order[A](items: dict[int, A]) -> list[A]:
     return [items[k] for k in indexes] + [v for k, v in items.items() if k < 0]
 
 
+def _stream_error(event: W.ChatCompletion | W.UnknownEvent) -> object:
+    """The failure an event reports. Once a stream has begun a server has no
+    other place for one: an event of its own, or an ordinary chunk's ``error``."""
+    return P.obj(event.data if isinstance(event, W.UnknownEvent) else event).get("error")
+
+
 @dataclass
 class _Stream:
     options: lm.ProviderOptions
@@ -262,6 +268,7 @@ class _Stream:
     reasoning_started: bool = False
     reasoning_id: str = ""
     has_tool_calls: bool = False
+    failed: bool = False
     tool_calls: dict[int, _ToolCall] = field(default_factory=dict[int, _ToolCall])
 
     def _item(self, id: str) -> dict[str, Any]:
@@ -282,11 +289,13 @@ class _Stream:
                 {"type": "text-end", "id": self.text_id, "metadata": self._item(self.text_id)}
             )
         for call in _record_order(self.tool_calls):
+            parts.append({"type": "tool-params-end", "id": call.id})
+            if self.failed:
+                continue  # A failed response's calls may be incomplete: none of them runs.
             raw = yield from _parse_params(
                 call.name, call.arguments.text() or "{}", "makeStreamResponse"
             )
             params = yield from self.strict.transform_params(MODULE, self.options, call.name, raw)
-            parts.append({"type": "tool-params-end", "id": call.id})
             parts.append(
                 {
                     "type": "tool-call",
@@ -297,12 +306,11 @@ class _Stream:
                 }
             )
             self.has_tool_calls = True
+        reason = resolve_finish_reason(self.finish_reason, self.has_tool_calls, bool(self.refusal))
         parts.append(
             {
                 "type": "finish",
-                "reason": resolve_finish_reason(
-                    self.finish_reason, self.has_tool_calls, bool(self.refusal)
-                ),
+                "reason": "error" if self.failed else reason,
                 "usage": usage(self.usage),
                 "response": P.response_details(self.response),
                 **_finish_metadata(self.service_tier, self.refusal),
@@ -413,9 +421,14 @@ class _Stream:
     def event(self, event: W.StreamEvent) -> Effect[list[Part], AiError, Any]:
         if event == "[DONE]":
             return fx.gen(self.done)
+        parts: list[Part] = []
+        error = _stream_error(event)
+        if error is not None:
+            self.failed = True
+            parts.append({"type": "error", "error": error})
         if isinstance(event, W.UnknownEvent):
-            return fx.succeed([])
-        parts = self.chunk(event)
+            return fx.succeed(parts)
+        parts.extend(self.chunk(event))
         if self.too_large:
             return fx.fail(P.too_large(MODULE, "makeStreamResponse", self.max_chars))
         return fx.succeed(parts)
