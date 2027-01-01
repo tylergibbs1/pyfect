@@ -1535,6 +1535,7 @@ def test_refusal():
     text = _first(result.content, R.TextPart)
     assert text.text == ""
     assert P.obj(text.metadata["openai"])["refusal"] == "I cannot do that"
+    assert result.finish_reason == "content-filter"
 
 
 @testing.effect
@@ -1919,6 +1920,22 @@ def test_tool_calls_finish_reason():
 
 
 @testing.effect
+def test_refusal_with_tool_call():
+    """generateText / response handling / keeps tool-calls and resolves tool calls when the response also contains a refusal"""  # noqa: E501
+    result = yield from _respond(
+        TestToolkitLayer,
+        prompt="Use the tool",
+        toolkit=TestToolkit,
+        output=[
+            text_output("", content=[{"type": "refusal", "refusal": "I cannot do that"}]),
+            function_call("TestTool", {"input": "test"}),
+        ],
+    )
+    assert result.finish_reason == "tool-calls"
+    assert [part.is_failure for part in result.tool_results] == [False]
+
+
+@testing.effect
 def test_length_interrupts_tool_calls():
     """generateText / response handling / reports length and interrupts tool calls when max_output_tokens truncates the response"""  # noqa: E501
     result = yield from _respond(
@@ -2052,9 +2069,11 @@ def test_stream_refusal_metadata():
                 "output_index": 0,
                 "item": item,
             },
+            _completed(3, output=[item]),
         ],
         prompt="Do something bad",
     )
+    assert _first(parts, R.FinishPart).reason == "content-filter"
     assert not _of(parts, R.TextDeltaPart)
     assert _first(parts, R.TextEndPart).metadata["openai"] == {
         "itemId": item["id"],

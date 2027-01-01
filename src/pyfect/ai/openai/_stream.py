@@ -31,6 +31,7 @@ from pyfect.ai.openai._response import (
     escape_json_delta,
     finish,
     has_application_call,
+    has_refusal,
     item_metadata,
     mcp_call,
     mcp_result,
@@ -96,6 +97,7 @@ class _Stream:
     approvals: dict[str, str] = field(default_factory=dict[str, str])
     stream_approvals: dict[str, str] = field(default_factory=dict[str, str])
     has_tool_calls: bool = False
+    refused: bool = False
     annotations: list[Any] = field(default_factory=list[Any])
     reasoning: dict[str, _Reasoning] = field(default_factory=dict[str, _Reasoning])
     tool_calls: dict[int, _ToolCall] = field(default_factory=dict[int, _ToolCall])
@@ -149,6 +151,7 @@ class _Stream:
     ) -> Gen[list[Part]]:
         parts = yield from handler(self, event)
         self.has_tool_calls = self.has_tool_calls or has_application_call(parts)
+        self.refused = self.refused or has_refusal(parts)
         return parts
 
     def created(self, event: Any) -> Gen[list[Part]]:
@@ -171,7 +174,8 @@ class _Stream:
         yield from ()
         response = event["response"]
         reason = P.obj(response.get("incomplete_details")).get("reason")
-        return [finish(response, self.response, resolve_finish_reason(reason, self.has_tool_calls))]
+        finished = resolve_finish_reason(reason, self.has_tool_calls, self.refused)
+        return [finish(response, self.response, finished)]
 
     def failed(self, event: Any) -> Gen[list[Part]]:
         yield from ()

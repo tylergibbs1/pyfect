@@ -42,9 +42,9 @@ _FINISH_REASONS: dict[str, FinishReason] = {
 _SERVICE_TIERS = frozenset({"default", "auto", "flex", "scale", "priority", "ultrafast"})
 
 
-def resolve_finish_reason(reason: object, has_tool_calls: bool) -> FinishReason:
+def resolve_finish_reason(reason: object, has_tool_calls: bool, refused: bool) -> FinishReason:
     if reason is None:
-        return "tool-calls" if has_tool_calls else "stop"
+        return "tool-calls" if has_tool_calls else "content-filter" if refused else "stop"
     resolved = _FINISH_REASONS.get(str(reason))
     if resolved is None:
         return "tool-calls" if has_tool_calls else "unknown"
@@ -55,6 +55,11 @@ def has_application_call(parts: list[Part]) -> bool:
     """Whether the application has a call among ``parts`` to run: of a tool of its own, or of
     one that OpenAI defines and leaves to it (``apply_patch``, ``shell``)."""
     return any(part["type"] == "tool-call" and not part.get("providerExecuted") for part in parts)
+
+
+def has_refusal(parts: list[Part]) -> bool:
+    """Whether the model refused: a refusal is the metadata of an empty text part."""
+    return any("refusal" in P.obj(P.obj(part.get("metadata")).get(KEY)) for part in parts)
 
 
 def escape_json_delta(delta: str) -> str:
@@ -508,7 +513,8 @@ def _make_response(
     for item in raw["output"]:
         parts.extend((yield from output.item(item)))
     reason = P.obj(raw.get("incomplete_details")).get("reason")
-    parts.append(finish(raw, response, resolve_finish_reason(reason, has_application_call(parts))))
+    finished = resolve_finish_reason(reason, has_application_call(parts), has_refusal(parts))
+    parts.append(finish(raw, response, finished))
     return parts
 
 
