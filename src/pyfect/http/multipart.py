@@ -33,7 +33,8 @@ from pyfect.http.incoming_message import MaxBodySize, Reviver, revive
 from pyfect.http.server_response import HttpServerResponse, empty
 from pyfect.path import Path
 from pyfect.platform_error import PlatformError
-from pyfect.pull import is_done_cause
+from pyfect.pull import filter_done
+from pyfect.result import Err
 from pyfect.schema import (
     Array,
     Bottom,
@@ -360,12 +361,12 @@ class _State:
             return void
 
         def on_cause(cause: Cause[Any]) -> Effect[None]:
-            if is_done_cause(cause):
-                if not self.ended:
-                    self.ended = True
-                    self.parser.end()
-            else:
-                self.exit = fail_cause(cause)
+            done = filter_done(cause)
+            if isinstance(done, Err):
+                self.exit = fail_cause(done.error)
+            elif not self.ended:
+                self.ended = True
+                self.parser.end()
             return void
 
         return self.upstream.flat_map(write).catch_cause(on_cause)

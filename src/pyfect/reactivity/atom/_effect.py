@@ -23,11 +23,12 @@ from pyfect.exit import Exit
 from pyfect.exit import succeed as exit_succeed
 from pyfect.logger._log import log_unhandled
 from pyfect.option import Some
-from pyfect.pull import is_done_cause
+from pyfect.pull import filter_done
 from pyfect.reactivity import async_result
 from pyfect.reactivity.async_result import AsyncResult
 from pyfect.reactivity.atom._types import AtomContext, Writable, WriteContext, writable
 from pyfect.reactivity.atom_registry import AtomRegistry, consume_skip_initial_run
+from pyfect.result import Ok
 from pyfect.scope import CloseableScope, Scope
 from pyfect.stream import Stream
 
@@ -186,7 +187,8 @@ def make_stream[A, E](
 
     def on_end(cause: Cause[Any]) -> Effect[None]:
         current: Any = ctx.self()
-        if is_done_cause(cause):
+        done = filter_done(cause)
+        if isinstance(done, Ok):
             last = None if current is None else async_result.value(current.value)
             if last is None:
                 ctx.set_self(
@@ -195,7 +197,7 @@ def make_stream[A, E](
             else:
                 ctx.set_self(async_result.success(last.value))
         else:
-            ctx.set_self(async_result.failure_with_previous(cause, previous=current))
+            ctx.set_self(async_result.failure_with_previous(done.error, previous=current))
         return _VOID
 
     runner = scoped_with(run).catch_cause(on_end)

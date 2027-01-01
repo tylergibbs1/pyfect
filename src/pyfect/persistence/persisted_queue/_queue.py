@@ -31,7 +31,8 @@ from pyfect.persistence.persisted_queue._store import (
     is_infinite,
     positive_delay,
 )
-from pyfect.pull import is_done_cause
+from pyfect.pull import filter_done
+from pyfect.result import Ok
 from pyfect.schedule import Schedule, exponential, min, spaced
 from pyfect.schedule._model import to_step
 from pyfect.schema import (
@@ -75,9 +76,10 @@ def retry_delay(schedule: RetrySchedule, attempts: int) -> Effect[Duration]:
         for attempt in range(1, attempts + 1):
             result = yield from step(now, attempt).exit()
             if isinstance(result, Failure):
-                if is_done_cause(result.cause):
+                done = filter_done(result.cause)
+                if isinstance(done, Ok):
                     break
-                return (yield from fail_cause(result.cause))
+                return (yield from fail_cause(done.error))
             delay = result.value[1]
             now += to_millis(delay)
         return delay
@@ -145,7 +147,8 @@ class PersistedQueue[A, R = Never]:
 
         ``delay`` postpones the first delivery, measured by the store's
         clock (SQL: the database's, rounded up to whole seconds); zero or
-        negative is none. An infinite delay stores nothing: the id is
+        negative is none. A finite delay too long for the store fails with
+        ``PersistedQueueError``. An infinite delay stores nothing: the id is
         given back, and may be offered again."""
 
         def body() -> Effect[str, PersistedQueueError | SchemaError, R]:

@@ -15,7 +15,7 @@ from pyfect.context import Context
 from pyfect.effect import fail_cause
 from pyfect.errors import NoSuchElementException
 from pyfect.option import Option, Some
-from pyfect.pull import is_done_cause
+from pyfect.pull import filter_done
 from pyfect.reactivity import async_result
 from pyfect.reactivity.async_result import AsyncResult
 from pyfect.reactivity.atom._combinators import remove_ttl
@@ -39,6 +39,7 @@ from pyfect.reactivity.atom._types import (
     writable,
 )
 from pyfect.reactivity.atom_registry import AtomRegistry, batch
+from pyfect.result import Err
 from pyfect.scope import Scope
 from pyfect.stream import Stream
 
@@ -259,13 +260,14 @@ def make_stream_pull_effect(
             acc: list[tuple[Any, ...]] = [()]
 
             def on_failure(cause: cause_.Cause[Any]) -> Effect[PullChunk[Any], Any]:
-                if is_done_cause(cause):
-                    if not acc[0]:
-                        from pyfect.effect import fail
+                done = filter_done(cause)
+                if isinstance(done, Err):
+                    return fail_cause(done.error)
+                if not acc[0]:
+                    from pyfect.effect import fail
 
-                        return fail(NoSuchElementException("Atom.pull: no items"))
-                    return _Succeed(PullChunk(True, acc[0]))
-                return fail_cause(cause)
+                    return fail(NoSuchElementException("Atom.pull: no items"))
+                return _Succeed(PullChunk(True, acc[0]))
 
             def on_success(chunk: tuple[Any, ...]) -> Effect[PullChunk[Any], Any]:
                 if disable_accumulation:
