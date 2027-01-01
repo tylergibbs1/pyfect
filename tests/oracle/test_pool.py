@@ -11,7 +11,7 @@ those ports hold the fiber's resumes on a ``TaskQueue`` scheduler or sweep
 
 import weakref
 from collections.abc import Callable
-from typing import Any, Never
+from typing import Any, Literal, Never
 
 import pytest
 
@@ -36,6 +36,10 @@ def _counted(count: fx.Ref[int]) -> fx.Effect[int, Never, fx.Scope]:
 
 def _wait_until(predicate: Callable[[], bool]) -> fx.Effect[bool]:
     return fx.yield_now().and_then(fx.sync(predicate)).repeat(until=lambda done: done)
+
+
+def _yields(n: int) -> fx.Effect[object]:
+    return fx.yield_now().repeat(times=n - 1)
 
 
 def _until(count: fx.Ref[int], n: int) -> fx.Effect[int]:
@@ -86,6 +90,146 @@ def test_shutdown_waits_for_borrowed_items_before_releasing_owner_dependencies()
     yield from borrower.close(_DONE)
     yield from closing.join()
     assert events == ["resource", "owner-dependency"]
+
+
+@pytest.mark.parametrize("mode", ["idle", "borrowed"])
+@testing.effect
+def test_shutdown_waits_for_an_invalidated_item_that_is_still_being_released(mode: str):
+    """shutdown waits for an invalidated %s item that is still being released"""
+    acquired = 0
+    events: list[str] = []
+    release_started = yield from fx.Deferred[None].make()
+    allow_release = yield from fx.Deferred[None].make()
+    yield from fx.add_finalizer(lambda _: allow_release.succeed(None))
+    owner = fx.CloseableScope()
+    yield from owner.add_finalizer(lambda _: fx.sync(lambda: events.append("owner-dependency")))
+
+    def acquire() -> int:
+        nonlocal acquired
+        acquired += 1
+        return acquired
+
+    def release(id: int, _exit: object) -> fx.Effect[object]:
+        if id != 1:
+            return fx.void
+        return (
+            release_started.succeed(None)
+            .and_then(allow_release.wait())
+            .and_then(fx.sync(lambda: events.append("resource")))
+        )
+
+    pool = yield from _in(
+        owner,
+        fx.Pool.make_with_ttl(
+            fx.acquire_release(fx.sync(acquire), release), min=0, max=1, time_to_live=float("inf")
+        ),
+    )
+    if mode == "idle":
+        item = yield from fx.scoped(pool.get())
+        releasing = yield from pool.invalidate(item).fork()
+    else:
+        borrower = fx.CloseableScope()
+        item = yield from _in(borrower, pool.get())
+        yield from pool.invalidate(item)
+        releasing = yield from borrower.close(_DONE).fork()
+    yield from release_started.wait()
+    closing = yield from owner.close(_DONE).fork(start_immediately=True)
+    yield from _yields(10)
+    while_releasing = list(events)
+    yield from allow_release.succeed(None)
+    yield from closing.join()
+    yield from releasing.join()
+    assert while_releasing == []
+    assert events == ["resource", "owner-dependency"]
+
+
+@pytest.mark.parametrize("strategy", ["usage", "creation"])
+@testing.effect
+def test_shutdown_while_an_item_expires_under_ttl_releases_the_item(
+    strategy: Literal["usage", "creation"],
+):
+    """shutdown while an item expires under %s TTL releases the item"""
+    clock = yield from fx.Clock()
+    for budget in range(1, 21):
+        opened = yield from fx.Ref.make(0)
+        scope = fx.CloseableScope()
+        make = fx.Pool.make_with_ttl(
+            _counted(opened),
+            min=0,
+            max=1,
+            time_to_live="1 second",
+            time_to_live_strategy=strategy,
+        )
+        pool = yield from _in(scope, make).pipe(fx.provide_service(fx.MaxOpsBeforeYield, budget))
+        yield from fx.scoped(pool.get())
+        yield from testing.adjust("500 millis")
+        start = clock.now_nanos_unsafe()
+        adjusting = yield from testing.adjust("500 millis").fork(start_immediately=True)
+        yield from _wait_until(lambda start=start: clock.now_nanos_unsafe() > start)
+        yield from fx.yield_now()
+        yield from scope.close(_DONE)
+        after_close = yield from opened.get()
+        yield from adjusting.join()
+        assert (after_close, (yield from opened.get())) == (0, 0), f"MaxOpsBeforeYield {budget}"
+
+
+def _with_a_failing_logger[A, E](eff: fx.Effect[A, E, Any]) -> fx.Effect[A, E, Any]:
+    def log(_: object) -> None:
+        raise RuntimeError("logger failed")
+
+    return eff.pipe(fx.provide(fx.logger.layer([fx.Logger.make(log)]))).pipe(
+        fx.provide_service(fx.UnhandledLogLevel, fx.LogLevel.ERROR)
+    )
+
+
+@testing.effect
+def test_shutdown_completes_when_releasing_a_borrowed_item_and_logging_the_failure_both_fail():
+    """shutdown completes when releasing a borrowed item and logging the failure both fail"""
+
+    @fx.gen
+    def body():
+        owner = fx.CloseableScope()
+        borrower = fx.CloseableScope()
+        acquire = fx.acquire_release(fx.void, lambda _a, _e: fx.die("release failed"))
+        pool = yield from _in(owner, fx.Pool.make(acquire, size=1))
+        yield from _in(borrower, pool.get())
+        closing = yield from owner.close(_DONE).fork(start_immediately=True)
+        yield from borrower.close(_DONE).exit()
+        yield from _yields(10)
+        return closing.poll_unsafe()
+
+    assert (yield from _with_a_failing_logger(body)) is not None
+
+
+@testing.effect
+def test_shutdown_releases_every_item_when_an_idle_items_release_and_its_log_both_fail():
+    """shutdown releases every item when releasing an idle item and logging the failure both fail"""
+    events: list[str] = []
+
+    @fx.gen
+    def body():
+        ids = iter(range(3))
+        allow_release = yield from fx.Deferred[None].make()
+        owner = fx.CloseableScope()
+        yield from owner.add_finalizer(lambda _: fx.sync(lambda: events.append("owner-dependency")))
+        releases: list[fx.Effect[object]] = [
+            allow_release.wait().and_then(fx.sync(lambda: events.append("invalidated"))),
+            fx.die("release failed"),
+            fx.sync(lambda: events.append("idle")),
+        ]
+        acquire = fx.acquire_release(fx.sync(lambda: next(ids)), lambda id, _e: releases[id])
+        pool = yield from _in(owner, fx.Pool.make(acquire, size=3))
+        yield from pool.invalidate(0).fork(start_immediately=True)
+        closing = yield from owner.close(_DONE).fork(start_immediately=True)
+        yield from _yields(10)
+        while_releasing = list(events)
+        yield from allow_release.succeed(None)
+        return while_releasing, (yield from closing.await_exit())
+
+    while_releasing, ex = yield from _with_a_failing_logger(body)
+    assert while_releasing == ["idle"]
+    assert events == ["idle", "invalidated", "owner-dependency"]
+    assert isinstance(ex, fx.Failure)
 
 
 @testing.effect

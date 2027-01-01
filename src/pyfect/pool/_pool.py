@@ -37,7 +37,7 @@ from pyfect.clock import Clock, ClockService
 from pyfect.context import Context
 from pyfect.duration import Input as DurationInput
 from pyfect.duration import from_input_unsafe
-from pyfect.exit import Exit, Failure, Success
+from pyfect.exit import Exit, Failure, Success, as_void_all
 from pyfect.logger._log import log_unhandled
 from pyfect.pool._state import PoolConfig, PoolItem, PoolState, PoolStats, Strategy
 from pyfect.pool._waiters import Waiter
@@ -306,7 +306,7 @@ class Pool[A = Unsubscripted, E = Never]:
                 if pool_item is None:
                     return _VOID
                 pool_item.disable_reclaim = True
-            return self._invalidate_item(pool_item).uninterruptible()
+            return self._invalidate_item(pool_item)
 
         return _Suspend(body)
 
@@ -559,7 +559,7 @@ class Pool[A = Unsubscripted, E = Never]:
                 state._remove_available(item)
                 return resize
 
-        return _Suspend(body)
+        return state._releasing.during(_Suspend(body))
 
     def _fork(self, eff: Effect[None], *, start_immediately: bool = False) -> Effect[Any]:
         """Fork ``eff`` into the pool's scope on the run that made the pool.
@@ -736,21 +736,26 @@ class Pool[A = Unsubscripted, E = Never]:
                     return
                 state.is_shutting_down = True
                 items = list(state.items)
-            size = len(items)
-            returned = Semaphore(size)
+            releasing = state._releasing
+            # A release fails only when logging its failure does. That is reported at the
+            # end, so it skips neither the other items nor the wait.
+            exits: list[Exit[None, Never]] = []
             for item in items:
                 with state.lock:
                     borrowed = item.ref_count > 0
                     if borrowed:
-                        item.finalizer = item.finalizer.and_then(returned.release(1).as_void())
+                        item.finalizer = releasing.expected(item.finalizer)
                         state.invalidated[item] = None
                     else:
                         state._remove(item)
-                yield from (returned.take(1) if borrowed else item.finalizer)
+                if borrowed:
+                    yield from releasing.expect()
+                else:
+                    exits.append((yield from item.finalizer.exit()))
             with state.lock:
                 state.waiters.release_all()
-            # Wait for every borrowed item to come back and be released.
-            yield from returned.take(size)
+            yield from releasing.wait_all()
+            yield from _FromExit(as_void_all(exits))
 
         return _Gen(body)
 

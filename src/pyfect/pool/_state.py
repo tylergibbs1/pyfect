@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from pyfect._core import Effect, _Succeed
 from pyfect.exit import Exit, Failure
+from pyfect.pool._releases import Releases
 from pyfect.pool._waiters import PoolWaiters, Waiter
 
 if TYPE_CHECKING:
@@ -87,6 +88,7 @@ class PoolState[A, E]:
     __slots__ = (
         "_acquiring",
         "_failures",
+        "_releasing",
         "_resize_pending",
         "available_head",
         "available_tail",
@@ -111,6 +113,8 @@ class PoolState[A, E]:
         self._failures = 0
         # Acquisitions started that have not exited yet.
         self._acquiring = 0
+        # The items being released, which shutdown waits for.
+        self._releasing = Releases()
         # Whether a borrower forked a resize that has not read the target yet.
         self._resize_pending = False
         self.items: dict[PoolItem[A, E], None] = {}
