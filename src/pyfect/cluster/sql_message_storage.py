@@ -477,7 +477,10 @@ class _Storage:
     ) -> Effect[Sequence[Row], SqlError]:
         """Locks the request's row. Writes to a request's replies lock it
         first, in ``delete_processed``'s order, so they cannot deadlock with
-        it; no row means it was deleted, or does not match ``filter``."""
+        it; no row means it was deleted, or does not match ``filter``. A
+        claim on SQL Server reads replies while it holds message locks, so
+        there writers also write a request's other messages before its
+        replies."""
         return self.sql(
             "SELECT 1 FROM {} {} WHERE id = {} {} {}",
             self.messages,
@@ -560,16 +563,17 @@ class _Storage:
         request_index = sql.identifier(f"{self.messages_table}_request_id_idx")
         lookup_index = sql.identifier(f"{self.replies_table}_request_lookup_idx")
         if sql.dialect == "mssql":
+            # Messages before replies: see lock_request
             return sql(
-                "DELETE r FROM {} r WITH (INDEX({})) WHERE r.request_id IN ({})",
-                self.replies,
-                lookup_index,
+                "DELETE m FROM {} m WITH (INDEX({})) WHERE m.request_id IN ({})",
+                self.messages,
+                request_index,
                 ids,
             ).and_then(
                 sql(
-                    "DELETE m FROM {} m WITH (INDEX({})) WHERE m.request_id IN ({})",
-                    self.messages,
-                    request_index,
+                    "DELETE r FROM {} r WITH (INDEX({})) WHERE r.request_id IN ({})",
+                    self.replies,
+                    lookup_index,
                     ids,
                 )
             )
@@ -595,6 +599,28 @@ class _Storage:
         return sql("DELETE FROM {} WHERE request_id IN ({})", self.replies, ids).and_then(
             sql("DELETE FROM {} WHERE request_id IN ({})", self.messages, ids)
         )
+
+    def delete_entity(self, entity: Fragment) -> Effect[object, SqlError]:
+        """Deletes every message and reply of the address ``entity`` selects."""
+        sql = self.sql
+        if sql.dialect == "mssql":
+            # Messages before replies: see lock_request
+            return sql(
+                "DECLARE @deleted TABLE (id BIGINT PRIMARY KEY); "
+                "DELETE FROM {} OUTPUT deleted.id INTO @deleted WHERE {}; "
+                "DELETE r FROM {} r WITH (INDEX({})) "
+                "WHERE r.request_id IN (SELECT id FROM @deleted);",
+                self.messages,
+                entity,
+                self.replies,
+                sql.identifier(f"{self.replies_table}_request_lookup_idx"),
+            )
+        return sql(
+            "DELETE FROM {} WHERE request_id IN (SELECT id FROM {} WHERE {})",
+            self.replies,
+            self.messages,
+            entity,
+        ).and_then(sql("DELETE FROM {} WHERE {}", self.messages, entity))
 
     def lock_deletable(self, eligible: Fragment, limit: int) -> Effect[Sequence[Row], SqlError]:
         """Locks up to ``limit`` eligible requests, skipping locked ones,
@@ -790,13 +816,15 @@ class _Storage:
                 if acked_reply is None:
                     return plain
                 return (
-                    sql(
-                        "UPDATE {} SET acked = {} WHERE id = {}",
-                        self.replies,
-                        self.true,
-                        acked_reply,
+                    self.mark_acks_processed(request_id)
+                    .and_then(
+                        sql(
+                            "UPDATE {} SET acked = {} WHERE id = {}",
+                            self.replies,
+                            self.true,
+                            acked_reply,
+                        )
                     )
-                    .and_then(self.mark_acks_processed(request_id))
                     .and_then(plain)
                 )
 
@@ -1059,14 +1087,7 @@ class _Storage:
                 key_equals(sql, "entity_id", address.entity_id),
             ]
         )
-        replies = sql(
-            "DELETE FROM {} WHERE request_id IN (SELECT id FROM {} WHERE {})",
-            self.replies,
-            self.messages,
-            entity,
-        )
-        messages = sql("DELETE FROM {} WHERE {}", self.messages, entity)
-        return _refail(sql.with_transaction(replies.flat_map(lambda _: messages)).as_void())
+        return _refail(sql.with_transaction(self.delete_entity(entity)).as_void())
 
     def delete_processed(
         self, *, entity_type: str, completed_before: float, limit: int
