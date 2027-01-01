@@ -8,6 +8,8 @@ steps; the free-threaded CI job runs this file on CPython 3.14t, where they run 
 from __future__ import annotations
 
 import sys
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -60,6 +62,32 @@ def test_a_raising_thread_is_reported_not_hung():
 
     problems = on_threads(work)
     assert len(problems) == 1 and "ValueError: boom" in problems[0], problems
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux tells parked from working")
+@pytest.mark.parametrize(("busy", "says"), [(False, "hung (a lost wake-up)"), (True, "slow, not")])
+def test_a_parked_thread_is_hung_and_a_working_one_is_slow(busy: bool, says: str):
+    """Both were reported as hung, so a loaded machine's reports hid whether a wake was lost."""
+    from ._hammer import unfinished
+
+    stop = threading.Event()
+
+    def work() -> None:
+        while busy and not stop.wait(0.001):
+            pass
+        stop.wait()
+
+    pool = [threading.Thread(target=target) for target in (work, stop.wait)]
+    for thread in pool:
+        thread.start()
+    time.sleep(0.1)  # parked, if it isn't busy, before it is looked at
+    try:
+        [problem] = unfinished(pool, look=0.5)
+    finally:
+        stop.set()
+        for thread in pool:
+            thread.join()
+    assert problem.startswith(says)
 
 
 _SERVICE = (

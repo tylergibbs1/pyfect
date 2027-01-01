@@ -21,17 +21,16 @@ and the process is killed (`_thread_cpu_timer.dump_stacks_then_kill`).
    stays reserved.
 
 Each part runs a fixed number of trials, then more until its share of the
-time has passed (``trials``): a trial is mostly thread starts and
+time has passed (``_timing.trials``): a trial is mostly thread starts and
 cross-thread wakes, whose cost grows with the load on the machine, so a
 loaded one runs fewer trials instead of outrunning the test's limit.
 """
 
-import importlib.util
 import random
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -39,16 +38,6 @@ import pyfect as fx
 from pyfect import layer
 from pyfect.ai import _budget, budget, prompt
 from pyfect.ai import language_model as lm
-
-
-def trials(at_least: int, at_most: int, seconds: float) -> Iterator[int]:
-    """0, 1, 2, ...: ``at_least`` of them, then more until ``seconds`` have passed, at most
-    ``at_most`` in all."""
-    end = time.monotonic() + seconds
-    n = 0
-    while n < at_least or (n < at_most and time.monotonic() < end):
-        yield n
-        n += 1
 
 
 def register_race(rounds: Iterable[int]) -> list[str]:
@@ -274,25 +263,31 @@ def budget_race(threads: int, per_thread: int) -> list[str]:
 
 
 if __name__ == "__main__":
-    # By its path: this runs under another interpreter, with only src on its path.
-    _timers = Path(__file__).parent.parent / "_thread_cpu_timer.py"
-    _spec = importlib.util.spec_from_file_location("_thread_cpu_timer", _timers)
-    assert _spec is not None and _spec.loader is not None
-    _killer = importlib.util.module_from_spec(_spec)
-    _spec.loader.exec_module(_killer)
+    # It runs by its path, under another interpreter, with only src on its path.
+    sys.path.append(str(Path(__file__).parent.parent))
+    from _thread_cpu_timer import dump_stacks_then_kill
+    from _timing import print_steps, trials
+
     # The test passes a deadline inside its own limit, so a hang reports this process's stacks.
-    _killer.dump_stacks_then_kill(float(sys.argv[1]), refresh=True)
+    dump_stacks_then_kill(float(sys.argv[1]), refresh=True)
     sys.setswitchinterval(1e-5)
+    print(f"GIL enabled: {sys._is_gil_enabled()}")  # pyright: ignore[reportPrivateUsage]
+    step = print_steps()
     # About 20 s in all; an idle machine runs every part's most trials well within it.
+    step("register race")
     problems = register_race(trials(200, 20_000, 8))
+    step("interrupt stress")
     for seed in trials(1, 5, 3):
         problems += interrupt_stress(seed, 300)
+    step("concurrent dispose")
     problems += concurrent_dispose(trials(10, 100, 2))
+    step("dispose while runs start")
     for seed in trials(10, 150, 4):
         problems += dispose_while_runs_start(seed)
+    step("budget race")
     for _ in trials(3, 20, 2):
         problems += budget_race(8, 40)
-    print(f"GIL enabled: {sys._is_gil_enabled()}")  # pyright: ignore[reportPrivateUsage]
+    step("done")
     for p in problems[:20]:
         print(p)
     sys.exit(1 if problems else 0)

@@ -77,6 +77,7 @@ from types import FrameType
 from typing import Any
 
 import pytest
+from _cpu_times import CpuTime, cpu_times
 from _native_stacks import froze
 from _thread_cpu_timer import AVAILABLE as _STACK_DUMPS
 from _thread_cpu_timer import StackDumps, ThreadCpuTimer
@@ -185,33 +186,6 @@ def _current_threads() -> list[DumpedThread] | None:
             for ident in current
             if (frames := _as_text(current[ident]))
         ]
-
-
-@dataclass(frozen=True, slots=True)
-class _CpuTime:
-    """Seconds a thread ran, and waited runnable for a CPU, since it started. A call that
-    blocks does neither; a busy thread the host starves of CPU waits in the run queue."""
-
-    ran: float
-    waited: float
-
-    @property
-    def wanted(self) -> float:
-        return self.ran + self.waited
-
-
-def _cpu_times() -> dict[int, _CpuTime]:
-    """Each live thread's, by ident, where it can be read (Linux's ``schedstat``)."""
-    times: dict[int, _CpuTime] = {}
-    for thread in live_threads(""):
-        try:
-            stat = Path(f"/proc/self/task/{thread.native_id}/schedstat").read_text()
-        except OSError:
-            continue
-        if thread.ident is not None:
-            ran, waited = stat.split()[:2]
-            times[thread.ident] = _CpuTime(int(ran) / 1e9, int(waited) / 1e9)
-    return times
 
 
 def _samples(text: str) -> list[tuple[Frame, ...]]:
@@ -726,7 +700,7 @@ class Watchdog:
         """Ticks for the whole session, so a stall at the very start of a test is seen too;
         only an armed watchdog records what it sees."""
         last_wall, last, cpu = time.time(), time.monotonic(), time.process_time()
-        times = _cpu_times()
+        times = cpu_times(live_threads(""))
         generation = -1
         # A dump read at a tick that saw no stall: one starved between its tick and the read
         # belongs to the next tick's stall.
@@ -742,7 +716,7 @@ class Watchdog:
             continued = self._continues.drained()
             # Wall time first: a dump written between the two reads still counts as in the gap.
             now_wall, now, now_cpu = time.time(), time.monotonic(), time.process_time()
-            now_times = _cpu_times()
+            now_times = cpu_times(live_threads(""))
             if generation != self._generation:
                 # A new test: the sampled stall's index points into the last one's stalls.
                 self._cpu.stop()
@@ -842,7 +816,7 @@ class Watchdog:
             total = self._frozen
         return HostFreezes(seconds(total), seconds(2 * self.tick) if overdue else None)
 
-    def _sample_fibers(self, now: float, times: dict[int, _CpuTime]) -> None:
+    def _sample_fibers(self, now: float, times: dict[int, CpuTime]) -> None:
         """Reports a fiber step whose stack has not moved for the threshold."""
         current = _current_threads()
         if current is None:

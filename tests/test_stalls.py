@@ -1005,23 +1005,23 @@ import time
 
 import _stalls
 
-cpu_times = _stalls._cpu_times
+cpu_times = _stalls.cpu_times
 
 
-def slow_cpu_times():
+def slow_cpu_times(threads):
     time.sleep(0.5)  # /proc on a loaded runner, read before the first dump is armed
-    return cpu_times()
+    return cpu_times(threads)
 
 
 def sleep_on_purpose():
     ctypes.PyDLL(None).read(*a_pipe_written_in(1))
 
 
-_stalls._cpu_times = slow_cpu_times
+_stalls.cpu_times = slow_cpu_times
 watchdog = _stalls.Watchdog(0.3, dump=True)
 watchdog.start()
 watchdog.arm()
-_stalls._cpu_times = cpu_times
+_stalls.cpu_times = cpu_times
 sleep_on_purpose()
 time.sleep(0.3)
 print(*watchdog.take(), sep="\\n")

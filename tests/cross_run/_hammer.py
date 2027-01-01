@@ -2,17 +2,19 @@
 
 Each thread makes its own runs (``fx.run_blocking``), as an app that calls into pyfect from a
 thread pool does, so no two of them share a scheduler. A ``Case`` returns what went wrong: an
-update lost, an item taken twice, a waiter never woken (a thread still running once a hang
-is certain), or an exception out of a thread.
+update lost, an item taken twice, a waiter never woken (``unfinished``), or an exception out of
+a thread.
 """
 
 from __future__ import annotations
 
 import threading
+import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from _cpu_times import cpu_times
 from _timing import settled
 
 THREADS = 8
@@ -41,9 +43,29 @@ def barrier(parties: int = THREADS, action: Callable[[], None] | None = None) ->
     return made
 
 
+def unfinished(pool: Sequence[threading.Thread], look: float = 5.0) -> list[str]:
+    """What keeps the threads of ``pool`` that are still alive: a lost wake-up if, over ``look``
+    seconds, none of them ran or waited for a CPU, as a parked thread does neither; else only a
+    machine too slow for the case. The kernel counts a wait once it ends, so ``look`` is well
+    over the longest all of a case's threads waited with every CPU busy (0.9 s)."""
+    before = cpu_times(pool)
+    time.sleep(look)
+    after = cpu_times(pool)
+    alive = [thread for thread in pool if thread.is_alive()]
+    if not alive:
+        return []
+    working = [t.name for t in alive if t.ident and before.get(t.ident) != after.get(t.ident)]
+    parked = [t.name for t in alive if t.name not in working]
+    if working:
+        return [f"slow, not hung: still working: {', '.join(working)}; parked: {parked}"]
+    if not after:
+        return [f"hung or slow (only Linux tells): {', '.join(parked)}"]
+    return [f"hung (a lost wake-up): all parked: {', '.join(parked)}"]
+
+
 def on_threads(work: Callable[[int], None], threads: int = THREADS) -> list[str]:
     """``work(i)`` on ``threads`` threads released together; the problems: what each raised,
-    and the threads still running once a hang is certain (``_timing.settled``)."""
+    and why any are ``unfinished`` after ``HANG_SECONDS``."""
     start = barrier(threads)
     errors: list[str] = []
 
@@ -64,10 +86,9 @@ def on_threads(work: Callable[[int], None], threads: int = THREADS) -> list[str]
     ]
     for thread in pool:
         thread.start()
-    settled(lambda: not any(thread.is_alive() for thread in pool))
-    hung = [thread.name for thread in pool if thread.is_alive()]
+    ended = settled(lambda: not any(thread.is_alive() for thread in pool))
     _barriers.clear()
-    return errors + ([f"hung (a lost wake-up?): {', '.join(hung)}"] if hung else [])
+    return errors + ([] if ended else unfinished(pool))
 
 
 def expect(what: str, got: object, want: object) -> list[str]:

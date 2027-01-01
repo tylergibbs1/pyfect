@@ -56,7 +56,7 @@ def test_the_cross_thread_stress_passes_without_the_gil(
     path = os.pathsep.join([str(ROOT / "src"), str(tmp_path)])
     env = {**os.environ, "PYTHONPATH": path, "PYTHON_GIL": "0", "PYTHONDONTWRITEBYTECODE": "1"}
     done = subprocess.run(
-        [python, "-B", str(STRESS), _stress_deadline(pytestconfig)],
+        [python, "-uB", str(STRESS), _stress_deadline(pytestconfig)],
         capture_output=True,
         text=True,
         env=env,
@@ -102,7 +102,7 @@ def test_adjust_warns_in_the_callers_context(tmp_path: Path, which: str):
 def test_the_stress_also_passes_here(pytestconfig: pytest.Config):
     """The same invariants on this interpreter (normally with the GIL)."""
     done = subprocess.run(
-        [sys.executable, "-B", str(STRESS), _stress_deadline(pytestconfig)],
+        [sys.executable, "-uB", str(STRESS), _stress_deadline(pytestconfig)],
         capture_output=True,
         text=True,
         timeout=300,

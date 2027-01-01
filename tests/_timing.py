@@ -2,7 +2,8 @@
 
 ``wait_until`` polls for something another thread does, failing only once a hang is
 certain (``settled`` says whether it came, for a caller that reports what is stuck). It is
-a hang detector, never a speed check: growth checks measure CPU time
+a hang detector, never a speed check: ``trials`` fits how often work runs to the machine's
+speed, so a slow one doesn't look hung; growth checks measure CPU time
 through ``tests/_growth.py``, and timing a test checks (a timeout firing, a retry
 spacing) goes through the ``TestClock``. ``at_least`` checks real I/O took at least so
 long (a server waiting out its own timer); it has no upper bound to give, as load only
@@ -13,7 +14,7 @@ before a later event instead, or by setting the slow path's timeout to ``PAST_AN
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 
 from pyfect import duration
@@ -41,6 +42,17 @@ def settled(ready: Callable[[], bool], *, poll: float = 0.001) -> bool:
 def wait_until(ready: Callable[[], bool], *, what: str, poll: float = 0.001) -> None:
     """Poll ``ready`` until it is true; fail as hung after ``HANG_SECONDS``."""
     assert settled(ready, poll=poll), f"hung: waited {HANG_SECONDS:g}s for {what}"
+
+
+def trials(at_least: int, at_most: int, seconds: float) -> Iterator[int]:
+    """0, 1, 2, ...: ``at_least`` of them, then more until ``seconds`` have passed, at most
+    ``at_most`` in all. For work whose cost is thread starts and cross-thread wakes, which
+    grows with the load on the machine: a loaded one runs fewer trials, not out of time."""
+    end = time.monotonic() + seconds
+    n = 0
+    while n < at_least or (n < at_most and time.monotonic() < end):
+        yield n
+        n += 1
 
 
 @contextmanager

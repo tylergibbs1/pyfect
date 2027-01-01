@@ -101,6 +101,12 @@ class _ThreadTimer:
         spec = _ITimerSpec(_spec(interval), _spec(value))
         _check(_libc.timer_settime(self._timer, 0, ctypes.byref(spec), None))
 
+    def left(self) -> float:
+        """Seconds until it fires next; 0 if it won't."""
+        spec = _ITimerSpec()
+        _check(_libc.timer_gettime(self._timer, ctypes.byref(spec)))
+        return spec.value.sec + spec.value.nsec / 1e9
+
     def delete(self) -> None:
         _check(_libc.timer_delete(self._timer))
 
@@ -268,16 +274,18 @@ def dump_stacks_then_kill(timeout: float, *, refresh: bool) -> None:
         return
     dumps = StackDumps(file=sys.stderr)
     dumps.arm(timeout)
+    writing = _STAGGER * len(_SIGNALS) + 0.5
     kill = _ThreadTimer(threading.get_native_id(), signal.SIGKILL, _CLOCK_MONOTONIC)
-    kill.set(timeout + _STAGGER * len(_SIGNALS) + 0.5)
+    kill.set(timeout + writing)
     if not refresh:
         return
 
     def rearm() -> None:
-        left, tick = timeout, threading.Event()
-        while left > 1:
-            tick.wait(1)
-            left -= 1  # counted, not read: the deadline drifts by the waits' lateness
+        # The kill's own time left: ticks counted here come late on a loaded machine, which
+        # once put the dumps after the kill.
+        tick = threading.Event()
+        while (left := kill.left() - writing) > 1:
             dumps.arm(left, but=threading.get_ident())
+            tick.wait(1)
 
     threading.Thread(target=rearm, name="stack-dump-rearm", daemon=True).start()
