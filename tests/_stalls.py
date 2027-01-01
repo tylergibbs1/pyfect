@@ -22,7 +22,10 @@ thread, ticking for the whole session and recording while a test runs, tells the
   so a late dump proves nothing; one written a threshold before the watchdog woke still shows the
   process running, however late. Anything else counts as running time.
   A busy thread that computed for less than the threshold and spent most of the stall waiting
-  for a CPU (Linux's ``schedstat``) is the host's: "host: starved of CPU in <frame>".
+  for a CPU (Linux's ``schedstat``) is the host's: "host: starved of CPU in <frame>". So is a
+  stall the watchdog itself spent waiting for one: it then had the GIL, or was due it, and every
+  other thread slept until it ran, as in a blocking call. In a real one it is hardly ever queued
+  (12% of the stall at most, beside 20 busy processes on its CPU).
 - Each tick also samples every thread's stack, through ``sys._current_frames()``
   (``pyfect._frames``) under the GIL (text: holding frames would keep what a finished step handled
   alive; not on a free-threaded build, below). A thread inside ``Fiber._run`` whose stack has
@@ -199,6 +202,36 @@ def _samples(text: str) -> list[tuple[Frame, ...]]:
         for block in _SAMPLE.split(text)[1:]
     )
     return [frames for frames in stacks if frames]
+
+
+@dataclass(frozen=True, slots=True)
+class _Look:
+    """The clocks and every thread's CPU times, read together."""
+
+    wall: float
+    """Read first: a dump written between the two still counts as in the gap this look ends."""
+    at: float
+    cpu: float
+    threads: dict[int, CpuTime]
+
+    @staticmethod
+    def _now() -> _Look:
+        wall, at, cpu = time.time(), time.monotonic(), time.process_time()
+        return _Look(wall, at, cpu, cpu_times(live_threads("")))
+
+    @classmethod
+    def take(cls, within: float) -> _Look:
+        """Taken again if it took over ``within`` seconds: starved halfway, the watchdog would
+        count its wait for a CPU in one gap and the time it took in the next."""
+        look = cls._now()
+        return look if time.monotonic() - look.at <= within else cls._now()
+
+    def waited_since(self, before: _Look) -> dict[int, float]:
+        """Seconds each thread waited for a CPU."""
+        return {
+            ident: self.threads[ident].waited - before.threads[ident].waited
+            for ident in self.threads.keys() & before.threads.keys()
+        }
 
 
 class _Steal:
@@ -582,7 +615,9 @@ class Watchdog:
         self._collections = _Collections()
         self._seen: dict[str, tuple[tuple[Frame, ...], float, float, float | None]] = {}
         """Per thread in a fiber step: its stack, and the time and process CPU it was first
-        seen at."""
+        seen at, and how long it had wanted a CPU by then."""
+        self._starved = 0.0
+        """Seconds of the stalls the watchdog itself spent waiting for a CPU, over the session."""
         self._reported: dict[tuple[str, float], int] = {}
         self._stacks: dict[tuple[str, float], str] = {}
         self._sampled: tuple[tuple[str, float], float, float] | None = None
@@ -699,8 +734,7 @@ class Watchdog:
     def _watch(self) -> None:
         """Ticks for the whole session, so a stall at the very start of a test is seen too;
         only an armed watchdog records what it sees."""
-        last_wall, last, cpu = time.time(), time.monotonic(), time.process_time()
-        times = cpu_times(live_threads(""))
+        last = _Look.take(self.tick)
         generation = -1
         # A dump read at a tick that saw no stall: one starved between its tick and the read
         # belongs to the next tick's stall.
@@ -714,9 +748,7 @@ class Watchdog:
             # after them, one that ends a freeze starting just after them would be dropped by
             # a tick that saw no stall, and missing from the next tick's.
             continued = self._continues.drained()
-            # Wall time first: a dump written between the two reads still counts as in the gap.
-            now_wall, now, now_cpu = time.time(), time.monotonic(), time.process_time()
-            now_times = cpu_times(live_threads(""))
+            now = _Look.take(self.tick)
             if generation != self._generation:
                 # A new test: the sampled stall's index points into the last one's stalls.
                 self._cpu.stop()
@@ -725,34 +757,32 @@ class Watchdog:
                 self._seen.clear()
                 self._reported.clear()
                 self._stacks.clear()
-            stalled = now - last - self.tick >= self.threshold and not froze(last, now)
+            gap = now.at - last.at
+            stalled = gap - self.tick >= self.threshold and not froze(last.at, now.at)
             dump = None if self._dumps is None else self._dumps.take(stalled=stalled)
-            collected = self._collections.take_longest(now_cpu)
+            collected = self._collections.take_longest(now.cpu)
             if stalled:
-                if dump is None and unclaimed is not None and unclaimed.at >= last_wall:
+                if dump is None and unclaimed is not None and unclaimed.at >= last.wall:
                     dump = unclaimed
                 stall = self._process_stall(
-                    now - last,
-                    now_cpu - cpu,
+                    gap,
+                    now.cpu - last.cpu,
                     dump,
                     collected,
-                    waited={
-                        ident: now_times[ident].waited - times[ident].waited
-                        for ident in now_times.keys() & times.keys()
-                    },
+                    waited=now.waited_since(last),
                     continued=continued,
-                    woke=now_wall,
+                    woke=now.wall,
                 )
                 self._record(stall)
                 unclaimed = None
             else:
                 self._steal.mark()
                 unclaimed = dump
-            last_wall, last, cpu, times = now_wall, now, now_cpu, now_times
+            last = now
             if self._armed.is_set():
-                self._sample_fibers(now, times)
+                self._sample_fibers(now.at, now.threads)
             with self._ticked:
-                self._last = now
+                self._last = now.at
                 self._ticks += 1
                 self._ticked.notify_all()
 
@@ -787,6 +817,11 @@ class Watchdog:
         named = _to_name(busy)
         # A C call that blocks holding the GIL uses as little CPU, but waits for none.
         queued = 0.0 if named is None else waited.get(int(named.ident, 16), 0.0)
+        # Starved itself, the watchdog had the GIL or was due it, and the others slept until it ran.
+        mine = waited.get(threading.get_ident(), 0.0)
+        if mine >= gap / 2:
+            self._starved += gap
+            queued = max(queued, mine)
         starved = queued if cpu < self.threshold and queued >= gap / 2 else None
         on_time = dump is not None and dump.timing is _Timing.ON_TIME
         if named is not None and (on_time or cpu >= gap / 2):
@@ -800,6 +835,8 @@ class Watchdog:
         # delivers the dump's signal late). A freeze wakes both together.
         if named is not None and dump is not None and dump.at <= woke - self.threshold:
             return f"{head}: {_busy_in(named, numbers, starved)}"
+        if starved is not None:
+            return f"{head}: host: starved of CPU (waited {starved:.1f} s for one, {numbers})"
         return f"{head}: {_not_frozen(gap, cpu, dump, dumps=self.dump)} ({numbers})"
 
     def frozen_seconds(self) -> float:
@@ -842,7 +879,8 @@ class Watchdog:
                 continue
             seen = self._seen.get(ident)
             of_thread = times.get(int(ident, 16))
-            wanted = None if of_thread is None else of_thread.wanted
+            # Asleep as the watchdog was starved, it may have waited for the GIL.
+            wanted = None if of_thread is None else of_thread.wanted + self._starved
             if seen is None or seen[0] != thread.frames:
                 self._seen[ident] = (thread.frames, now, time.process_time(), wanted)
                 continue
