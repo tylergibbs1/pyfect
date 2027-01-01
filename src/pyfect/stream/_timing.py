@@ -10,9 +10,12 @@ from typing import Any
 
 from pyfect import _js as js
 from pyfect._core import Effect, _FailCause, _FlatMap, _Gen, _Succeed, _Suspend
-from pyfect.cause import Cause, Die
-from pyfect.cause import die as die_cause
-from pyfect.channel import transform_pull
+from pyfect.cause import Cause
+from pyfect.channel import end, transform_pull
+from pyfect.channel._base import AnyChannel
+from pyfect.channel._combinators import concat_with
+from pyfect.channel._constructors import unwrap_effect
+from pyfect.channel._merge import interrupt_when
 from pyfect.clock import Clock, ClockService, sleep
 from pyfect.duration import Input as DurationInput
 from pyfect.duration import from_input_unsafe, from_nanos_or_infinite, nanos_or_infinite
@@ -80,14 +83,10 @@ class _RepeatElements:
 # --- timeouts -----------------------------------------------------------------
 
 
-class _TimedOut(Exception):
-    """Dies the merged watcher when a pull waits past the timeout."""
-
-
 def timeout_or_else(
     self: AnyStream, duration: DurationInput, or_else: Callable[[], AnyStream] | None
 ) -> AnyStream_:
-    from pyfect.stream._constructors import empty, from_effect_drain, suspend, unwrap
+    from pyfect.stream._constructors import empty, suspend
 
     parsed = from_input_unsafe(duration)
     fallback: Callable[[], AnyStream] = or_else or (lambda: empty)
@@ -95,10 +94,12 @@ def timeout_or_else(
         return Stream(self._channel)
     if not parsed.is_positive():
         return suspend(fallback)
-    marker = _TimedOut()
+    # What the watched source ends with at a timeout. The source itself can
+    # end with any value, so this one is told apart by identity.
+    timed_out = object()
     timeout_ns = nanos_or_infinite(parsed)
 
-    def with_clock(clock: ClockService) -> AnyStream_:
+    def watched(clock: ClockService) -> AnyChannel:
         # When the pull in flight times out (clock nanoseconds); empty while
         # no pull waits.
         deadline: list[int | float] = []
@@ -117,26 +118,22 @@ def timeout_or_else(
 
             return _FlatMap(_Suspend(start), arrived)
 
-        def watch() -> Generator[AnyEffect, Any]:
+        def watch() -> Generator[AnyEffect, Any, object]:
             while True:
                 yield waiting.wait()
                 if not deadline:
                     continue
                 yield sleep(from_nanos_or_infinite(deadline[0] - clock.now_nanos_unsafe()))
-                if not deadline or deadline[0] - clock.now_nanos_unsafe() > 0:
-                    continue
-                yield _FailCause(die_cause(marker))
+                if deadline and deadline[0] - clock.now_nanos_unsafe() <= 0:
+                    return timed_out
 
-        timed = Stream(transform_pull(self._channel, lambda pull, _: _Succeed(started(pull))))
-        return timed.merge(from_effect_drain(_Gen(watch)), halt_strategy="left")
+        timed: AnyChannel = transform_pull(self._channel, lambda pull, _: _Succeed(started(pull)))
+        return interrupt_when(timed, _Gen(watch))
 
-    def recover(cause: Cause[Any]) -> AnyStream_:
-        from pyfect.stream._constructors import fail_cause
+    def ended(done: object) -> AnyChannel:
+        return fallback()._channel if done is timed_out else end(done)
 
-        timed_out = any(isinstance(r, Die) and r.defect is marker for r in cause.reasons)
-        return Stream(fallback()._channel) if timed_out else fail_cause(cause)
-
-    return unwrap(Clock().map(with_clock)).catch_cause(recover)
+    return Stream(concat_with(unwrap_effect(Clock().map(watched)), ended))
 
 
 # --- debouncing ---------------------------------------------------------------

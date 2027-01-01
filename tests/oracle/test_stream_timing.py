@@ -749,6 +749,47 @@ def test_timeout_should_end_the_stream():
     assert result == []
 
 
+@testing.effect
+def test_timeout_or_else_should_not_switch_streams_when_interrupt_when_completes_the_source():
+    """timeoutOrElse - should not switch streams when interruptWhen completes the source"""
+    source = stream.never.interrupt_when(fx.succeed(True))
+    timed = source.timeout_or_else("1 hour", lambda: stream.succeed("fallback"))
+    assert (yield from timed.run_collect()) == []
+
+
+@pytest.mark.parametrize("kind", ["timeout", "timeoutOrElse"])
+@testing.effect
+def test_timeout_does_not_leak_internal_defect_when_interrupted_during_source_cleanup(
+    kind: Literal["timeout", "timeoutOrElse"],
+):
+    """%s does not leak internal defect when interrupted during source cleanup"""
+    closing = yield from fx.Deferred[None].make()
+    finish_closing = yield from fx.Deferred[None].make()
+    fallbacks: list[str] = []
+
+    def fallback() -> Stream[str]:
+        fallbacks.append("called")
+        return stream.succeed("fallback")
+
+    source = stream.from_effect(
+        fx.never.on_interrupt(closing.succeed(None).and_then(finish_closing.wait()))
+    )
+    timed = (
+        source.timeout("10 millis")
+        if kind == "timeout"
+        else source.timeout_or_else("10 millis", fallback)
+    )
+    fiber = yield from timed.run_drain().fork()
+    yield from testing.adjust("10 millis")
+    yield from closing.wait()
+    fiber.interrupt_as_unsafe(None)
+    yield from finish_closing.succeed(None)
+    ended = yield from fiber.await_exit()
+    assert isinstance(ended, fx.Failure)
+    assert ended.cause.has_interrupts_only
+    assert fallbacks == []
+
+
 # --- haltWhen -------------------------------------------------------------------
 
 
