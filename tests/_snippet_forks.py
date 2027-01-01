@@ -33,7 +33,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import Future
 from pathlib import Path
 from types import FrameType, ModuleType
@@ -165,14 +165,15 @@ class Forks:
     `preload` (modules the programs share). `run` may be called from any thread; close it when
     done."""
 
-    def __init__(self, cwd: Path, preload: Sequence[str]) -> None:
+    def __init__(self, cwd: Path, preload: Sequence[str], environ: Mapping[str, str]) -> None:
+        self._environ = dict(environ)
         self._dir = tempfile.TemporaryDirectory(prefix="snippet-forks-")
         self._server = subprocess.Popen(
             [sys.executable, "-P", __file__, *preload],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             cwd=cwd,
-            env=dict(os.environ),
+            env=self._environ,
         )
         self._lock = threading.Lock()
         self._next = 0
@@ -205,7 +206,7 @@ class Forks:
             request: _Request = {
                 "id": number,
                 "argv": list(args),
-                "env": os.environ | (env or {}),
+                "env": self._environ | (env or {}),
                 "out": str(out),
                 "err": str(err),
             }

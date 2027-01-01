@@ -5,6 +5,9 @@ run. ``_mssql_proxy`` makes each case happen: it holds one request, or the answe
 client's cancel arrives.
 """
 
+# pyright: reportPrivateUsage=false
+
+import contextlib
 from collections.abc import Callable, Generator
 from typing import Any
 
@@ -16,9 +19,10 @@ from _db_names import fresh_name
 
 import pyfect as fx
 from pyfect import testing
+from pyfect.duration import millis
 from pyfect.sql import mssql
 from pyfect.sql.error import SqlError
-from pyfect.sql.mssql._tds import RequestTimeout, TransactionLost
+from pyfect.sql.mssql._tds import RequestTimeout, TdsConnection, TransactionLost
 
 from ._mssql import MssqlServer, query_now
 from ._mssql_proxy import Held, Operation, Proxy, proxied
@@ -26,6 +30,26 @@ from ._mssql_proxy import Held, Operation, Proxy, proxied
 type Body = Callable[[mssql.MssqlClientService, Proxy, str], Generator[Any, Any, Any]]
 
 _HELD: list[Held] = ["reply", "request"]
+
+
+_LIMIT = millis(100)
+
+
+@contextlib.contextmanager
+def _only_unanswered_time_out(proxy: Proxy) -> Generator[None]:
+    """``request_timeout`` is every request's limit, and on a loaded runner one the proxy let
+    through took over 1 s (flakes-nightly, 2026-12-28): those get the limit again."""
+    time_out = TdsConnection._time_out
+
+    def time_out_unanswered(connection: TdsConnection) -> None:
+        if proxy.unanswered.is_set():
+            time_out(connection)
+        else:
+            connection._transport.set_alarm(_LIMIT.to_seconds())
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(TdsConnection, "_time_out", time_out_unanswered)
+        yield
 
 
 def _proxied(server: MssqlServer, body: Body) -> fx.Effect[Any, Any]:
@@ -40,12 +64,12 @@ def _proxied(server: MssqlServer, body: Body) -> fx.Effect[Any, Any]:
 
         # With ``encrypt=False`` the proxy can read the requests.
         config = server.config(
-            port=proxy.port, encrypt=False, max_connections=1, request_timeout="1 second"
+            port=proxy.port, encrypt=False, max_connections=1, request_timeout=_LIMIT
         )
         return fx.scoped(fx.gen(on_client)).pipe(fx.provide(mssql.layer(config)))
 
     def acquire_and_run():
-        with proxied(server.host, server.port) as proxy:
+        with proxied(server.host, server.port) as proxy, _only_unanswered_time_out(proxy):
             yield from run(proxy)
 
     return fx.gen(acquire_and_run)

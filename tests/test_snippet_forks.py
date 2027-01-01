@@ -28,7 +28,7 @@ PROGRAMS = {
 
 @pytest.fixture(scope="module")
 def forks() -> Iterator[Forks]:
-    forks = Forks(ROOT, ["pyfect", "not_a_module_anywhere"])
+    forks = Forks(ROOT, ["pyfect", "not_a_module_anywhere"], os.environ)
     yield forks
     forks.close()
 
@@ -54,6 +54,14 @@ def test_a_fork_runs_a_program_as_python_does(forks: Forks, program: str):
         started.stderr.splitlines()[-1:],
     )
     assert ("line 2, in f" in forked.stderr) == ("raise" in program)
+
+
+def test_a_fork_runs_in_the_environment_its_forks_were_given(
+    forks: Forks, monkeypatch: pytest.MonkeyPatch
+):
+    """Not the process's own, which another thread may be changing as `run` reads it."""
+    monkeypatch.setenv("SNIPPET_FORKS_TEST", "set since")
+    assert forks.run("-c", PROGRAMS["env"]).stdout == "None\n"
 
 
 def test_a_fork_runs_a_script_as_its_main(forks: Forks, tmp_path: Path):

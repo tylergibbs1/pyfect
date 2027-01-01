@@ -13,6 +13,7 @@ from pyfect.schema.compiler import _registry
 
 pytest_plugins = [
     "pytester",
+    "_pytester_modules",
     "_timeout",
     "_asyncio_reports",
     "_loop_registrations",
@@ -26,6 +27,7 @@ pytest_plugins = [
     "_parallel",
     "_stalls",
     "_hypothesis_tables",
+    "_interned_strings",
     "_leaked_threads",
     "_leaked_fibers",
     "_leaked_interpreters",

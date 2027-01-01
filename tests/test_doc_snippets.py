@@ -66,10 +66,14 @@ def included_files(guide: Path) -> list[Path]:
     return [(guide.parent / target.split("#")[0]).resolve() for target in targets]
 
 
+ENVIRON = dict(os.environ)
+"""The environment the snippets run in, copied as this file is imported. pytest rewrites the
+process's own before and after each test (PYTEST_CURRENT_TEST) while the snippets start on other
+threads (see `runs`): a copy made there failed with a KeyError, and a child that inherited it
+with EFAULT."""
+
+
 def run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    """Runs on a worker thread (see `runs`), so the child gets a copy of the environment:
-    inheriting it would have the child exec with the process's own environment array, which
-    pytest rewrites on the main thread (PYTEST_CURRENT_TEST), and exec failed with EFAULT."""
     # -P: don't put the snippet's directory on sys.path, as `python file.py` would.
     return subprocess.run(
         [sys.executable, "-P", *args],
@@ -78,7 +82,7 @@ def run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedPr
         text=True,
         timeout=60,
         cwd=ROOT,
-        env=os.environ | (env or {}),
+        env=ENVIRON | (env or {}),
     )
 
 
@@ -334,7 +338,7 @@ def runs(request: pytest.FixtureRequest) -> Iterator[Runs]:
     servers = {server: ThreadPoolExecutor(max_workers=1) for server in SERVERS}
     needed = {server for _, path in keys if (server := server_of(path)) is not None}
     starts = {server: servers[server].submit(start_server, server) for server in sorted(needed)}
-    forks = Forks(ROOT, shared_imports(sorted({path for _, path in keys})))
+    forks = Forks(ROOT, shared_imports(sorted({path for _, path in keys})), ENVIRON)
     try:
         yield {
             (test, path): Run(None, pool.submit(run_snippet, forks, "-c", SLOW_DRAIN, str(path)))
@@ -503,6 +507,12 @@ def test_a_snippet_sleeping_over_the_limit_fails():
     assert slept(done) == pytest.approx(6.0)
     with pytest.raises(AssertionError, match="over 5 s"):
         assert_sleeps_in_limit("_sleeps_six_seconds.py", done)
+
+
+def test_a_run_reads_no_environment_another_thread_is_changing():
+    assert "PYTEST_CURRENT_TEST" in os.environ
+    done = run("-c", "import os; print('PYTEST_CURRENT_TEST' in os.environ)")
+    assert done.stdout == "False\n", done.stderr
 
 
 def test_listed_sleeps_are_snippets():

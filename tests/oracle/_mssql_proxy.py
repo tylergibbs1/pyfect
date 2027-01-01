@@ -28,6 +28,7 @@ type Held = Literal["request", "reply"]
   can stop it before it has any effect."""
 
 _BATCH, _ATTENTION, _TRANSACTION = 1, 6, 14
+_WAITFOR = "WAITFOR ".encode("utf-16-le")
 _TRANSACTION_REQUESTS: dict[int, Operation] = {5: "begin", 7: "commit", 8: "rollback"}
 
 
@@ -49,6 +50,8 @@ class Proxy:
         self._server = (host, port)
         self._lock = threading.Lock()
         self._armed: tuple[Operation, Held] | None = None
+        self.unanswered = threading.Event()
+        """Set while a request waits for its cancel: one held, or a ``WAITFOR``."""
         self.port = 0
         self.sent: list[Operation] = []
         """The transaction requests of every client, in order."""
@@ -85,10 +88,13 @@ class Proxy:
                         return
                     if held is None:
                         held = self._claim(packet)
+                        if held is not None or _WAITFOR in packet:
+                            self.unanswered.set()
                         if held == "request":
                             request = packet
                             continue
-                    elif packet[0] == _ATTENTION:
+                    if packet[0] == _ATTENTION:
+                        self.unanswered.clear()
                         packet = request + packet
                         held, request = None, b""
                     server.sendall(packet)
