@@ -165,8 +165,8 @@ def _take_value(value: str, _meta: pq.Metadata) -> fx.Effect[str]:
 def test_an_element_longer_than_its_column_fails_instead_of_being_cut(
     mysql_server: MysqlServer,
 ):
-    """``INSERT IGNORE`` cuts an element longer than its ``MEDIUMTEXT``
-    column, storing JSON that never parses."""
+    """Outside strict mode MySQL cuts an element longer than its
+    ``MEDIUMTEXT`` column, storing JSON that never parses."""
     table = "effect_queue_long_element"
     _drop(table)
 

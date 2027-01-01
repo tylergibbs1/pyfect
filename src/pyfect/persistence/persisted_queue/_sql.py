@@ -12,7 +12,7 @@ from pyfect._core import Effect
 from pyfect._json_text import PARSE_ERRORS, parse, stringify
 from pyfect.cause import Cause
 from pyfect.cause import die as cause_die
-from pyfect.duration import Duration, millis
+from pyfect.duration import Duration, days, millis
 from pyfect.duration import Input as DurationInput
 from pyfect.effect import fail, gen, succeed, suspend, sync
 from pyfect.exit import Exit, Success
@@ -28,10 +28,11 @@ from pyfect.persistence.persisted_queue._sql_statements import (
     CleanupBatch,
     Dialect,
     Element,
+    GuardInsert,
     OfferStatement,
-    ReplaceExecuted,
     Settlements,
     cleanup_statement,
+    insert_unless_exists,
     offer_statement,
     poll_statement,
     replace_executed_statement,
@@ -61,6 +62,8 @@ _CLEANUP_BATCH_DELAY: Final = "10 millis"
 _DEFAULT_POLL_INTERVAL: Final = millis(1000)
 _DEFAULT_LOCK_REFRESH_INTERVAL: Final = millis(30_000)
 _DEFAULT_LOCK_EXPIRATION: Final = millis(120_000)
+_MAX_SAFE_DELAY: Final = days(365_000)
+"""Every dialect can store when a delay up to this one ends."""
 
 
 def _offer_failed(cause: Cause[Any]) -> Effect[Never, PersistedQueueError]:
@@ -160,6 +163,7 @@ class _SqlStore:
     __slots__ = (
         "_cleanup_batch",
         "_dialect",
+        "_insert_unless_exists",
         "_mailboxes",
         "_offer",
         "_replace_executed",
@@ -171,7 +175,8 @@ class _SqlStore:
         self,
         dialect: Dialect,
         offer: OfferStatement,
-        replace_executed: ReplaceExecuted,
+        insert_unless_exists: GuardInsert,
+        replace_executed: GuardInsert,
         cleanup_batch: CleanupBatch,
         settlements: Settlements,
         states: QueueStates,
@@ -179,6 +184,7 @@ class _SqlStore:
     ) -> None:
         self._dialect = dialect
         self._offer = offer
+        self._insert_unless_exists = insert_unless_exists
         self._replace_executed = replace_executed
         self._cleanup_batch = cleanup_batch
         self._settlements = settlements
@@ -202,7 +208,11 @@ class _SqlStore:
             stored_id = store_text(id)
             insert = self._offer(stored_id, name, stringify(element), visible_at)
             # generated ids are never offered twice
-            if deduplicate == "untilExecuted" and is_custom_id:
+            if not is_custom_id:
+                return insert
+            if delay is not None and delay > _MAX_SAFE_DELAY:
+                insert = self._insert_unless_exists(stored_id, name, insert)
+            if deduplicate == "untilExecuted":
                 return self._replace_executed(stored_id, name, insert)
             return insert
 
@@ -327,7 +337,8 @@ def make_store_sql(
     marked failed if that was its last attempt. A settlement or renewal
     only applies to the claim a handler received, so a handler whose lock
     lapsed still settles its row until another poll claims it. Delays use
-    the database's clock, rounded up to whole seconds."""
+    the database's clock, rounded up to whole seconds. Except on PostgreSQL,
+    an offer whose delay ends after the year 9999 fails."""
     return _run_migrations(table_name).and_then(
         make_storage_sql(
             table_name=table_name,
@@ -388,6 +399,7 @@ def make_storage_sql(
         store = _SqlStore(
             dialect,
             offer_statement(dialect, table_name),
+            insert_unless_exists(dialect, table_name),
             replace_executed_statement(dialect, table_name),
             cleanup_statement(dialect, table_name),
             settlements,

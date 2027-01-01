@@ -22,6 +22,7 @@ from pyfect import schema as S
 from pyfect.duration import millis
 from pyfect.latch import Latch
 from pyfect.persistence import persisted_queue as pq
+from pyfect.result import Err
 
 type Body = Callable[[], Generator[Any, Any]]
 
@@ -270,6 +271,48 @@ class PersistedQueueSuite:
 
         self.run(body)
 
+    def test_a_very_long_finite_offer_delay_is_not_silently_lost(self) -> None:
+        """a very long finite offer delay is not silently lost"""
+
+        def body():
+            queue = yield from pq.make(name="test-queue-offer-delay-very-long", schema=ITEM)
+
+            # every store can represent a century
+            yield from queue.offer({"n": 0}, delay="36500 days")
+
+            # A store that cannot represent the delay must fail with PersistedQueueError;
+            # otherwise it must store the delayed element and reserve its id.
+            fresh_id = "very-long-delay-id"
+            fresh = yield from queue.offer({"n": 1}, id=fresh_id, delay="2950000 days").result()
+            if isinstance(fresh, Err):
+                assert isinstance(fresh.error, pq.PersistedQueueError)
+            else:
+                assert fresh.value == fresh_id
+                yield from queue.offer({"n": 2}, id=fresh_id)
+                fiber = yield from queue.take(_succeed).fork_scoped()
+                yield from self.assert_not_delivered(fiber)
+                yield from fiber.interrupt()
+
+            # Re-offering a completed id with untilExecuted and the same delay must
+            # neither lose the new element nor erase the completed dedupe record.
+            executed_id = "very-long-delay-executed-id"
+            yield from queue.offer({"n": 3}, id=executed_id)
+            assert (yield from queue.take(_succeed)) == {"n": 3}
+
+            reoffer = yield from queue.offer(
+                {"n": 4}, id=executed_id, delay="2950000 days", deduplicate="untilExecuted"
+            ).result()
+            if isinstance(reoffer, Err):
+                assert isinstance(reoffer.error, pq.PersistedQueueError)
+            else:
+                assert reoffer.value == executed_id
+
+            yield from queue.offer({"n": 5}, id=executed_id)
+            fiber = yield from queue.take(_succeed).fork_scoped()
+            yield from self.assert_not_delivered(fiber)
+
+        self.run(body)
+
     def test_ignores_the_delay_of_a_duplicate_offer(self) -> None:
         """ignores the delay of a duplicate offer"""
 
@@ -277,6 +320,8 @@ class PersistedQueueSuite:
             queue = yield from pq.make(name="test-queue-offer-delay-duplicate", schema=ITEM)
             yield from queue.offer({"n": 1}, id="delayed-duplicate-id", delay="3 seconds")
             yield from queue.offer({"n": 2}, id="delayed-duplicate-id")
+            # even when no SQL store can represent it
+            yield from queue.offer({"n": 3}, id="delayed-duplicate-id", delay="200000000 days")
 
             # the undelayed duplicate does not make the element available early
             fiber = yield from queue.take(_succeed).fork_scoped()

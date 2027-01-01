@@ -22,11 +22,12 @@ from pyfect.schedule import Schedule
 from pyfect.scope import Scope, scoped
 from pyfect.sql.client import SqlClientService
 from pyfect.sql.connection import Row
-from pyfect.sql.error import ConstraintError, SqlError
+from pyfect.sql.error import ConstraintError, SqlError, UniqueViolation
 from pyfect.sql.statement import Fragment, Statement
 
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _BATCH_LIMIT: Final = str(SQL_CLEANUP_BATCH_SIZE)
+_DAY: Final = 86_400
 
 
 @dataclass(eq=False, slots=True)
@@ -85,7 +86,13 @@ class Dialect:
         return sql.on_dialect_or_else(
             pg=lambda: sql("{} + INTERVAL '{} seconds'", self.now, s),
             mysql=lambda: sql("DATE_ADD({}, INTERVAL {} SECOND)", self.now, s),
-            mssql=lambda: sql("DATEADD(SECOND, {}, {})", s, self.now),
+            # DATEADD takes a 32-bit number, which only covers 68 years of seconds.
+            mssql=lambda: sql(
+                "DATEADD(SECOND, {}, DATEADD(DAY, {}, {}))",
+                sql.unsafe(str(seconds % _DAY)),
+                sql.unsafe(str(seconds // _DAY)),
+                self.now,
+            ),
             or_else=lambda: sql("datetime({}, '{} seconds')", self.now, s),
         )
 
@@ -107,7 +114,10 @@ class Dialect:
         sql = self.sql
         seconds = max(math.ceil(delay.to_seconds()), 0)
         return sql.on_dialect_or_else(
-            pg=lambda: sql("clock_timestamp() + INTERVAL '{} seconds'", sql.unsafe(str(seconds))),
+            # PostgreSQL 14 rejects interval literals of 2^31 seconds or more.
+            pg=lambda: sql(
+                "clock_timestamp() + {} * INTERVAL '1 second'", sql.unsafe(str(seconds))
+            ),
             mysql=lambda: self.seconds_offset(seconds + 1),
             mssql=lambda: self.seconds_offset(seconds),
             or_else=lambda: self.sqlite_offset(seconds),
@@ -117,10 +127,10 @@ class Dialect:
 type OfferStatement = Callable[[str, str, str, Fragment], Effect[object, SqlError]]
 type PollStatement = Callable[[str, int, int, Fragment], Effect[Sequence[Row], SqlError]]
 type CleanupBatch = Callable[[str, Duration], Effect[int, SqlError]]
-type ReplaceExecuted = Callable[[str, str, Effect[object, SqlError]], Effect[object, SqlError]]
+type GuardInsert = Callable[[str, str, Effect[object, SqlError]], Effect[object, SqlError]]
 
 
-def replace_executed_statement(dialect: Dialect, table_name: str) -> ReplaceExecuted:
+def replace_executed_statement(dialect: Dialect, table_name: str) -> GuardInsert:
     """Run ``insert`` for an ``"untilExecuted"`` offer of id ``id`` in queue
     ``name``, first deleting that id's completed or failed row so the
     re-offer is stored as a new row with a fresh sequence. The plain read
@@ -197,13 +207,14 @@ def offer_statement(dialect: Dialect, table_name: str) -> OfferStatement:
         )
 
     def mysql() -> OfferStatement:
-        # INSERT IGNORE, as in Effect: it only takes a shared lock on a
+        # A plain INSERT, as in Effect: it only takes a shared lock on a
         # duplicate's (id, queue_name) entry. ON DUPLICATE KEY UPDATE then
         # also locks the row's primary key, the reverse of the order an
         # untilExecuted re-offer's DELETE locks them in, and deadlocks it.
-        # IGNORE would cut a value longer than its column (so a second id
-        # sharing the kept bytes is dropped as a duplicate), so such a value
-        # fails here instead.
+        # INSERT IGNORE would also hide a visible_at that is out of range.
+        # Outside strict mode MySQL cuts a value longer than its column (so a
+        # second id sharing the kept bytes is dropped as a duplicate), so such
+        # a value fails here instead.
         def offer(
             id: str, name: str, element: str, visible_at: Fragment
         ) -> Effect[object, SqlError]:
@@ -211,7 +222,7 @@ def offer_statement(dialect: Dialect, table_name: str) -> OfferStatement:
             if too_long is not None:
                 return fail(too_long)
             return sql(
-                "INSERT IGNORE INTO {} (id, queue_name, element, state, attempts, visible_at, "
+                "INSERT INTO {} (id, queue_name, element, state, attempts, visible_at, "
                 "created_at, updated_at) VALUES ({}, {}, {}, 'pending', 0, {}, {}, {})",
                 table,
                 id,
@@ -220,7 +231,7 @@ def offer_statement(dialect: Dialect, table_name: str) -> OfferStatement:
                 visible_at,
                 now,
                 now,
-            )
+            ).catch_if(lambda error: isinstance(error.reason, UniqueViolation), lambda _: void)
 
         return offer
 
@@ -260,9 +271,11 @@ def offer_statement(dialect: Dialect, table_name: str) -> OfferStatement:
         )
 
     def sqlite() -> OfferStatement:
+        # INSERT OR IGNORE would also hide a visible_at that is out of range.
         return lambda id, name, element, visible_at: sql(
-            "INSERT OR IGNORE INTO {} (id, queue_name, element, state, attempts, visible_at, "
-            "created_at, updated_at) VALUES ({}, {}, {}, 'pending', 0, {}, {}, {})",
+            "INSERT INTO {} (id, queue_name, element, state, attempts, visible_at, "
+            "created_at, updated_at) VALUES ({}, {}, {}, 'pending', 0, {}, {}, {}) "
+            "ON CONFLICT (id, queue_name) DO NOTHING",
             table,
             id,
             name,
@@ -273,6 +286,23 @@ def offer_statement(dialect: Dialect, table_name: str) -> OfferStatement:
         )
 
     return sql.on_dialect_or_else(pg=pg, mysql=mysql, mssql=mssql, or_else=sqlite)
+
+
+def insert_unless_exists(dialect: Dialect, table_name: str) -> GuardInsert:
+    """Run ``insert`` only if queue ``name`` has no element ``id``. An out of range
+    ``visible_at`` fails the insert before the database looks for a duplicate id, whose
+    offer ignores the delay."""
+    sql = dialect.sql
+
+    def guard(id: str, name: str, insert: Effect[object, SqlError]) -> Effect[object, SqlError]:
+        return sql(
+            "SELECT sequence FROM {} WHERE {} AND {}",
+            sql.identifier(table_name),
+            key_equals(sql, "id", id),
+            key_equals(sql, "queue_name", name),
+        ).flat_map(lambda rows: void if rows else insert)
+
+    return guard
 
 
 def poll_statement(dialect: Dialect, table_name: str, expires_at: Fragment) -> PollStatement:

@@ -201,7 +201,7 @@ def test_an_id_longer_than_its_column_fails_instead_of_being_cut(
 ) -> None:
     """Cut to the column, two long ids sharing its first bytes were one: the
     second offer was dropped while it reported the id stored (MySQL's
-    ``INSERT IGNORE``)."""
+    ``INSERT IGNORE``, or a plain ``INSERT`` outside strict mode)."""
     table = "effect_queue_exact_long_ids"
     long = "x" * 1100
 
@@ -357,7 +357,7 @@ def test_mysql_an_id_of_more_than_255_characters_fails_instead_of_being_cut(
     request: pytest.FixtureRequest,
 ) -> None:
     """(pyfect) ``VARCHAR(255)`` holds 255 characters, however many bytes
-    they take; ``INSERT IGNORE`` would cut a longer id."""
+    they take; outside strict mode MySQL cuts a longer id."""
     client = _mysql(request, None)
     table = "effect_queue_text_long_ids"
 
