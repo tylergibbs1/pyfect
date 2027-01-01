@@ -10,6 +10,9 @@ Adapted, with the reason:
   error, so it goes through ``Any``.
 - "dies when the runtime cannot deflate" makes ``zlib.compressobj`` raise, where Effect
   replaces ``CompressionStream``.
+- "round trips entries in any chunk size" sends 7-byte pieces of archives with 5,000-byte
+  bodies; the 200,000-byte ones, 57,000 such pieces, come in pieces of 1, 7 and 4093 bytes in
+  turn, and whole.
 - "inflates deflate streams as zlib does" is the port of Effect's inflater test, on
   ``zlib`` itself (``docs/PARITY.md`` section 4); ``tests/oracle/test_archive_node.py``
   compares corrupt streams with what Effect's inflater did under Node. It splits the
@@ -51,6 +54,11 @@ def encode(items: Sequence[Any]) -> fx.Effect[bytes, Any]:
     return source.pipe_through_channel(Zip.encode()).run_bytes()
 
 
+MOST_CHUNKS = 5_000
+"""Each chunk is a pull through the whole decoder: 57,000 took 0.5 s of CPU on an idle runner and
+2.6 s on a busy one, which ran out the 5 s limit."""
+
+
 def split(data: bytes, chunk_size: int | Sequence[int]) -> list[bytes]:
     """``data`` in chunks of ``chunk_size``, or of each of its sizes in turn."""
     sizes = itertools.cycle((chunk_size,) if isinstance(chunk_size, int) else chunk_size)
@@ -60,6 +68,7 @@ def split(data: bytes, chunk_size: int | Sequence[int]) -> list[bytes]:
         end = start + next(sizes)
         chunks.append(data[start:end])
         start = end
+    assert len(chunks) <= MOST_CHUNKS, "mix in larger sizes, such as (1, 7, 4093)"
     return chunks
 
 
@@ -222,21 +231,21 @@ def central_directory(data: bytes) -> list[dict[str, Any]]:
 def test_round_trips_entries_in_any_chunk_size() -> Any:
     """round trips entries in any chunk size"""
     mtime = utc(2024, 1, 2, 3, 4, 6)
-    big = bytes((i * i) % 251 for i in range(200_000))
-    items = [
-        Zip.directory("dir", mtime=mtime),
-        Zip.file("dir/a.txt", "hello\n" * 100, mtime=mtime),
-        Zip.file("stored.bin", big, method="Store"),
-        Zip.file("empty.txt", ""),
-        Zip.file("ünïcødé/文件.txt", "unicode"),
-        Zip.file_stream("stream.bin", stream.make(big[:70_000], big[70_000:]), size=len(big)),
-        Zip.file_stream(
-            "stream-stored.bin", stream.make(big[:5], big[5:]), method="Store", size=len(big)
-        ),
-    ]
-    data = yield from encode(items)
-    for chunk_size in (7, len(data)):
-        output = yield from decode(data, chunk_size)
+    for size, chunk_size in ((5_000, 7), (200_000, (1, 7, 4093)), (200_000, 1_000_000)):
+        big = bytes((i * i) % 251 for i in range(size))
+        cut = size * 7 // 20
+        items = [
+            Zip.directory("dir", mtime=mtime),
+            Zip.file("dir/a.txt", "hello\n" * 100, mtime=mtime),
+            Zip.file("stored.bin", big, method="Store"),
+            Zip.file("empty.txt", ""),
+            Zip.file("ünïcødé/文件.txt", "unicode"),
+            Zip.file_stream("stream.bin", stream.make(big[:cut], big[cut:]), size=size),
+            Zip.file_stream(
+                "stream-stored.bin", stream.make(big[:5], big[5:]), method="Store", size=size
+            ),
+        ]
+        output = yield from decode((yield from encode(items)), chunk_size)
         assert [
             (header.path, header.type, header.method, header.mtime, header.size)
             for header, _ in output
@@ -557,8 +566,7 @@ def test_inflates_deflate_streams_as_zlib_does() -> Any:
     assert {first_block_type(data) for data in streams} == {0, 1, 2}
     parts = (deflated_entry("f", c, d) for c, d in zip(contents, streams, strict=True))
     archive = b"".join(parts) + END_RECORD
-    # Pieces of 1 and 7 bytes split the streams in about 300 places. Effect's 7-byte
-    # pieces throughout are 65,000 pulls, past the 5 s timeout on a slow CI runner
+    # Pieces of 1 and 7 bytes split the streams in about 300 places
     sizes = (1, 7, 4093)
     assert len(split(archive, sizes)) < 400
     for chunk_size in (sizes, len(archive)):
