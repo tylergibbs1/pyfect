@@ -123,35 +123,57 @@ def _inner(
     return " ".join(result.stdout.str().split())
 
 
+_HOST = """
+import os
+import subprocess
+
+def the_host(stalls):
+    if stalls:
+        script = f"kill -STOP {os.getpid()}; sleep 0.5; kill -CONT {os.getpid()}"
+        subprocess.run(["sh", "-c", script], check=True)
+"""
+"""A busy host freezes a test's process now and then; here it does so when told to."""
+
+
+@pytest.mark.parametrize("stalls", [False, True])
 def test_a_timeout_says_that_the_stall_watchdog_has_no_samples(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, stalls: bool
 ):
-    test = """
+    pytester.makepyfile(host=_HOST)
+    test = f"""
         import time
         import pyfect as fx
+        from host import the_host
 
         def test_times_out():
+            the_host(stalls={stalls})
             fx.run_blocking(fx.sync(lambda: time.sleep(1)))
             raise TimeoutError
         """
     out = _inner(pytester, monkeypatch, "_stalls", test)
+    assert "process stalled" in out or not stalls, out
     assert _NO_SAMPLES in out
     assert "no sample of the test thread" not in out
 
 
+@pytest.mark.parametrize("stalls", [False, True])
 def test_a_test_past_its_limit_says_that_steps_were_not_checked(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, stalls: bool
 ):
-    test = """
+    pytester.makepyfile(host=_HOST)
+    test = f"""
         import time
         import pyfect as fx
+        from host import the_host
         from pyfect import testing
 
         @testing.effect(timeout="300 millis")
         def test_blocks():
+            the_host(stalls={stalls})
             yield from fx.sync(lambda: time.sleep(1))
         """
     out = _inner(pytester, monkeypatch, "_stalls", test)
+    assert "process stalled" in out or not stalls, out
     assert "finished, but blocked past its 0.3 s limit" in out, out
     assert _NO_SAMPLES in out
     assert "every step ran under the stall threshold" not in out
