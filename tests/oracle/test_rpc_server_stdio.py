@@ -16,6 +16,7 @@ from pyfect import schema as S
 from pyfect.deferred import Deferred
 from pyfect.exit import Failure, Success
 from pyfect.exit import succeed as succeed_exit
+from pyfect.platform_error import system_error
 from pyfect.queue import Queue
 from pyfect.rpc import RpcGroup, make
 from pyfect.rpc import serialization as rs
@@ -208,6 +209,29 @@ def test_should_shut_down_unsuccessfully_when_stdio_writing_defects():
     terminated = yield from server.await_exit().timeout("1 second").fork()
     yield from testing.adjust("1 second")
     assert default_teardown((yield from terminated.join())) != 0
+
+
+@testing.effect
+def test_should_shut_down_unsuccessfully_when_stdio_writing_fails():
+    """RpcServer / should shut down unsuccessfully when STDIO writing fails (Effect main, #12145)
+
+    The input stays open, and the failure is logged to standard error, as its changeset says."""
+    write_started = Deferred[None]()
+    error = system_error("WriteZero", module="Stdio", method="stdout")
+
+    def stdout(*, end_on_done: bool = False) -> Any:
+        return sink.for_each(
+            lambda _: write_started.succeed(None).flat_map(lambda _: effect.fail(error))
+        )
+
+    stdio = layer_test(stdin=stream.make(b'{"_tag":"Ping"}\n').concat(stream.never), stdout=stdout)
+    server = yield from _server(Empty, None, stdio).launch().fork_scoped()
+    yield from write_started.wait()
+    terminated = yield from server.await_exit().timeout("1 second").fork()
+    yield from testing.adjust("1 second")
+    assert default_teardown((yield from terminated.join())) == 1
+    logged = yield from testing.error_lines
+    assert "WriteZero: Stdio.stdout" in "\n".join(map(str, logged))
 
 
 @testing.effect

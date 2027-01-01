@@ -2,7 +2,8 @@
 ``makeProtocolStdio``). One client, id 0: its messages come from ``Stdio.stdin``
 and its responses go to ``Stdio.stdout``. The end of input ends the client; once
 its requests are answered and written the fiber that made the protocol (a
-``.launch()``) is interrupted, so the program ends."""
+``.launch()``) is interrupted, so the program ends. It ends too when a response
+cannot be written."""
 
 from __future__ import annotations
 
@@ -10,13 +11,14 @@ from typing import Any, Literal, Never, cast
 
 from pyfect._core import Effect
 from pyfect._fiber import Fiber
+from pyfect.cause import Cause
 from pyfect.context import Context
-from pyfect.effect import current_fiber, gen, succeed, void
+from pyfect.effect import current_fiber, gen, provide_service, succeed, void
 from pyfect.errors import Done
-from pyfect.exit import Exit, Failure, Success
+from pyfect.exit import Exit, Success
 from pyfect.layer import Layer
 from pyfect.layer import effect as layer_effect
-from pyfect.logger import log_error
+from pyfect.logger import LogToStderr, log_error
 from pyfect.queue import Queue
 from pyfect.rpc._received import TooLarge, Undecodable
 from pyfect.rpc._receiver import Receiver
@@ -114,7 +116,9 @@ def make_protocol_stdio(
                 yield from fork_scoped(
                     from_queue(output)
                     .run(stdio.stdout())
-                    .retry(spaced(_RETRY_EVERY))
+                    # Not retried, as the response that failed has left the queue already.
+                    # Writers waiting for room are let go, or they would hold up the end.
+                    .ensuring(output.shutdown())
                     .on_exit(lambda exit: _end_server(fiber, exit))
                 )
 
@@ -137,12 +141,20 @@ def make_protocol_stdio(
 
 def _end_server(server: Fiber[Any, Any], output: Exit[Any, Any]) -> Effect[None]:
     """Ends the server once its output stops: with exit code 0 once the output has drained,
-    with a plain interruption (130) after a failed write, and not at all when the output was
-    interrupted, as the server is ending already."""
-    if isinstance(output, Failure) and output.cause.has_interrupts_only:
-        return void
-    done = Context.make(InterruptExitCode, 0) if isinstance(output, Success) else None
-    return server.interrupt_as(None, done).fork_daemon(start_immediately=True).as_void()
+    as ``end_failed`` after a failed write, and not at all when the output was interrupted,
+    as the server is ending already."""
+    if isinstance(output, Success):
+        done = server.interrupt_as(None, Context.make(InterruptExitCode, 0))
+        return done.fork_daemon(start_immediately=True).as_void()
+    return void if output.cause.has_interrupts_only else end_failed(server, output.cause)
+
+
+def end_failed(server: Fiber[Any, Any], cause: Cause[object]) -> Effect[None]:
+    """Interrupts a server that failed, with exit code 1. The interruption would hide why, so
+    that is logged first, to standard error."""
+    ended = server.interrupt_as(None, Context.make(InterruptExitCode, 1))
+    logged = log_error(cause).pipe(provide_service(LogToStderr, True))
+    return logged.ensuring(ended).fork_daemon(start_immediately=True).as_void()
 
 
 layer_protocol_stdio: Layer[ServerProtocol, Never, Stdio | RpcSerialization] = layer_effect(
@@ -152,7 +164,8 @@ layer_protocol_stdio: Layer[ServerProtocol, Never, Stdio | RpcSerialization] = l
 standard input and responses written to standard output. Once input has
 ended and the last response is written, it interrupts the fiber that built
 it, as Effect's ``layerProtocolStdio`` does, so a launched server under
-``run_main`` exits 130."""
+``run_main`` exits 0. A response that cannot be written is logged to standard
+error and ends it with exit code 1."""
 
 
 def layer_protocol_stdio_with(

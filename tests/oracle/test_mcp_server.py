@@ -51,6 +51,7 @@ from pyfect.http import request as R
 from pyfect.http import url
 from pyfect.http.client import HttpClientService
 from pyfect.http.response import HttpClientResponse
+from pyfect.platform_error import PlatformError, system_error
 from pyfect.queue import Queue
 from pyfect.rpc.serialization import DEFAULT_MAX_BUFFER_SIZE
 from pyfect.run import default_teardown
@@ -1528,6 +1529,76 @@ def test_a_dead_stdio_writer_ends_the_server():
     for _ in range(100):
         yield from fx.yield_now()
     assert fiber.poll_unsafe() is not None
+
+
+def _stdio_writing(
+    write: Callable[[object], fx.Effect[None, PlatformError]], *lines: dict[str, Any]
+) -> fx.layer.Layer[stdio.Stdio]:
+    """Standard input of ``lines``, left open, and an output ``write`` is given."""
+
+    def output(*, end_on_done: bool = False) -> stdio.Output:
+        return cast("stdio.Output", sink.for_each(write))
+
+    return stdio.layer_test(
+        stdin=stream.make(b"".join(map(_line, lines))).concat(stream.never), stdout=output
+    )
+
+
+_STDOUT_FAILED = system_error("WriteZero", module="Stdio", method="stdout")
+
+
+@testing.effect
+def test_should_fail_run_stdio_with_the_stdout_error_when_replies_are_blocked():
+    """McpServer / stdio / stdio sessions / should fail runStdio with the stdout error when replies are blocked (Effect main, #12145)"""  # noqa: E501
+    write_started = Deferred[None]()
+    written = Deferred[None, PlatformError]()
+
+    def write(_: object) -> fx.Effect[None, PlatformError]:
+        return write_started.succeed(None).and_then(written.wait())
+
+    # More replies than the output queue can hold.
+    pings = [{"jsonrpc": "2.0", "id": id, "method": "ping"} for id in range(2, 22)]
+    io = _stdio_writing(write, _INITIALIZE_2025_06_18, *pings)
+    served = M.run_stdio(name="s", version="1", protocols=[P.v2025_06_18]).pipe(
+        fx.provide_service(M.McpServer, (yield from M.make()))
+    )
+    session = yield from served.pipe(fx.provide(io)).fork_scoped()
+    yield from write_started.wait()
+    for _ in range(50):
+        yield from fx.yield_now()
+    yield from written.fail(_STDOUT_FAILED)
+    assert (yield from session.join().flip()) is _STDOUT_FAILED
+
+
+def _failing_write(_: object) -> fx.Effect[None, PlatformError]:
+    return fx.fail(_STDOUT_FAILED)
+
+
+@pytest.mark.parametrize(
+    ("io", "why"),
+    [
+        (_stdio_writing(_failing_write, _INITIALIZE_2025_06_18), "WriteZero: Stdio.stdout"),
+        (
+            stdio.layer_test(
+                stdin=stream.fail(system_error("Unknown", module="Stdio", method="stdin"))
+            ),
+            "Unknown: Stdio.stdin",
+        ),
+    ],
+    ids=["stdout", "stdin"],
+)
+@testing.effect
+def test_layer_stdio_logs_why_its_input_or_output_failed_and_exits_1(
+    io: fx.layer.Layer[stdio.Stdio], why: str
+):
+    """Not an Effect title: the changeset of #12145 says so of stdout. The interruption that
+    ends the launched layer would hide why it ended."""
+    served = M.layer_stdio(name="s", version="1", protocols=[P.v2025_06_18]).pipe(
+        fx.layer.provide(io)
+    )
+    server = yield from served.launch().fork_scoped()
+    assert default_teardown((yield from server.await_exit())) == 1
+    assert why in "\n".join(map(str, (yield from testing.error_lines)))
 
 
 @testing.effect

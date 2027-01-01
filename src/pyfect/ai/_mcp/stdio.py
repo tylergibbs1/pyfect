@@ -111,6 +111,8 @@ def serve(
             .filter(lambda line: not liveness.dropped(line[1]))
             .map(lambda line: line[0])
             .run(io.stdout())
+            # Writers waiting for room are let go, or they would wait for good.
+            .ensuring(lines.shutdown())
             .fork()
         )
         server.connect(connection)

@@ -45,7 +45,8 @@ Effect's (`max_frame_size=` [limits a frame](#security-defaults) it reads, 16 Mi
 `rpc_server.layer_protocol_stdio` serves a group over standard input and output, for a
 program another one starts: `rpc_server.layer(Group)` over it, launched, ends once input has
 ended and the last response is written. As in Effect, the end interrupts the fiber that built
-the layer, so under `run_main` the program exits with status 130, not 0.
+the layer, and under `run_main` the program exits 0. A response that can't be written ends it
+too: the failure is logged to standard error and the program exits 1.
 `layer_protocol_stdio_with(on_stdin_end="interrupt")` (or `make_protocol_stdio`) stops at the
 end of input without answering the requests in flight: it writes what is queued and
 interrupts them. The default, `"drain"`, answers them first.

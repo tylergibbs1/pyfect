@@ -141,7 +141,7 @@
   },
   "mcp": {
     "date": "2027-01-01",
-    "sha256": "923f8433e0206310e3aad70129ed40bd3cc3ea59a63331f3c9c202dd707d00d6"
+    "sha256": "60edc24b1070c0aff18e995a4ead268bb6a151489d18839bcfd8a6d7375408f0"
   },
   "models": {
     "date": "2026-11-14",
@@ -193,7 +193,7 @@
   },
   "rpc": {
     "date": "2027-01-01",
-    "sha256": "c977d044c3fb46b37bfa2be6292833f3652ec021c5a4fe267de719b2709ec184"
+    "sha256": "aabb57aeb4411c6216df5946ddd4b1cee4448f5e4b08622d60bceaad71456d9c"
   },
   "schedules": {
     "date": "2026-11-25",

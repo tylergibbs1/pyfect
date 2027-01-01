@@ -86,11 +86,13 @@ from pyfect.context import Context
 from pyfect.duration import Input as DurationInput
 from pyfect.effect import current_fiber, fail, gen, succeed
 from pyfect.errors import IllegalArgumentError
+from pyfect.exit import Exit, Failure
 from pyfect.http.router import HttpRouter
 from pyfect.layer import Layer, effect_discard, provide, provide_merge
 from pyfect.layer import effect as layer_effect
 from pyfect.platform_error import PlatformError
 from pyfect.rpc.server import OnStdinEnd, ServerProtocol
+from pyfect.rpc.server._stdio import end_failed
 from pyfect.schema import Codec
 from pyfect.stdio import Stdio
 
@@ -205,8 +207,9 @@ def layer_stdio[RE = Never, RR = Never](
     """``run_stdio`` in the background of a layer providing the
     ``McpServer``. As in Effect, the fiber that built the layer is interrupted
     when the server ends: ``.launch()`` ends at the end of input, and
-    ``run_main`` exits 130. ``registrations`` are built before the server
-    starts. ``on_stdin_end`` is ``run_stdio``'s."""
+    ``run_main`` exits 130. When standard input or output fails, that is
+    logged to standard error and the exit code is 1. ``registrations``
+    are built before the server starts. ``on_stdin_end`` is ``run_stdio``'s."""
     _require_registrations(registrations)
     running = run_stdio(
         name=name,
@@ -227,8 +230,13 @@ def layer_stdio[RE = Never, RR = Never](
         yield from make_registry(protocols)
         yield from _cache_hints.parse(cache_hints)
         builder = yield from current_fiber()
-        ended = builder.interrupt().fork_daemon(start_immediately=True).as_void()
-        yield from running.ignore().ensuring(ended).fork_scoped()
+
+        def ended(session: Exit[None, object]) -> Effect[None]:
+            if isinstance(session, Failure) and not session.cause.has_interrupts_only:
+                return end_failed(builder, session.cause)
+            return builder.interrupt().fork_daemon(start_immediately=True).as_void()
+
+        yield from running.on_exit(ended).ignore().fork_scoped()
 
     return _serving(started, registrations)
 
