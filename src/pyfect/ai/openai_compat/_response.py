@@ -84,7 +84,19 @@ def _cache_write(details: object) -> int | float | None:
     return None
 
 
-def usage(raw: W.Usage | None) -> dict[str, Any]:
+def _output_tokens(raw: W.Usage, reasoning: float) -> int | float:
+    """Every output token. ``completion_tokens`` should hold the reasoning
+    tokens, but some providers (xAI) report them apart, which only
+    ``total_tokens`` tells when there are fewer of them than of the others."""
+    completion = raw["completion_tokens"]
+    apart = completion + reasoning
+    reported = raw["total_tokens"] - raw["prompt_tokens"]
+    if reasoning <= completion:
+        return apart if reported == apart else completion
+    return reported if reported >= reasoning else apart
+
+
+def encoded_usage(raw: W.Usage | None) -> dict[str, Any]:
     if raw is None:
         return {"inputTokens": {}, "outputTokens": {}}
     details: dict[str, Any] = {**raw}
@@ -92,7 +104,7 @@ def usage(raw: W.Usage | None) -> dict[str, Any]:
     cached = _detail_number(prompt_details, "cached_tokens") or 0
     cache_write = _cache_write(prompt_details)
     reasoning = _detail_number(details.get("completion_tokens_details"), "reasoning_tokens") or 0
-    prompt, completion = raw["prompt_tokens"], raw["completion_tokens"]
+    prompt, output = raw["prompt_tokens"], _output_tokens(raw, reasoning)
     input_tokens: dict[str, Any] = {
         "uncached": prompt - cached - (cache_write or 0),
         "total": prompt,
@@ -103,8 +115,8 @@ def usage(raw: W.Usage | None) -> dict[str, Any]:
     return {
         "inputTokens": input_tokens,
         "outputTokens": {
-            "total": completion,
-            "text": completion - reasoning,
+            "total": output,
+            "text": output - reasoning,
             "reasoning": reasoning,
         },
     }
@@ -192,7 +204,7 @@ def _make_response(
         {
             "type": "finish",
             "reason": resolve_finish_reason(reason, has_tool_calls, bool(refusal)),
-            "usage": usage(completion.get("usage")),
+            "usage": encoded_usage(completion.get("usage")),
             "response": P.response_details(response),
             **_finish_metadata(completion.get("service_tier"), refusal),
         }
@@ -293,7 +305,7 @@ class _Stream:
             {
                 "type": "finish",
                 "reason": "error" if self.failed else reason,
-                "usage": usage(self.usage),
+                "usage": encoded_usage(self.usage),
                 "response": P.response_details(self.response),
                 **_finish_metadata(self.service_tier, self.refusal),
             }

@@ -29,6 +29,7 @@ from pyfect.ai.openai_compat import language_model as olm
 from pyfect.http.url import Url
 from pyfect.layer import Layer
 from pyfect.redacted import make as redact
+from pyfect.tracer import NativeSpan
 
 from ._ai_http import (
     MockHttp,
@@ -36,6 +37,7 @@ from ._ai_http import (
     json_response,
     mock_json,
     mock_sse,
+    recording_tracer,
     sse_response,
     unexpected,
 )
@@ -413,6 +415,50 @@ def test_usage_without_cache_writes(details: dict[str, object]):
     assert finish.usage.input_tokens == R.InputTokens(
         uncached=100 - cached, total=100, cache_read=cached
     )
+
+
+def _reasoning_usage(prompt: int, text: int, total: int, reasoning: int) -> dict[str, Any]:
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": text,
+        "total_tokens": total,
+        "completion_tokens_details": {"reasoning_tokens": reasoning},
+    }
+
+
+def _sent_output_tokens(spans: Sequence[NativeSpan]) -> list[object]:
+    key = "gen_ai.usage.output_tokens"
+    return [span.attributes[key] for span in spans if key in span.attributes]
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        pytest.param(
+            _reasoning_usage(32, 9, 135, 94), (103, 9, 94), id="xAI, more reasoning than text"
+        ),
+        pytest.param(
+            _reasoning_usage(32, 200, 326, 94), (294, 200, 94), id="xAI, less reasoning than text"
+        ),
+        pytest.param(_reasoning_usage(32, 9, 41, 94), (103, 9, 94), id="left out of the total"),
+        pytest.param(
+            _reasoning_usage(951, 6000, 6952, 6001), (6001, 0, 6001), id="completion one too low"
+        ),
+        pytest.param(_reasoning_usage(32, 94, 126, 94), (94, 0, 94), id="only reasoning"),
+        pytest.param(_reasoning_usage(32, 200, 232, 94), (200, 106, 94), id="OpenAI"),
+    ],
+)
+@testing.effect
+def test_output_tokens_with_separate_reasoning(
+    usage: dict[str, Any], expected: tuple[int, int, int]
+):
+    """generateText / counts output tokens when reasoning tokens are reported separately"""
+    tracer, spans = recording_tracer()
+    result = yield from _provided(
+        lm.generate_text("hello"), mock_json(completion(usage=usage)), "grok-4"
+    ).with_tracer(tracer)
+    assert result.usage.output_tokens == R.OutputTokens(*expected)
+    assert _sent_output_tokens(spans) == [expected[0]]
 
 
 @testing.effect
@@ -1345,6 +1391,22 @@ def test_stream_closes_reasoning():
         "reasoning-end",
         "finish",
     ]
+
+
+@testing.effect
+def test_stream_output_tokens_with_separate_reasoning():
+    """streamText / counts streamed output tokens when reasoning tokens are reported separately"""
+    usage = _reasoning_usage(32, 9, 135, 94)
+    events = [
+        chunk("chatcmpl_stream_reasoning", {"content": "Hi"}, "stop", usage=usage),
+        "[DONE]",
+    ]
+    tracer, spans = recording_tracer()
+    parts = yield from _provided(
+        lm.stream_text("hello").run_collect(), mock_sse(events), "grok-4"
+    ).with_tracer(tracer)
+    assert _first(parts, R.FinishPart).usage.output_tokens == R.OutputTokens(103, 9, 94)
+    assert _sent_output_tokens(spans) == [103]
 
 
 # config --------------------------------------------------------------------------------

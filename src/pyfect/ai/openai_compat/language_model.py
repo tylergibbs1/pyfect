@@ -31,7 +31,12 @@ from pyfect.ai.ai_error import AiError
 from pyfect.ai.openai_compat import _schema as W
 from pyfect.ai.openai_compat._prompt import KEY, prepare_messages
 from pyfect.ai.openai_compat._request import chat_request
-from pyfect.ai.openai_compat._response import Part, make_response, make_stream_response
+from pyfect.ai.openai_compat._response import (
+    Part,
+    encoded_usage,
+    make_response,
+    make_stream_response,
+)
 from pyfect.ai.openai_compat.client import OpenAiClient
 from pyfect.ai.openai_compat.client import Service as ClientService
 from pyfect.ai.openai_compat.telemetry import add_gen_ai_annotations
@@ -128,7 +133,7 @@ def _annotate_response(span: Span | None, completion: W.ChatCompletion) -> None:
         return
     choices = completion["choices"]
     finish = choices[0].get("finish_reason") if choices else None
-    usage = completion.get("usage")
+    usage = encoded_usage(completion.get("usage"))
     add_gen_ai_annotations(
         span,
         {
@@ -138,8 +143,8 @@ def _annotate_response(span: Span | None, completion: W.ChatCompletion) -> None:
                 "finish_reasons": None if finish is None else [finish],
             },
             "usage": {
-                "input_tokens": None if usage is None else usage["prompt_tokens"],
-                "output_tokens": None if usage is None else usage["completion_tokens"],
+                "input_tokens": usage["inputTokens"].get("total"),
+                "output_tokens": usage["outputTokens"].get("total"),
             },
             "openai": {"response": {"service_tier": completion.get("service_tier")}},
         },
