@@ -17,6 +17,8 @@ from pyfect._js import SPACE
 
 @dataclass(frozen=True, slots=True)
 class LongOption:
+    """``--name``. ``raw`` is the option as typed, without any inline value."""
+
     name: str
     raw: str
     value: str | None = None
@@ -25,7 +27,8 @@ class LongOption:
 @dataclass(frozen=True, slots=True)
 class ShortOption:
     """``-x``, or a cluster (``-abc``) while ``flag`` has more than one character: only the
-    parser knows the flags, so whether it is a cluster or a mistyped option."""
+    parser knows the flags, so whether it is a cluster or a mistyped option. ``raw`` is the
+    option as typed, without any inline value."""
 
     flag: str
     raw: str
@@ -68,13 +71,13 @@ def format_token(token: Token) -> str:
     match token:
         case Value(value=value):
             return value
-        case LongOption(raw=raw):
-            return raw
+        case LongOption(raw=raw, value=value):
+            written = raw
         case ShortOption(flag=flag, raw=raw, value=value):
             # A numeric alias needs the long syntax, or it reads as a negative number.
             numeric = not token.is_cluster and _NEGATIVE_NUMBER.fullmatch(raw)
             written = f"--{flag}" if numeric else raw
-            return written if value is None else f"{written}={value}"
+    return written if value is None else f"{written}={value}"
 
 
 def lex(argv: Sequence[str]) -> LexResult:
@@ -102,4 +105,4 @@ def _lex_token(arg: str) -> Token:
     ):
         return Value(arg)
     value = rest if equals else None
-    return LongOption(name, arg, value) if long else ShortOption(name, option, value)
+    return LongOption(name, option, value) if long else ShortOption(name, option, value)

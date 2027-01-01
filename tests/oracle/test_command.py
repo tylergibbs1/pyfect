@@ -1981,14 +1981,24 @@ class _Open(Config):
 
 
 @testing.effect
-def test_should_reject_explicit_values_for_canonical_negated_flags(env: Services[Any]):
+def test_should_reject_explicit_values_for_negated_flags(env: Services[Any]):
     """should reject explicit values for canonical negated flags"""
+
+    class Tool(_Open):
+        validate = Flag.boolean("validate").with_negation("skip-validate")
+
     invoked: list[bool] = []
-    run = runner(command.make("tool", _Open, lambda _: fx.sync(lambda: invoked.append(True))))
+    run = runner(command.make("tool", Tool, lambda _: fx.sync(lambda: invoked.append(True))))
     yield from ignore_help(run(["--no-open", "false"]))
     yield from ignore_help(run(["--no-open=true"]))
+    yield from ignore_help(run(["--no-open=false"]))
+    yield from ignore_help(run(["--skip-validate=true"]))
     assert invoked == []
-    assert "use --no-open by itself to set --open to false" in (yield from error_text())
+    stderr = yield from testing.error_lines
+    assert len(stderr) == 4
+    for line in stderr[:3]:
+        assert "use --no-open by itself to set --open to false" in str(line)
+    assert "use --skip-validate by itself to set --validate to false" in str(stderr[3])
 
 
 @testing.effect

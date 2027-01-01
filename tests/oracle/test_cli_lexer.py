@@ -10,9 +10,7 @@ from pyfect.cli._lexer import LongOption, ShortOption, Token, Value, format_toke
 
 def test_preserves_every_equals_sign_in_a_long_options_inline_value():
     """preserves every equals sign in a long option's inline value"""
-    assert lex(["--query=left=right"]).tokens == (
-        LongOption("query", "--query=left=right", "left=right"),
-    )
+    assert lex(["--query=left=right"]).tokens == (LongOption("query", "--query", "left=right"),)
 
 
 def test_lexes_negative_numbers_as_values():
@@ -37,7 +35,7 @@ def test_lexes_text_with_whitespace_before_any_equals_sign_as_a_value():
         Value("- item"),
         Value("-- item"),
         Value("-a\nb=c"),
-        LongOption("text", "--text=- item", "- item"),
+        LongOption("text", "--text", "- item"),
         ShortOption("t", "-t", "- item"),
     )
 
