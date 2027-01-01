@@ -17,6 +17,7 @@ from pyfect._concurrency import Concurrency
 from pyfect._core import Effect, _Gen, _Succeed
 from pyfect._fiber import Fiber
 from pyfect.cause import Cause
+from pyfect.channel._loop import as_own_op
 from pyfect.channel._sinks import make_pubsub
 from pyfect.duration import Input as DurationInput
 from pyfect.effect import provide_service
@@ -46,12 +47,13 @@ def partition_queue(
     def body() -> Generator[AnyEffect, Any, tuple[Queue[Any, Any], Queue[Any, Any]]]:
         scope = yield Scope()
         pull = yield self._channel.to_pull_scoped(scope)
+        next_chunk = as_own_op(pull)
         passes: Queue[Any, Any] = Queue(bound)
         fails: Queue[Any, Any] = Queue(bound)
 
         def feed() -> Generator[AnyEffect, Any]:
             while True:
-                chunk = yield pull
+                chunk = yield next_chunk
                 passed: list[Any] = []
                 failed: list[Any] = []
                 for item in chunk:

@@ -1,6 +1,7 @@
 """Ports of Effect's ``Stream.test.ts``: the ``filtering``, ``taking``,
 ``dropping``, ``scanning``, ``sliding``, ``split``, ``intersperse``,
-``when`` and ``zipWithNext`` sections and the two ``rechunk`` titles.
+``when``, ``zipWithNext`` and ``changesWithEffect`` sections and the two
+``rechunk`` titles.
 
 Each test's docstring is the Effect test title. Effect's inclusive
 ``Stream.range(a, b)`` is ``stream.range(a, b)``, chunks and
@@ -24,6 +25,7 @@ Adapted, with the reason:
 
 import itertools
 import random
+import weakref
 from typing import Any
 
 import pytest
@@ -34,6 +36,8 @@ import pyfect as fx
 from pyfect import stream, testing
 from pyfect.option import Some
 from pyfect.result import Err, Ok
+
+from ._garbage import collected
 
 # --- filtering ------------------------------------------------------------------
 
@@ -857,3 +861,50 @@ def test_flatten_iterable_does_not_open_the_next_iterator_until_requested():
     """does not open the next iterator until requested"""
     iterables: stream.Stream[Any] = stream.make({1}, _Unused())
     assert (yield from iterables.flatten_iterable().take(1).run_collect()) == [1]
+
+
+# --- changesWithEffect ------------------------------------------------------------
+
+
+class _Element:
+    def __init__(self, id: int) -> None:
+        self.id = id
+
+
+@testing.effect
+def test_changes_with_effect_does_not_retain_skipped_elements_before_the_next_emit():
+    """does not retain skipped elements before the next emit"""
+    references: list[weakref.ref[_Element]] = []
+    freed: list[bool] = []
+
+    def same(current: _Element, last: _Element) -> fx.Effect[bool]:
+        if current.id < 10:
+            references.append(weakref.ref(current))
+            return fx.succeed(True)
+        return collected(references).map(freed.append).as_(current.id == last.id)
+
+    elements = stream.range(0, 10).rechunk(1).map(_Element)
+    result = yield from elements.changes_with_effect(same).run_collect()
+    assert [element.id for element in result] == [0, 10]
+    assert len(references) == 9
+    assert freed == [True]
+
+
+@testing.effect
+def test_changes_with_effect_can_be_interrupted_while_skipping_from_a_synchronous_pull():
+    """can be interrupted while skipping elements from a synchronous pull"""
+    calls = 0
+
+    def same(_current: int, _last: int) -> fx.Effect[bool]:
+        nonlocal calls
+        calls += 1
+        # Stops skipping in the end, so a loop that never yields fails instead of hanging.
+        return fx.succeed(calls < 10_000)
+
+    ones = stream.from_pull(fx.succeed(fx.succeed((1,))))
+    fiber = yield from ones.changes_with_effect(same).take(2).run_drain().fork()
+    yield from fx.yield_now()
+    yield from fiber.interrupt()
+    ex = yield from fiber.await_exit()
+    assert isinstance(ex, fx.Failure)
+    assert ex.cause.has_interrupts

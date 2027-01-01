@@ -9,7 +9,6 @@ those ports hold the fiber's resumes on a ``TaskQueue`` scheduler or sweep
 ``MaxOpsBeforeYield``, which places a yield at every step.
 """
 
-import gc
 import weakref
 from collections.abc import Callable
 from typing import Any, Never
@@ -20,6 +19,7 @@ import pyfect as fx
 from pyfect import schedule, testing
 from pyfect.pool import PoolItem, PoolStats, Strategy
 
+from ._garbage import collected as _collected
 from ._task_queue import TaskQueue
 
 
@@ -1222,28 +1222,6 @@ def test_admits_one_waiter_per_released_lease():
 
 class _Resource:
     """A weakly referenceable resource."""
-
-
-def _collected(references: list[weakref.ref[Any]]) -> fx.Effect[bool]:
-    """Whether every referent is gone, collecting across scheduler turns as
-    Effect's ``collectGarbage`` collects across jobs (up to 8): a turn's tasks
-    stay referenced until it ends. It stops once they are gone: late in a full
-    run a collection walks about 800k objects (0.26 s on CPython 3.14.4 here,
-    slower on a CI runner), and 8 of them timed these tests out on Linux CI."""
-
-    def gone() -> bool:
-        return all(reference() is None for reference in references)
-
-    @fx.gen
-    def body():
-        for _ in range(8):
-            yield from fx.yield_now()
-            gc.collect()
-            if gone():
-                return True
-        return False
-
-    return body
 
 
 @testing.effect

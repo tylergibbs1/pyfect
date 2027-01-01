@@ -13,6 +13,7 @@ from collections.abc import Callable, Generator
 from typing import Any, Never, TypeIs, overload
 
 from pyfect._core import Effect, _Gen, _Succeed, _Sync
+from pyfect.channel._loop import as_own_op
 from pyfect.option import Option, Some
 from pyfect.pull import catch_done
 from pyfect.scope import CloseableScope
@@ -42,11 +43,12 @@ def fold[S, In, E = Never, R = Never](
 
     def transform(upstream: Upstream[In], _scope: CloseableScope) -> AnyEffect:
         state = initial()
+        next_chunk = as_own_op(upstream)
 
         def body() -> Generator[AnyEffect, Any, End[S, In]]:
             nonlocal state
             while True:
-                chunk = yield upstream
+                chunk = yield next_chunk
                 for i, item in enumerate(chunk):
                     state = yield f(state, item)
                     if not cont(state):

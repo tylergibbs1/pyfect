@@ -12,6 +12,7 @@ from typing import Any
 from pyfect._core import Effect, _FlatMap, _Gen, _Succeed, _Suspend
 from pyfect.channel import transform_pull
 from pyfect.channel._base import end_with
+from pyfect.channel._loop import as_own_op
 from pyfect.result import Ok, Result
 from pyfect.stream._base import AnyStream
 from pyfect.stream._mapping import map_array_effect, map_chunks
@@ -299,11 +300,12 @@ class _DropWhile:
 def drop_while_effect(self: AnyStream, predicate: Callable[[Any], AnyEffect]) -> AnyStream_:
     def build(pull: AnyEffect) -> AnyEffect:
         dropping = True
+        next_chunk = as_own_op(pull)
 
         def body() -> Generator[AnyEffect, Any, Chunk]:
             nonlocal dropping
             while True:
-                chunk: Chunk = yield pull
+                chunk: Chunk = yield next_chunk
                 for index, item in enumerate(chunk):
                     if (yield predicate(item)):
                         continue
@@ -340,10 +342,11 @@ def changes_with(self: AnyStream, f: Callable[[Any, Any], bool]) -> AnyStream_:
 def changes_with_effect(self: AnyStream, f: Callable[[Any, Any], AnyEffect]) -> AnyStream_:
     def build(pull: AnyEffect) -> AnyEffect:
         last: list[Any] = []
+        next_chunk = as_own_op(pull)
 
         def body() -> Generator[AnyEffect, Any, Chunk]:
             while True:
-                chunk: Chunk = yield pull
+                chunk: Chunk = yield next_chunk
                 out: list[Any] = []
                 for item in chunk:
                     if last and (yield f(item, last[0])):

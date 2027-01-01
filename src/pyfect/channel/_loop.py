@@ -1,7 +1,8 @@
 """The two primitives that keep pull loops fast: a loop that pulls until
-the pull fails, and a pull reading a Python iterator.
+the pull fails, and a pull reading a Python iterator. ``as_own_op`` is for
+the loops written as generators.
 
-Both run on the fiber's explicit stack, so a loop over millions of items
+Both primitives run on the fiber's explicit stack, so a loop over millions of items
 never grows Python's stack. A pull is two ops, as Effect's ``suspend`` that
 returns ``succeed(item)`` or ``Cause.done(...)``, itself an op there.
 """
@@ -13,13 +14,20 @@ from collections.abc import Callable, Generator, Iterator
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Never, final
 
-from pyfect._core import Effect, Step, _FromExit, _Succeed
+from pyfect._core import Effect, Step, _FromExit, _Succeed, _Suspend
 from pyfect.cause import Cause, Fail
 from pyfect.errors import Done
 from pyfect.exit import Failure
 
 if TYPE_CHECKING:
     from pyfect._fiber import Fiber
+
+
+def as_own_op[A, E, R](pull: Effect[A, E, R]) -> Effect[A, E, R]:
+    """``pull`` for a generator that pulls in a loop. A generator takes a yielded success back in
+    the same op, so a loop that writes nothing and pulls a plain success would never reach the
+    step budget: it could not be interrupted, and nothing else would run on its thread."""
+    return _Suspend(lambda: pull)
 
 
 @final
