@@ -21,6 +21,7 @@ from pyfect._core import (
     uninterruptible_mask,
 )
 from pyfect._fiber import Fiber
+from pyfect._fiber_all import interrupt_for_close_by
 from pyfect._unsubscripted import Unsubscripted
 from pyfect.context import Context
 from pyfect.deferred import Deferred
@@ -85,20 +86,24 @@ class ResourceMap[K: Hashable = Unsubscripted, A = Unsubscripted, E = Unsubscrip
         return _WithFiber(body)
 
     def _close(self, ex: Exit[Any, Any]) -> Effect[None]:
-        def body() -> Effect[None]:
+        def body(closing: Fiber[Any, Any]) -> Effect[None]:
             self._closed = True
             entries = list(self._entries.items())
             self._entries.clear()
 
             def close(entry: _Entry[A, E]) -> Effect[object]:
-                interrupting = _Succeed(None) if entry.fiber is None else entry.fiber.interrupt()
+                interrupting = (
+                    _Succeed(None)
+                    if entry.fiber is None
+                    else interrupt_for_close_by(closing, entry.fiber)
+                )
                 return interrupting.and_then(entry.scope.close(ex)).exit()
 
             return for_each(
                 [entry for _, entry in entries], close, concurrency="unbounded"
             ).as_void()
 
-        return _Suspend(body)
+        return _WithFiber(body)
 
     def get_unsafe(self, key: K) -> A | None:
         """The resolved value under ``key``, while its entry is attached and

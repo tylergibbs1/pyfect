@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from typing import Never
 
 from pyfect._core import Effect, Restore, _Succeed, _Suspend, uninterruptible_mask
+from pyfect._fiber_all import interrupt_for_close
 from pyfect.clock import sleep
 from pyfect.duration import Input as DurationInput
 from pyfect.logger._model import Logger, Options
@@ -39,7 +40,9 @@ def batched[O](
                 timer.fork_daemon()
                 .flat_map(
                     # Let a flush in progress finish, then flush what is left.
-                    lambda fiber: add_finalizer(lambda _: fiber.interrupt().and_then(flush_buffer))
+                    lambda fiber: add_finalizer(
+                        lambda _: interrupt_for_close(fiber).and_then(flush_buffer)
+                    )
                 )
                 .as_(Logger(push))
             )

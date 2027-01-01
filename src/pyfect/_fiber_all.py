@@ -129,14 +129,15 @@ def interrupt_for_close(fiber: Fiber[Any, Any]) -> Effect[None]:
     """For the finalizer of what ``fiber`` works for: interrupt it and wait for it to end. A
     fiber that closes the scope itself would wait for its own end: it is only asked to stop,
     and does once the close is done."""
+    return _WithFiber(lambda closing: interrupt_for_close_by(closing, fiber))
 
-    def body(closing: Fiber[Any, Any]) -> Effect[None]:
-        if fiber is not closing:
-            return fiber.interrupt()
-        closing.interrupt_as_unsafe(closing.id)
-        return _Succeed(None)
 
-    return _WithFiber(body)
+def interrupt_for_close_by(closing: Fiber[Any, Any], fiber: Fiber[Any, Any]) -> Effect[None]:
+    """``interrupt_for_close`` run on another fiber than ``closing``, which waits for it."""
+    if fiber is not closing:
+        return fiber.interrupt()
+    closing.interrupt_as_unsafe(closing.id)
+    return _Succeed(None)
 
 
 def _interrupt_and_await(
