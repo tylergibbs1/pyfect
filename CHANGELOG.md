@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.7.13 (2027-01-01)
+
+### Fixed
+
+- Atoms: a change outside `atom.batch` rebuilds each atom that depends on it at most once, from new
+  values only. A label built from a price and from the tax on that price was first rebuilt from the new
+  price and the old tax, and its listeners were given that mix before the right value. Nor is an atom
+  rebuilt any more when what it reads through `with_equality` comes out equal, or when its only reader
+  stops reading it in the same change. A listener that writes an atom, or runs `atom.batch`, sees the
+  change in every derived atom as soon as that call returns, and two atoms that recover from a third
+  one's failure no longer make it try again without end
+  ([Effect-TS/effect#12410](https://github.com/Effect-TS/effect/pull/12410)).
+- `PubSub.shutdown` interrupts the publishes that are waiting for room, as its documentation says.
+  They returned `True`, though no subscriber could receive their messages. A fiber observer that
+  raises while `shutdown` interrupts the fibers that wait no longer leaves the others waiting
+  ([Effect-TS/effect#12343](https://github.com/Effect-TS/effect/pull/12343)).
+- `PubSub` and `Queue`: a take that makes room for a waiting `publish` or `offer` delivers what it took
+  even if the fiber it lets go on interrupts the taker at once; what it took was lost. A
+  `PubSub` `take_between` that had to wait also takes the other messages there are by then, up to its
+  maximum, where it returned as soon as it had its minimum
+  ([Effect-TS/effect#12344](https://github.com/Effect-TS/effect/pull/12344)).
+- `encoding.sse`: `decode`, `decode_schema` and `decode_data_schema` no longer drop the events that
+  follow a `retry:` line. They read on and fail with `Retry` when the text ends, with the latest
+  delay and, in `last_event_id`, the ID of the last finished event block. An error of the text's own
+  stream is reported as itself. `Parser` has a `last_event_id` property
+  ([Effect-TS/effect#12743](https://github.com/Effect-TS/effect/pull/12743)).
+
 ## 0.7.12 (2027-01-01)
 
 ### Fixed
