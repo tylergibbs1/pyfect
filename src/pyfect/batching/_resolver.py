@@ -468,7 +468,9 @@ class RequestResolver(Generic[Q_contra, E_co]):
         a batch here, and their outcomes are stored, kept for
         ``time_to_live`` (default: forever). A stored outcome that
         ``stale_while_revalidate`` calls stale answers its request at once
-        and the request runs again, to store the fresh outcome."""
+        and the request runs again, to store the fresh outcome. Requests fail
+        with the store's error when it cannot be read; outcomes it cannot
+        store are still delivered, and the failure is logged as a warning."""
         from pyfect.batching._persisted import persisted
 
         return persisted(self, store_id, time_to_live, stale_while_revalidate)

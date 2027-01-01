@@ -23,6 +23,9 @@ Adapted, with the reason:
   call forms; the body (the same as Effect's) runs as is.
 - "compares StructuralProto values when hashes collide": ``hash(-1) ==
   hash(-2)`` in CPython gives two requests with equal hashes.
+- "persisted logs ${operation} failures and delivers resolver results": only
+  the ``setMany`` case; a failed read still fails the requests (PARITY.md, until
+  0.8.0).
 - "persisted stores synchronous resolver failures": the resolver raises
   ``RuntimeError("backend defect")`` (a defect must be an exception), and
   the stored defect comes back as the same
@@ -36,7 +39,7 @@ Omitted, with the reason:
 # pyright: reportPrivateUsage=false
 
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
@@ -47,6 +50,7 @@ from pyfect import schema as S
 from pyfect._equal import equals
 from pyfect.batching import Entry
 from pyfect.duration import Input as DurationInput
+from pyfect.logger import Options
 from pyfect.persistence import PersistenceError, persistable, persistence
 
 # --- fixtures (Effect's module-level helpers) -----------------------------------
@@ -873,6 +877,56 @@ def test_persisted_propagates_failures_to_unfinished_requests():
         assert exits == [fx.Success("first"), exit.fail(error), exit.fail(error)]
 
     yield from fx.gen(body).pipe(fx.provide(persistence.layer_memory))
+
+
+@testing.effect
+def test_persisted_logs_set_many_failures_and_delivers_resolver_results():
+    """persisted logs ${operation} failures and delivers resolver results"""
+    error = PersistenceError(message="store unavailable")
+    logs: list[tuple[fx.LogLevel, tuple[object, ...], object]] = []
+    batches: list[int] = []
+
+    def record(options: Options) -> None:
+        logs.append((options.log_level, options.message, options.cause.squash()))
+
+    def set_many(_entries: object) -> fx.Effect[None, PersistenceError]:
+        return fx.fail(error)
+
+    def unwritable(
+        backing: persistence.BackingPersistenceService,
+    ) -> persistence.BackingPersistenceService:
+        return persistence.BackingPersistenceService(
+            lambda store_id: backing.make(store_id).map(
+                lambda store: replace(store, set_many=set_many)
+            )
+        )
+
+    def run_all(entries: Sequence[Entry[GetValue]]) -> fx.Effect[None]:
+        def go() -> None:
+            batches.append(len(entries))
+            for entry in entries:
+                entry.complete_unsafe(fx.Success(str(entry.request.id)))
+
+        return fx.sync(go)
+
+    def body():
+        persisted = yield from fx.RequestResolver(run_all).persisted(store_id="unavailable")
+        finished = yield from fx.Deferred[None].make()
+        observed = persisted.around(lambda _: fx.void, lambda _entries, _b: finished.succeed(None))
+        values = yield from fx.for_each(
+            [1, 2], lambda i: fx.request(GetValue(i), observed), concurrency="unbounded"
+        ).pipe(fx.provide(fx.logger.layer([fx.Logger.make(record)])))
+        assert values == ["1", "2"]
+        yield from finished.wait()
+        assert batches == [2]
+        message = "RequestResolver.persisted: store write failed"
+        assert logs == [(fx.LogLevel.WARN, (message,), error)]
+
+    backing = fx.layer.effect(
+        persistence.BackingPersistence, persistence.BackingPersistence().map(unwritable)
+    ).pipe(fx.provide(persistence.layer_backing_memory))
+    store = persistence.layer.pipe(fx.provide(backing))
+    yield from fx.gen(body).pipe(fx.provide(store))
 
 
 @dataclass(frozen=True)

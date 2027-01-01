@@ -13,6 +13,7 @@ from pyfect.batching._resolver import RequestResolver
 from pyfect.duration import Input as DurationInput
 from pyfect.effect import gen, void
 from pyfect.exit import Exit, Failure
+from pyfect.logger import LogLevel
 from pyfect.persistence.persistable import AnyPersistable
 from pyfect.persistence.persistence import Persistence, PersistenceStore
 from pyfect.scope import Scope
@@ -76,7 +77,11 @@ def _run_all[Q: AnyPersistable](
                 return void
 
             yield from _call_user(run_all, leftover, key).catch_cause(fail_unfinished)
-            yield from store.set_many(to_persist.items()).pipe(provide_context(context))
+            yield from (
+                store.set_many(to_persist.items())
+                .ignore(log=LogLevel.WARN, message="RequestResolver.persisted: store write failed")
+                .pipe(provide_context(context))
+            )
 
         return gen(body)
 
