@@ -1,9 +1,9 @@
 """Server-Sent Events: a parser, channels and an encoder (Effect's
 ``encoding/Sse``).
 
-``decode`` reads chunks of text and writes ``Event`` values; a ``retry:``
-directive fails it with ``Retry`` (after the events before it), so the
-caller can reconnect after ``Retry.duration``. ``encode`` writes events as
+``decode`` reads chunks of text and writes ``Event`` values. When the text
+ends after a ``retry:`` directive, it fails with ``Retry``, so the caller can
+reconnect after ``Retry.duration``. ``encode`` writes events as
 SSE text and ends with a ``retry:`` line when its upstream fails with
 ``Retry``. ``make_parser`` is the push parser both build on.
 
@@ -125,6 +125,7 @@ class Parser:
     ``make_parser``."""
 
     __slots__ = (
+        "_committed_event_id",
         "_data",
         "_data_size",
         "_discard_lf",
@@ -161,9 +162,16 @@ class Parser:
         self._pending_size = 0
         self._discard_lf = False  # the last line ended with ``\r``
         self._last_event_id: str | None = None
+        self._committed_event_id: str | None = None  # as of the last blank line
         self._event_name: str | None = None
         self._data: list[str] = []
         self._data_size = 0
+
+    @property
+    def last_event_id(self) -> str | None:
+        """The ID to resume from: the latest ``id:`` whose block a blank line
+        ended, even a block without data. Never one of an unfinished event."""
+        return self._committed_event_id
 
     def feed(self, chunk: str) -> SseError | None:
         """Parse ``chunk``. Returns an ``SseError`` (and resets) when the
@@ -217,6 +225,7 @@ class Parser:
             self._event_name = None
             self._data = []
             self._data_size = 0
+            self._committed_event_id = self._last_event_id
             if data or (self._dispatch_empty_named_events and name):
                 event = Event(event=name or "message", id=self._last_event_id, data=data[:-1])
                 self._on_parse(event)
@@ -255,9 +264,14 @@ def decode[E = Never, D = None](
     max_event_size: int = DEFAULT_MAX_EVENT_SIZE,
     dispatch_empty_named_events: bool = False,
 ) -> Channel[tuple[Event, ...], E | Retry | SseError, D, tuple[str, ...], E, D]:
-    """Parse chunks of SSE text into events (see ``make_parser``). A
-    ``retry:`` directive fails the channel with ``Retry``, and an oversized
-    event with ``SseError``, once the events before it are written."""
+    """Parse chunks of SSE text into events (see ``make_parser``). An
+    oversized event fails the channel with ``SseError``, once the events
+    before it are written.
+
+    A ``retry:`` directive does not stop the events after it. When the text
+    ends after one, the channel fails with a ``Retry`` holding the latest
+    delay and the ID to resume from; so does a finite response with a
+    ``retry:`` line, whose ``Retry`` to catch if it is not to be read again."""
 
     def build(upstream: AnyPull) -> AnyPull:
         parsed = _Parsed()
@@ -269,14 +283,18 @@ def decode[E = Never, D = None](
 
         def feed(chunk: tuple[str, ...]) -> AnyPull:
             for text in chunk:
-                error = parser.feed(text)
-                if error is not None:
-                    # Written after the events parsed before it, as a ``retry:``.
-                    parsed.failure = error
+                parsed.failure = parser.feed(text)
+                if parsed.failure is not None:
                     break
             return _Succeed(None)
 
-        return _Suspend(_DecodeLoop(parsed, upstream.flat_map(feed)).loop)
+        def finish(leftover: object) -> AnyPull:
+            if parsed.retry_after is None:
+                return end_with(leftover)
+            return _FailCause(fail_cause(Retry(parsed.retry_after, parser.last_event_id)))
+
+        fed = catch_done(upstream, finish).flat_map(feed)
+        return _Suspend(_DecodeLoop(parsed, fed).loop)
 
     channel: Channel[tuple[Event, ...], E | Retry | SseError, D, tuple[str, ...], E, D] = (
         from_transform(lambda upstream, _scope: _Sync(lambda: build(upstream)))
@@ -287,15 +305,16 @@ def decode[E = Never, D = None](
 class _Parsed:
     """What ``decode``'s parser has read and not yet written."""
 
-    __slots__ = ("events", "failure")
+    __slots__ = ("events", "failure", "retry_after")
 
     def __init__(self) -> None:
         self.events: list[Event] = []
-        self.failure: Retry | SseError | None = None
+        self.failure: SseError | None = None  # written after the events before it
+        self.retry_after: DurationInput | None = None  # the latest ``retry:``
 
     def __call__(self, event: AnyEvent) -> None:
         if isinstance(event, Retry):
-            self.failure = event
+            self.retry_after = event.duration
         else:
             self.events.append(event)
 

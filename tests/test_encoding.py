@@ -299,13 +299,21 @@ def test_json_array_rejects_nan_and_infinity():
 
 
 @testing.effect
-def test_sse_decode_writes_the_events_before_a_retry_then_fails_with_it():
+def test_sse_decode_writes_every_event_around_a_retry_then_fails_with_it():
     texts = _texts("data: a\n\nretry: 1500\ndata: b\n\n", "data: c\n\n")
     outcome = yield from _run(texts.pipe_through_channel(sse.decode()))
-    assert outcome.values == [sse.Event(data="a"), sse.Event(data="b")]
+    assert outcome.values == [sse.Event(data="a"), sse.Event(data="b"), sse.Event(data="c")]
     assert outcome.error == sse.Retry(millis(1500))
-    retry = yield from _run(_texts("id: 7\nretry: 20\n").pipe_through_channel(sse.decode()))
-    assert retry == Outcome([], [], sse.Retry(millis(20), "7"))
+
+
+@pytest.mark.parametrize(("end", "resume_from"), [("", None), ("\n", "7")])
+@testing.effect
+def test_sse_decode_resumes_from_an_id_only_once_a_blank_line_ended_its_block(
+    end: str, resume_from: str | None
+):
+    texts = _texts("id: 7\nretry: 20\n" + end)
+    outcome = yield from _run(texts.pipe_through_channel(sse.decode()))
+    assert outcome == Outcome([], [], sse.Retry(millis(20), resume_from))
 
 
 @testing.effect

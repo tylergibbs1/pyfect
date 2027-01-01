@@ -95,7 +95,8 @@ belong and how to spot a saturated run.
 `fx.encoding` has framers for NDJSON, JSON arrays and Server-Sent Events, and channels for CSV,
 XML, zip and tar, below. As in Effect, `ndjson.decode()` fails the whole stream at the first
 line that isn't JSON; to skip bad lines, read text lines (`decode_text().split_lines()`) and
-parse each one yourself.
+parse each one yourself. `sse.decode()` reads past a `retry:` line; when the text then ends, it
+fails with `sse.Retry`, which holds the delay and the event ID to reconnect with.
 
 ## Input from a peer
 
