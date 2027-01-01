@@ -1112,13 +1112,14 @@ def _blocked_past_limit(item: pytest.Item, watchdog: Watchdog, stalls: list[str]
     if ran <= limit:
         return None
     longest = _longest(stalls)
-    seen = (
-        f"the longest stall seen: {longest.splitlines()[0]}"
-        if longest is not None
-        else f"no process stall seen; {_NO_SAMPLES}"
-        if free_threaded()
-        else "no stall seen: every step ran under the stall threshold"
-    )
+    if longest is not None:
+        seen = f"the longest stall seen: {longest.splitlines()[0]}"
+    elif free_threaded():
+        seen = "no process stall seen"
+    else:
+        seen = "no stall seen: every step ran under the stall threshold"
+    if free_threaded():
+        seen = f"{seen}; {_NO_SAMPLES}"
     return f"finished, but blocked past its {limit:.1f} s limit: ran {ran:.1f} s; {seen}"
 
 
@@ -1171,6 +1172,8 @@ def pytest_runtest_makereport(
             stalls.clear()
             return report
     if stalls and report.failed:
+        if free_threaded() and _timed_out(call):
+            stalls.append(_NO_SAMPLES)  # a short host stall is not why it timed out
         report.sections.append(("stall", "\n".join(stalls)))
         stalls.clear()
     elif report.failed and _timed_out(call):
