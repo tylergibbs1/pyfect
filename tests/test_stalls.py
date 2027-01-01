@@ -844,10 +844,24 @@ def test_profiles_itself(sampler):
 )
 
 
+EVERY_STALL = """
+import _stalls
+
+
+def pytest_runtest_teardown(item):
+    capture = item.config.pluginmanager.getplugin("capturemanager")
+    with capture.global_and_fixture_disabled():
+        print("", *item.stash[_stalls._STALLS], sep="\\n")
+"""
+
+
 def _outcomes(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, source: str, **outcomes: int
 ) -> str:
+    """The run's output, with every stall of a passing test. Its warning names only the
+    longest, which on a starved host can be the host's own."""
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent))
+    pytester.makeconftest(EVERY_STALL)
     pytester.makepyfile(source)
     pytester.makeini("[pytest]\nstall_threshold = 0.3\n")
     result = pytester.runpytest_subprocess("-p", "_stalls", timeout=SUBPROCESS_TIMEOUT)
