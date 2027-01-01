@@ -642,7 +642,7 @@ def _pool_reserve_case() -> _Case:
         def verdict():
             usage, reservations = pool.state.usage, [i.reservations for i in pool.state.items]
             yield from second.succeed(2)
-            served = yield from queued.join().timeout_option("2 seconds")
+            served: int | None = yield from queued.join().timeout_option("2 seconds")
             if served is None:
                 return f"borrower stranded, saw {seen}"
             kept = usage == 3 and reservations == [0]

@@ -564,20 +564,6 @@ def _interrupt_unless_self(fiber: Fiber[Any, Any], current: Fiber[Any, Any]) -> 
     return _Succeed(None) if current is fiber else fiber.interrupt()
 
 
-def _interrupt_for_close(fiber: Fiber[Any, Any]) -> Effect[None]:
-    """For the finalizer of what ``fiber`` works for: interrupt it and wait for it to end. A
-    fiber that closes the scope itself would wait for its own end: it is only asked to stop,
-    and does once the close is done."""
-
-    def body(closing: Fiber[Any, Any]) -> Effect[None]:
-        if fiber is not closing:
-            return fiber.interrupt()
-        closing.interrupt_as_unsafe(closing.id)
-        return _Succeed(None)
-
-    return _WithFiber(body)
-
-
 __all__ = [
     "CloseableScope",
     "Finalizer",

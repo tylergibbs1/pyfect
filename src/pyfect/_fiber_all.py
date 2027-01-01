@@ -125,6 +125,20 @@ def interrupt_all(fibers: Iterable[Fiber[Any, Any]]) -> Effect[None]:
     return _WithFiber(lambda me: _interrupt_and_await(me, fibers, me.id))
 
 
+def interrupt_for_close(fiber: Fiber[Any, Any]) -> Effect[None]:
+    """For the finalizer of what ``fiber`` works for: interrupt it and wait for it to end. A
+    fiber that closes the scope itself would wait for its own end: it is only asked to stop,
+    and does once the close is done."""
+
+    def body(closing: Fiber[Any, Any]) -> Effect[None]:
+        if fiber is not closing:
+            return fiber.interrupt()
+        closing.interrupt_as_unsafe(closing.id)
+        return _Succeed(None)
+
+    return _WithFiber(body)
+
+
 def _interrupt_and_await(
     me: Fiber[Any, Any], fibers: Iterable[Fiber[Any, Any]], by: int | None
 ) -> Effect[None]:
