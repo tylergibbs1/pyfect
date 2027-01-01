@@ -75,7 +75,7 @@ def test_reserve_matches_the_item_by_identity_not_equality():
     yield from pool.reserve(_Conn()).pipe(fx.provide_service(fx.Scope, reservation))
     assert pool.state.usage == 0
     yield from pool.reserve(item).pipe(fx.provide_service(fx.Scope, reservation))
-    assert pool.state.usage == 1
+    assert pool.state.usage == 2
     yield from reservation.close(fx.Success(None))
 
 

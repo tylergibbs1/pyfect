@@ -317,41 +317,43 @@ class Pool[A = Unsubscripted, E = Never]:
         state = self.state
         concurrency = self.config.concurrency
 
-        def take() -> PoolItem[A, E] | None:
+        def take() -> Effect[PoolItem[A, E] | None]:
             if concurrency == 1:
-                return None
+                return _Succeed(None)
             with state.lock:
                 pool_item = self._find(item)
-                if pool_item is None:
-                    return None
+                # An invalidated item is already out of circulation.
+                if pool_item is None or pool_item in state.invalidated:
+                    return _Succeed(None)
                 if pool_item.reservations == 0:
-                    state.usage += concurrency - 1
+                    state.usage += concurrency - pool_item.ref_count
                 pool_item.reservations += 1
                 state._remove_available(pool_item)
-                return pool_item
+                # Borrowers already queued sized the pool for the capacity this
+                # just removed, and nothing else grows it while they sleep.
+                grow = self._request_resize() if state.waiters else None
+            return _Succeed(pool_item) if grow is None else grow.as_(pool_item)
 
         def give_back(pool_item: PoolItem[A, E] | None) -> Effect[None]:
             def run(fiber: Fiber[Any, Any]) -> Effect[None]:
                 if pool_item is None:
                     return _VOID
                 with state.lock:
-                    pool_item.reservations -= 1
-                    if pool_item.reservations > 0:
+                    # Invalidating the item already ended its reservations.
+                    if pool_item.reservations == 0:
                         return _VOID
-                    state.usage -= concurrency - 1
-                    if (
-                        not state.is_shutting_down
-                        and pool_item in state.items
-                        and pool_item not in state.invalidated
-                        and pool_item.ref_count < concurrency
-                    ):
+                    if pool_item.reservations > 1:
+                        pool_item.reservations -= 1
+                        return _VOID
+                    self._end_reservation(pool_item)
+                    if not state.is_shutting_down and pool_item.ref_count < concurrency:
                         state._add_available_front(pool_item)
                         self._wake_waiters(fiber, concurrency - pool_item.ref_count)
                 return _VOID
 
             return _WithFiber(run)
 
-        return acquire_release(_Sync(take), lambda pool_item, _: give_back(pool_item)).as_void()
+        return acquire_release(_Suspend(take), lambda pool_item, _: give_back(pool_item)).as_void()
 
     def stats(self) -> Effect[PoolStats]:
         """A snapshot of how many items are idle, in use or being acquired and
@@ -483,7 +485,9 @@ class Pool[A = Unsubscripted, E = Never]:
             state = self.state
             with state.lock:
                 item.ref_count -= 1
-                state.usage -= 1
+                # A reserved item counts as fully used until the reservation ends.
+                if not item.reservations:
+                    state.usage -= 1
                 if item.ref_count == 0:
                     item.idle_since = self._clock.now_nanos_unsafe()
                 if item in state.invalidated:
@@ -495,6 +499,12 @@ class Pool[A = Unsubscripted, E = Never]:
                 return _VOID
 
         return _WithFiber(run)
+
+    def _end_reservation(self, item: PoolItem[A, E]) -> None:
+        """Leave only the item's open leases counted in ``usage``. Call holding the lock."""
+        if item.reservations:
+            item.reservations = 0
+            self.state.usage -= self.config.concurrency - item.ref_count
 
     def _wake_waiters(self, fiber: Fiber[Any, Any], count: int) -> None:
         """Call holding the lock."""
@@ -536,6 +546,8 @@ class Pool[A = Unsubscripted, E = Never]:
             with state.lock:
                 if item not in state.items:
                     return _VOID
+                # The item is never reused, so it no longer needs to be held back.
+                self._end_reservation(item)
                 if item.ref_count == 0:
                     state._remove(item)
                     return item.finalizer.and_then(resize)
@@ -567,6 +579,17 @@ class Pool[A = Unsubscripted, E = Never]:
         """Grow the pool to its target. ``failures`` is the failure count when a
         borrower asked for this resize; startup and invalidation refills omit it."""
         return self.state.resize_semaphore.with_permits(self._resize_loop(failures))
+
+    def _request_resize(self) -> Effect[Any] | None:
+        """Fork a resize for the borrowers waiting on the pool; ``None`` when it
+        need not grow, or a pending resize has yet to read the target and so will
+        count them (a running one may not). Call holding the lock, and run the
+        effect once it is let go."""
+        state = self.state
+        if state._resize_pending or self._target_size() <= self._active_size():
+            return None
+        state._resize_pending = True
+        return self._fork(self._resize(state._failures).interruptible())
 
     def _resize_loop(self, failures: int | None) -> Effect[None]:
         def body() -> Effect[None]:
@@ -826,14 +849,9 @@ class _SlowGet[A, E, X, R]:
                 state.usage -= 1
                 return _FailCause(interrupt_cause(fiber.id).annotate(closed("Pool")))
             self.waiter.seen_failures = state._failures
-            # A pending resize has yet to read the target, so it will count
-            # this borrower. A running one may not.
-            if state._resize_pending or pool._target_size() <= pool._active_size():
-                return _WithFiber(self._attempt)
-            state._resize_pending = True
-            failures = state._failures
-        resize = pool._fork(pool._resize(failures).interruptible())
-        return resize.and_then(_WithFiber(self._attempt))
+            resize = pool._request_resize()
+        attempt = _WithFiber(self._attempt)
+        return attempt if resize is None else resize.and_then(attempt)
 
 
 class _Release(Frame):

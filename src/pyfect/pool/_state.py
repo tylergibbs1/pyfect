@@ -104,6 +104,8 @@ class PoolState[A, E]:
         self.scope = scope
         self.resize_semaphore = resize_semaphore
         self.is_shutting_down = False
+        # The leases, and the borrowers waiting for one. A reserved item counts as
+        # the pool's ``concurrency``, however many leases it has.
         self.usage = 0
         # How many acquisitions have failed, and resizes stopped after one.
         self._failures = 0
