@@ -1,5 +1,230 @@
 # Changelog
 
+## 0.7.12 (2027-01-01)
+
+### Fixed
+
+- `ai.anthropic`: a tool annotated with `tool.DeferLoading` is sent with `defer_loading` only when the
+  request has a tool search tool. Claude could not find such a tool without one, and Anthropic
+  rejects a request whose tools are all deferred
+  ([Effect-TS/effect#12148](https://github.com/Effect-TS/effect/pull/12148)).
+- `atom.batch`: a read or write inside the batch now sees the changes made earlier in it through any
+  number of derived atoms. Only an atom that reads a changed one directly was up to date; one further
+  down gave its value from before the batch, `registry.update` computed from that old value, and a
+  value written to it was lost when the batch ended
+  ([Effect-TS/effect#12324](https://github.com/Effect-TS/effect/pull/12324)).
+- `ai.amazon_bedrock`: documents with the same name in one conversation, such as two `report.pdf` or a
+  `report.pdf` and a `report.csv`, are sent as `report` and `report (2)`, and names over 200
+  characters are cut. Bedrock rejects a request with a repeated or longer name
+  ([Effect-TS/effect#12266](https://github.com/Effect-TS/effect/pull/12266)).
+- `Cache`: a `refresh` still running when its key is invalidated (`invalidate`, `invalidate_when` or
+  `invalidate_all`) no longer changes the cache when it ends. It put the value from before the
+  invalidation back, over one cached since, or removed that one when its own time to live was zero.
+  Whoever called `refresh` still gets its outcome
+  ([Effect-TS/effect@9b297cb](https://github.com/Effect-TS/effect/commit/9b297cbf8c6b44aed9bf8c3f3a6fab8ec6340735)).
+- CLI: a value that starts with a dash and holds a space, such as `--text "- check"`, is read
+  as that text. It was taken for a cluster of short flags, and the `h` in it printed the
+  command's help. A mistyped word with one dash is one error,
+  `Unrecognized flag: -verbose`, where `-verbose` printed the version for its `v`: a cluster is
+  split only when all its flags are known, also by the PowerShell completions
+  ([Effect-TS/effect#12152](https://github.com/Effect-TS/effect/pull/12152)).
+- CLI: the error for a negated flag given an inline value, such as `--no-open=true`, says to
+  use `--no-open` by itself; it repeated the rejected `--no-open=true`
+  ([Effect-TS/effect#12207](https://github.com/Effect-TS/effect/pull/12207)).
+- `RcRef` and `Pool`: closing the scope that owns one from its own `acquire` no longer hangs. The
+  close waited for the acquisition to end, and the acquisition for the close. The acquisition is
+  now interrupted once the scope is closed, and what it had acquired is released
+  ([Effect-TS/effect#12088](https://github.com/Effect-TS/effect/pull/12088)).
+- `Stream.run_into_pubsub`, `to_pubsub` and `to_pubsub_take`, and the sinks `sink.from_queue` and
+  `sink.from_pubsub`, stop reading once their pubsub or queue is ended or shut down. They went on
+  pulling the stream and threw its items away, for good if it never ended, and its finalizers did
+  not run. And `shutdown_on_end` no longer shuts down a pubsub that was ended: its subscribers
+  lost the messages they had yet to take, and the last one
+  ([Effect-TS/effect#12374](https://github.com/Effect-TS/effect/pull/12374)).
+- `cluster`: an entity whose handlers fail again at every restart no longer holds up the other
+  entities on its runner. Another persisted request to it, or an acknowledged chunk of a persisted
+  stream from it, made the runner's one storage reader wait for its handlers to be ready, so no
+  persisted request on that runner was delivered until they were. The reader now leaves such a
+  request for the next restart, which runs it after the ones before it, and goes on
+  ([Effect-TS/effect#12213](https://github.com/Effect-TS/effect/pull/12213)).
+- `cluster`: a persisted streaming request can run again after `Sharding.reset` or `clear_replies`
+  with SQL message storage. Its chunks stayed stored, so the request was not delivered again, and
+  saving the first chunk of a new run would have failed with a `UniqueViolation`. A reset now
+  deletes the chunks and their acknowledgements with the final reply
+  ([Effect-TS/effect#12350](https://github.com/Effect-TS/effect/pull/12350)).
+- `cluster`: SQL message storage no longer reports a request with a primary key as saved when it
+  stored something else. On SQLite, one whose message id another request already had was dropped
+  without an error, and on MySQL a payload over the column's 64 KB was cut to fit. Both saves now
+  fail with a `PersistenceError`, on MySQL unless strict SQL mode is turned off, and the error of a
+  taken id names the broken constraint on MySQL too. A true duplicate is still reported as one
+  ([Effect-TS/effect#12617](https://github.com/Effect-TS/effect/pull/12617)).
+- `http.cookies`: an `Expires` without a time zone (`Wed Oct 21 07:28:00 2015`) is read as UTC, as
+  browsers read it. It was read in the computer's own zone, so the cookie expired hours early or
+  late. An `Expires` on a day that does not exist, such as `31 Feb`, is ignored; it was read as
+  3 March ([Effect-TS/effect#12246](https://github.com/Effect-TS/effect/pull/12246)).
+- `http.cookies`: a cookie whose `Max-Age` ends after the last date there is, such as
+  `Max-Age=9999999999999`, is kept and sent. The client's cookie jar took it for an expired one and
+  deleted the stored cookie. A negative `Max-Age` too large for a float now deletes the cookie; it
+  was ignored ([Effect-TS/effect#12319](https://github.com/Effect-TS/effect/pull/12319)).
+- `cron.next`, `cron.prev` and `cron.sequence`, and with them `schedule.cron` and `cluster_cron`, no
+  longer leave out times around a daylight saving change that skips an hour. A time the clocks skip
+  runs later by what they skipped (02:30 at 03:30), and the search missed it when it began after the
+  change, or when another time matched in between: `0 0,50 3 * * *` in Pacific/Chatham lost one of
+  its two runs that day
+  ([Effect-TS/effect#12421](https://github.com/Effect-TS/effect/pull/12421)).
+- `ai`: with `tool_call_validation="deferred"`, a tool call whose arguments are not valid JSON is
+  returned with their text as its `params`, and the response goes on. One such call failed the whole
+  response with OpenAI, OpenAI-compatible servers, Anthropic and Bedrock, and OpenRouter's streams
+  gave its arguments as `{}`. When such a call is sent back to the model, its text goes as
+  `{"INVALID_JSON": "..."}`, since providers only take an object. Without deferred validation the
+  response fails as before
+  ([Effect-TS/effect#12153](https://github.com/Effect-TS/effect/pull/12153)).
+- Config from the environment: a struct, record or array under a name that holds a `_` now finds its
+  variables, such as `config.schema(S.Struct(App), "MY_APP")` with `MY_APP_HOST` set. It found none,
+  so the config counted as absent and `with_default` used its default without a word. As under a name
+  without `_`, a struct with only some of its required variables set now fails and names the missing
+  one ([Effect-TS/effect#12203](https://github.com/Effect-TS/effect/pull/12203)).
+- A span made with an explicit `parent` that disables propagation (`DisablePropagation`, or a
+  span made with tracing off) attaches to that parent's nearest propagating ancestor, or starts
+  a trace of its own if there is none. It was left unsampled, so no exporter saw it, or joined
+  the trace of an external parent it should have skipped
+  ([Effect-TS/effect#12222](https://github.com/Effect-TS/effect/pull/12222)).
+- `Channel.catch_cause`, `Stream.catch_cause` and what is built on them (`catch_defect`,
+  `tap_cause`, `ignore_cause`) see the defect of a finalizer that dies when the stream ends; they
+  took it for a plain end. `async for` over `Stream.to_async_iterable` raises it, where the loop
+  ended as if nothing had happened, and a sink's `catch_cause` no longer catches it: it is the
+  stream's failure, not the sink's. The handlers of a channel given to `pipe_to_or_fail` no longer
+  see upstream's failures in `catch_cause` either, as documented
+  ([Effect-TS/effect@c1943c0](https://github.com/Effect-TS/effect/commit/c1943c09d808c3975dcaf71ff93750c345aa5a8a)).
+- `first_success_of` reads the next effect from its iterable only when the one before it has
+  failed. It read one ahead, so a generator built, or opened something for, an effect that never
+  ran ([Effect-TS/effect#12231](https://github.com/Effect-TS/effect/pull/12231)).
+- `McpServer`: a client that stopped reading no longer makes the server hold one fiber per
+  notification it missed. Changes to the same resource, or to the same list, merge while the client
+  has yet to take them, over stdio, HTTP and RPC, and a resource it unsubscribed from is dropped
+  ([Effect-TS/effect#12167](https://github.com/Effect-TS/effect/pull/12167)).
+- `McpServer`: a tool call that changes the list of tools, prompts or resources while another such
+  change is waiting to go out now waits for the notification too. Over HTTP its response could come
+  first, as plain JSON, and that client never heard of the change
+  ([Effect-TS/effect#12165](https://github.com/Effect-TS/effect/pull/12165)).
+- `cluster`: on SQL Server, a runner's poll for messages no longer deadlocks with saving a reply. The
+  two locked a request's row and its index entries in opposite orders, so SQL Server ended one of
+  them, and delivery waited for a later poll. A poll now passes over a message another transaction has
+  locked, which the next one takes, and no longer locks other runners' messages
+  ([Effect-TS/effect#12211](https://github.com/Effect-TS/effect/pull/12211)).
+- `cluster`: on SQL Server, acknowledging a stream chunk, clearing an entity's messages and
+  `message_retention`'s cleanup no longer deadlock with a runner's poll for messages. They changed a
+  request's replies before its other messages, and a poll locks messages before it reads their
+  replies, so SQL Server could end either one. They now change the messages first
+  ([Effect-TS/effect#12232](https://github.com/Effect-TS/effect/pull/12232)).
+- `ai.openai_compat`: output tokens are counted right for a provider that reports reasoning tokens
+  apart from completion tokens, as xAI does. For 9 tokens of text after 94 of reasoning, the usage
+  said 9 in all and -85 of text; it now says 103 and 9, and so does the span's
+  `gen_ai.usage.output_tokens`. A program that adds the reasoning tokens to the total itself counts
+  them twice now ([Effect-TS/effect#12272](https://github.com/Effect-TS/effect/pull/12272)).
+- `ai.openai_compat`: an error the server sends inside a stream is reported. `stream_text` dropped an
+  `{"error": ...}` event, ended with `stop` or `tool-calls`, and ran the handlers of the tool calls
+  received so far. The stream now has an `error` part with what the server sent and finishes with the
+  reason `error`, and no handler runs, as with the other providers
+  ([Effect-TS/effect#12242](https://github.com/Effect-TS/effect/pull/12242)).
+- `ai.openai`: a response in which the model refuses finishes with `content-filter`, as with the other
+  providers; it finished with `stop`, like an answer. One that also calls tools still finishes with
+  `tool-calls`, and its handlers run
+  ([Effect-TS/effect#11880](https://github.com/Effect-TS/effect/pull/11880)).
+- `observability`: the OTLP exporters read at most 64 KiB of a collector's response. A response that
+  never ended kept the export waiting, and with it `Flusher.flush` and every later export on the
+  interval. A batch also counts as delivered once the collector accepts it, before the response's
+  body is read, so a flush that times out during that read no longer has delta metrics sent twice
+  ([Effect-TS/effect#12144](https://github.com/Effect-TS/effect/pull/12144)).
+- A resolver from `RequestResolver.persisted` logs a warning with the cause when its store cannot
+  keep a batch's outcomes. The requests got their answers and nothing said that none was stored
+  ([Effect-TS/effect#11971](https://github.com/Effect-TS/effect/pull/11971)).
+- `sql.pg`: the error of a session that PostgreSQL ended for `idle_in_transaction_session_timeout`
+  (`25P03`) is a retryable `ConnectionError`. It was an `UnknownError`, so a retry of retryable
+  errors gave up on it
+  ([Effect-TS/effect#12689](https://github.com/Effect-TS/effect/pull/12689)).
+- `Pool.reserve` no longer leaves borrowers waiting while the pool is below `max`. A borrower that
+  came after the reserved item's lease had closed waited until the reservation ended, as did those
+  already queued when the item was reserved. Reserving an item that is shared, or invalidating a
+  reserved one, no longer opens more items than the pool needs
+  ([Effect-TS/effect#12614](https://github.com/Effect-TS/effect/pull/12614)).
+- `prompt.date` no longer changes to the wrong month or loses the day when the month or year is
+  edited: one month up from January 31 gives February 29, and was March 2. The day is limited
+  to the new month's last, and comes back as the edit goes on to a longer month
+  ([Effect-TS/effect#12448](https://github.com/Effect-TS/effect/pull/12448)).
+- `Queue` and `PubSub`: a new item no longer goes ahead of one already waiting for room. When a take
+  let in a waiting `offer` and its fiber at once offered again, the second item took the room of an
+  `offer` of another fiber that had waited longer; a bounded `PubSub` did the same with `publish`.
+  And a fiber whose waiting `offer` was let in, and that then waits in `take_n` or `take_between`,
+  is woken when the next waiting offer completes its batch; it waited for a later offer
+  ([Effect-TS/effect#12338](https://github.com/Effect-TS/effect/pull/12338)).
+- `SchemaBinary`: a union whose members look alike when encoded (two structs with the same
+  `Literal` tag, or a struct next to `S.Unknown`) now writes a value as the member the schema chose.
+  The writer took the first member with a matching shape, so a valid value of a later one failed to
+  encode ("Expected a number"), could not be read back, or lost the keys the first member does not
+  have. Frames already written read as before
+  ([Effect-TS/effect#11314](https://github.com/Effect-TS/effect/pull/11314)).
+- `Semaphore`: a small request no longer waits for good while enough permits are free. When a larger
+  request paused just as the permits it waited for came back, and `take_if_available` or
+  `with_permits_if_available` took some of them in the meantime, a smaller request behind it was
+  not woken until the next release
+  ([Effect-TS/effect#12089](https://github.com/Effect-TS/effect/pull/12089)).
+- `sql.pg` and `sql.mysql`: interrupting `with_transaction`, or timing it out, ends a `BEGIN` the
+  server has not answered. It waited for the answer, so `with_transaction(...).timeout("1 second")`
+  on a stalled server never ended. The statement is now cancelled as any other is, which the server
+  gets a few seconds to confirm, and the connection is rolled back or replaced. A MySQL connection
+  whose `ROLLBACK` failed is closed; it went back to the pool with its transaction possibly still
+  open ([Effect-TS/effect#11615](https://github.com/Effect-TS/effect/pull/11615)).
+- `ai`, `rpc`: a stdio server answers a line over its size limit once and serves the lines after it.
+  An MCP server ended at a line over 16 MiB; it now answers with a parse error (`-32700`) as soon as
+  the limit is passed and skips the rest. An RPC server given a line over `max_buffer_size` that
+  names no request lost the requests that arrived just before it in the same read, and took the rest
+  of the line for more lines. With `strict=True`, its answer is `-32700 Parse error` rather than
+  `-32603 Internal error`
+  ([Effect-TS/effect#12097](https://github.com/Effect-TS/effect/pull/12097)).
+- `ai`, `rpc`: a stdio server whose standard output fails logs why to standard error and ends with
+  exit code 1, and so does `McpServer.layer_stdio` when its standard input fails. An MCP server ended
+  with 130 and logged nothing, as if the client had closed the input. An RPC server logged nothing,
+  lost the response and tried again every 500 ms, so it ran on for a client that could no longer hear
+  it ([Effect-TS/effect#12145](https://github.com/Effect-TS/effect/pull/12145)).
+- `Stream.changes_with_effect` and `Stream.drop_while_effect` can be interrupted, and let other
+  fibers run, while they skip items of a stream that is always ready, such as
+  `stream.from_pull(fx.succeed(fx.succeed((1,))))`. They held their thread until an item came
+  through, for good if none did, so not even a timeout could stop them. The same goes for
+  `Stream.partition` and `partition_queue` with an unbounded capacity, and for `sink.fold` in a
+  channel ([Effect-TS/effect#12487](https://github.com/Effect-TS/effect/pull/12487)).
+- `Stream.timeout` and `timeout_or_else`: a run interrupted while the timed-out source was still
+  cleaning up ends with the interruption only. Its cause also held an internal `_TimedOut` defect,
+  so it was reported as a crash
+  ([Effect-TS/effect#12273](https://github.com/Effect-TS/effect/pull/12273)).
+- `Stream.throttle` and `throttle_effect` with `strategy="enforce"` let every chunk the bucket can
+  hold through when the rate has no limit, that is when `duration` is zero or `units` is infinite.
+  They dropped the chunks that came while the clock had not moved, often the whole stream
+  ([Effect-TS/effect#12274](https://github.com/Effect-TS/effect/pull/12274)).
+- `http.trace_context.to_headers` names the nearest ancestor that propagates for a span with
+  `DisablePropagation`, so the receiver's spans join that trace. The headers had the ids `noop`, which
+  receivers ignore; a span without such an ancestor still gives those
+  ([Effect-TS/effect#12215](https://github.com/Effect-TS/effect/pull/12215)).
+- `Stream.transduce` runs its sink on what the last run left over once the stream has ended or
+  failed. Those items were dropped: with a sink that reads up to four items, keeps the first and
+  leaves the rest over, `stream.make(1, 2, 3)` gave only `1`. A sink that uses none of what was left
+  over, such as a parser at an incomplete message, still ends the stream
+  ([Effect-TS/effect#12237](https://github.com/Effect-TS/effect/pull/12237)).
+- `Channel` and `Stream`'s `catch_if`, `catch_tag`, `catch_filter`, `catch_reason` and
+  `catch_reasons` fail with the whole cause when they don't handle the error: its interruptions,
+  annotations (the span it failed in) and other errors, except later ones they would have handled.
+  They kept only the first error. The same holds for `HttpClient`'s `catch_tag`
+  ([Effect-TS/effect#12438](https://github.com/Effect-TS/effect/pull/12438)).
+- `unwrap_reason`, on effects, streams and channels, maps every `tag` error in the cause to its
+  reason and keeps the rest of the cause; it failed with the first reason alone. An effect's or
+  layer's `catch_tag`, `catch_if` and `catch_reason` that don't handle the first error no longer
+  fail with a later error they say they remove
+  ([Effect-TS/effect#12220](https://github.com/Effect-TS/effect/pull/12220)).
+- `workflow`: under `SuspendOnFailure`, an activity that fails inside `DurableDeferred.into` now
+  keeps its execution suspended until `resume`, as a failed activity elsewhere does. The suspended
+  result had no cause and was not marked as failed, so the next deferred or timer to complete ran the
+  activity again ([Effect-TS/effect#12305](https://github.com/Effect-TS/effect/pull/12305)).
+
 ## 0.7.11 (2026-12-23)
 
 ### Fixed
