@@ -27,6 +27,10 @@ class _BatchState(threading.local):
         self.stale: list[Node[Any]] = []
         # An ordered set: the nodes whose listeners hear of the batch.
         self.notify: dict[Node[Any], None] = {}
+        # Replaced by every write and refresh, so a read settles a node once for each.
+        self.version: object = object()
+        # The first failure met while settling, for the batch to raise.
+        self.failure: Exception | None = None
 
 
 state = _BatchState()
@@ -56,7 +60,12 @@ def run_all[T](items: Iterable[T], f: Callable[[T], None]) -> None:
 
 def batch(f: Callable[[], None]) -> None:
     """Run ``f``; dependents of what it changes are rebuilt, and listeners
-    told, once it returns (also when it raises: what it changed is kept)."""
+    told, once it returns (also when it raises: what it changed is kept).
+
+    Reading a derived atom in ``f`` gives a value that includes the changes
+    made so far. A value written to a derived atom is kept unless one of its
+    dependencies changes later in ``f``. Both can rebuild dependencies before
+    ``f`` returns, and again if they change after that."""
     previous = state.phase
     state.phase = COLLECT
     state.depth += 1
@@ -89,6 +98,8 @@ def batch(f: Callable[[], None]) -> None:
                     break
             state.stale = []
             notify.clear()
+            failure = failure or state.failure
+            state.failure = None
     finally:
         state.depth -= 1
         state.phase = previous

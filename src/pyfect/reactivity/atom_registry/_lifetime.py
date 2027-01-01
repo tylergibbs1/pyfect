@@ -151,7 +151,7 @@ class Lifetime[A]:
     def refresh_self(self) -> None:
         if self.disposed:
             return
-        self.node.invalidate()
+        self.node.refresh()
 
     def mount(self, atom: Atom[Any], /) -> None:
         if self.disposed:
@@ -168,7 +168,10 @@ class Lifetime[A]:
     def set_self(self, value: Any, /) -> None:
         if self.disposed:
             return
-        self.node.set_value(value)
+        self.node.before_write()
+        # That disposes this build when a change from before replaces it.
+        if not self.disposed:
+            self.node.commit_value(value)
 
     def set[W](self, atom: Writable[Any, W], value: W, /) -> None:
         if self.disposed:

@@ -53,9 +53,12 @@ class Node[A]:
         "observed_children",
         "parents",
         "preserve_initial_value_on_build",
+        "refreshed",
         "registry",
+        "settled_at",
         "skip_initial_run",
         "state",
+        "untold",
         "write_context",
     )
 
@@ -71,6 +74,12 @@ class Node[A]:
         # without reaching the effect (such as one waiting for a runtime).
         self.kept_parents: list[tuple[Node[Any], Lifetime[Any] | None]] | None = None
         self.invalidated_during_build = False
+        # It went stale in a batch, which leaves telling its children to its rebuild.
+        self.untold = False
+        # A write in a batch asked for a rebuild, such as a call of a function atom.
+        self.refreshed = False
+        # The batch's ``version`` this node was last brought up to date for.
+        self.settled_at: object = None
         self.failed = False
         # Every parent holding this node as a child. A stale node keeps the
         # parents of its last build, so they are not released and their next
@@ -123,11 +132,53 @@ class Node[A]:
             parent.child_observed(delta)
 
     def value(self) -> A:
+        if (
+            _batch.state.phase == _batch.COLLECT
+            and self.state == VALID
+            and self.settled_at is not _batch.state.version
+            and not self.building
+        ):
+            self.settle(writing=False)
         # A build can be superseded by a nested one, and that one go stale
         # again before the outer read returns.
         while self.state & WAITING_FOR_VALUE:
             self.build()
         return self._value
+
+    def settle(self, *, writing: bool) -> None:
+        """Bring the parents up to date in a batch, where one that went stale
+        has not told this node. Rebuilding them makes this node stale only if
+        one of them really changed."""
+        self.settled_at = _batch.state.version
+        for parent in list(self.parents):
+            if parent.state == VALID:
+                if parent.building:
+                    continue
+            elif not parent.untold or (writing and parent.refreshed):
+                # Its children know already, or its function runs when the batch commits.
+                continue
+            try:
+                parent.value()
+            except Exception as error:
+                # A parent left without a value made this node stale, so its
+                # next build meets the failure.
+                if parent.state == VALID:
+                    _batch.state.failure = _batch.state.failure or error
+            if not writing and self.state != VALID:
+                return
+
+    def before_write(self) -> None:
+        """Settle what changed before a write, so that it does not replace the
+        written value when the batch commits."""
+        if _batch.state.phase != _batch.COLLECT:
+            return
+        if not self.building:
+            self.settle(writing=True)
+        _batch.state.version = object()
+
+    def refresh(self) -> None:
+        _batch.state.version = object()
+        self.invalidate()
 
     def build(self) -> None:
         from pyfect.reactivity.atom_registry._lifetime import Lifetime
@@ -140,6 +191,8 @@ class Node[A]:
         except Exception as error:
             lifetime.failure = error
         self.invalidated_during_build = False
+        self.untold = False
+        self.refreshed = False
         self.lifetime = lifetime
         read = False
         value: Any = None
@@ -171,7 +224,7 @@ class Node[A]:
                 self.failed = False
                 self.state = VALID
             else:
-                self.set_value(value)
+                self.commit_value(value)
         if lifetime.failure is not None:
             raise lifetime.failure
 
@@ -248,9 +301,14 @@ class Node[A]:
         if not isinstance(self._value, Initial):
             return
         self.preserve_initial_value_on_build = False
-        self.invalidate()
+        self.refresh()
 
     def set_value(self, value: A) -> None:
+        """A write from outside a build."""
+        self.before_write()
+        self.commit_value(value)
+
+    def commit_value(self, value: A) -> None:
         initialized = bool(self.state & INITIALIZED)
         try:
             unchanged = initialized and self.atom.equals(self._value, value)
@@ -308,7 +366,9 @@ class Node[A]:
             self.propagate()
 
     def propagate(self) -> None:
-        if _batch.state.phase == _batch.COLLECT:
+        collecting = _batch.state.phase == _batch.COLLECT
+        self.untold = collecting and not self.building
+        if collecting:
             if self.building:
                 self.invalidated_during_build = True
             _batch.state.stale.append(self)
@@ -440,4 +500,6 @@ class WriteContextImpl[A]:
         self.node.set_value(value)
 
     def refresh_self(self) -> None:
-        self.node.invalidate()
+        if _batch.state.phase == _batch.COLLECT:
+            self.node.refreshed = True
+        self.node.refresh()

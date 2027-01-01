@@ -325,7 +325,7 @@ class AtomRegistryService:
         if node.skip_initial_run:
             node.preserve_initial_value_on_build = False
         node.skip_initial_run = False
-        node.invalidate()
+        node.refresh()
 
     def schedule_atom_removal(self, atom: Atom[Any]) -> None:
         """On the scheduler's next turn, removes ``atom``'s node
