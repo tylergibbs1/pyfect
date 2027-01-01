@@ -39,6 +39,13 @@ def test_checks_42501_before_generic_42():
     assert _reason({"code": "42P01"})._tag == "SqlSyntaxError"
 
 
+def test_classifies_a_session_ended_by_the_idle_in_transaction_timeout_as_a_connection_error():
+    """classifies a session ended by idle_in_transaction_session_timeout as a retryable ConnectionError (Effect main, #12689)"""  # noqa: E501
+    reason = _reason({"code": "25P03"})
+    assert reason._tag == "ConnectionError"
+    assert reason.is_retryable
+
+
 def test_falls_back_to_unknown_error_for_unmapped_sqlstate():
     """falls back to UnknownError for unmapped SQLSTATE"""
     assert _reason({"code": "ZZZZZ"})._tag == "UnknownError"

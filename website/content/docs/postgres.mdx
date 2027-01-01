@@ -112,7 +112,8 @@ driver: `UniqueViolation` carries the name of the constraint it broke, and any o
 integrity violation (a foreign key, a `CHECK`, an exclusion constraint) is a
 `ConstraintError`, which, as in Effect, does not. To tell such constraints apart, read the
 driver's error in the reason's `cause`: psycopg's `cause.diag.constraint_name` and
-`cause.sqlstate`.
+`cause.sqlstate`. A session that PostgreSQL ended for `idle_in_transaction_session_timeout`
+(`25P03`) is a `ConnectionError`, which is retryable.
 
 Each statement's span records `db.namespace`, `server.address` and `server.port` from the
 config's `database` (else `username`, else `postgres`), `host` (else `localhost`) and `port`

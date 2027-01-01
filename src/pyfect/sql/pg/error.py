@@ -40,6 +40,8 @@ def _normalize_constraint(constraint: object) -> str:
 
 
 _BY_CODE: dict[str, Callable[..., SqlErrorReason]] = {
+    # The server ended the session for being idle in a transaction.
+    "25P03": ConnectionError,
     "42501": AuthorizationError,
     "40P01": DeadlockError,
     "40001": SerializationError,
