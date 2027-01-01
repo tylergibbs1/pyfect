@@ -625,6 +625,7 @@ def test_a_fiber_running_the_same_stack_on_the_cpu_is_busy_not_blocked(
 
 
 _STARVED_STEPS = """
+import contextlib
 import os
 import subprocess
 import sys
@@ -632,6 +633,8 @@ import threading
 import time
 
 import pyfect as fx
+
+cpu = min(os.sched_getaffinity(0))
 
 
 def spin_on_purpose():
@@ -645,22 +648,29 @@ def steps():
         yield from fx.sync(spin_on_purpose)
 
 
-def spin_starved(watchdog_niceness=0):
-    cpu = min(os.sched_getaffinity(0))
-    for task in os.listdir("/proc/self/task"):  # the watchdog's thread too
-        os.sched_setaffinity(int(task), {cpu})
-    # Spinners on the same CPU, inheriting the pin: the steps get a small share of it.
+@contextlib.contextmanager
+def spinners():
+    # Busy processes that leave whatever else is pinned to their CPU a small share of it.
     spinners = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(20)]
     try:
+        for spinner in spinners:
+            os.sched_setaffinity(spinner.pid, {cpu})
         time.sleep(0.5)
-        [watchdog] = [t for t in threading.enumerate() if t.name == "stall-watchdog"]
-        os.setpriority(os.PRIO_PROCESS, watchdog.native_id, watchdog_niceness)
-        fx.run_blocking(steps())
+        yield spinners
     finally:
         for spinner in spinners:  # all, before waiting: a wait is no longer busy
             spinner.kill()
         for spinner in spinners:
             spinner.wait()
+
+
+def starve(work, watchdog_niceness=0):
+    with spinners():
+        for task in os.listdir("/proc/self/task"):  # the watchdog's thread too
+            os.sched_setaffinity(int(task), {cpu})
+        [watchdog] = [t for t in threading.enumerate() if t.name == "stall-watchdog"]
+        os.setpriority(os.PRIO_PROCESS, watchdog.native_id, watchdog_niceness)
+        work()
 """
 
 STARVED_BUSY_FIBER = (
@@ -668,7 +678,7 @@ STARVED_BUSY_FIBER = (
     + """
 
 def test_spins_in_steps_starved():
-    spin_starved()
+    starve(lambda: fx.run_blocking(steps()))
     assert False
 """
 )
@@ -678,7 +688,68 @@ STARVED_WATCHDOG = (
     + """
 
 def test_spins_in_steps_with_the_watchdog_starved_more():
-    spin_starved(watchdog_niceness=19)
+    starve(lambda: fx.run_blocking(steps()), watchdog_niceness=19)
+    assert False
+"""
+)
+
+STARVED_WITH_NO_THREAD_BUSY = (
+    _STARVED_STEPS
+    + """
+
+def test_waits_with_the_watchdog_starved():
+    starve(lambda: threading.Event().wait(1.5), watchdog_niceness=19)
+    assert False
+"""
+)
+
+WATCHDOG_STARVED_WITH_THE_GIL = (
+    _STARVED_STEPS
+    + """
+import _stalls
+
+now = threading.Event()
+
+
+def starved_once():
+    if now.is_set():
+        now.clear()
+        os.sched_setaffinity(0, {cpu})
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+        sum(range(3 * 10**6))  # one call, holding the GIL: done once the spinners are gone
+
+
+drained = _stalls._Continues.drained
+cpu_times = _stalls.cpu_times
+sample_fibers = _stalls.Watchdog._sample_fibers
+
+
+def starved_then_drained(self):
+    starved_once()
+    return drained(self)
+
+
+def starved_then_cpu_times(threads):
+    starved_once()
+    return cpu_times(threads)
+
+
+def sampled_then_starved(*args):
+    sample_fibers(*args)
+    starved_once()
+
+
+WHERE
+
+
+def test_spins_with_the_watchdog_starved_holding_the_gil():
+    with spinners() as busy:
+        os.sched_setaffinity(0, os.sched_getaffinity(0) - {cpu} or {cpu})
+        pids = " ".join(str(spinner.pid) for spinner in busy)
+        # Ended by another process: this thread waits for the GIL until they are.
+        subprocess.Popen(["sh", "-c", f"sleep 1.5; kill -9 {pids}"])
+        now.set()
+        fx.run_blocking(steps())
     assert False
 """
 )
@@ -707,8 +778,43 @@ def test_a_process_the_host_starves_of_cpu_is_starved_not_blocked(
     """The watchdog gets no turn for a threshold while the busy thread gets a few: no CPU used
     and a dump on time, as for a blocking call that holds the GIL."""
     out = _run(pytester, monkeypatch, STARVED_WATCHDOG)
-    assert re.search(r"process stalled \S+ s: host: starved of CPU in ", out), out
+    assert re.search(r"process stalled \S+ s: host: starved of CPU ", out), out
     assert "pyfect blocked" not in out, out
+
+
+@_needs_run_queue_time
+@pytest.mark.skipif(
+    not getattr(sys, "_is_gil_enabled", lambda: True)(),
+    reason="free-threaded: no GIL for the watchdog to keep from the others",
+)
+@pytest.mark.parametrize(
+    "where",
+    [
+        pytest.param("_stalls._Continues.drained = starved_then_drained", id="after-its-wait"),
+        pytest.param("_stalls.cpu_times = starved_then_cpu_times", id="between-its-clocks"),
+        pytest.param("_stalls.Watchdog._sample_fibers = sampled_then_starved", id="before-it-arms"),
+    ],
+)
+def test_a_step_waiting_for_the_gil_the_starved_watchdog_has_is_not_blocked(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Starved with the GIL held, or due it, the watchdog kept the fiber's thread waiting for
+    it: neither running nor queued for a CPU, as in a blocking call, so "pyfect blocked in
+    <frame>" (flakes-nightly run 53169757606)."""
+    source = WATCHDOG_STARVED_WITH_THE_GIL.replace("WHERE", where)
+    out = _run(pytester, monkeypatch, source)
+    assert re.search(r"process stalled \S+ s: host: starved of CPU ", out), out
+    assert "pyfect blocked" not in out, out
+
+
+@_needs_run_queue_time
+def test_a_watchdog_starved_with_no_thread_busy_is_the_hosts_stall(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the watchdog wanted a CPU, and waited for it: "unexplained: the dump came on time,
+    but no thread was busy and no CPU used" (CI run 53182916499)."""
+    out = _run(pytester, monkeypatch, STARVED_WITH_NO_THREAD_BUSY)
+    assert re.search(r"process stalled \S+ s: host: starved of CPU ", out), out
 
 
 BUSY_BETWEEN_GIL_RELEASES = """
