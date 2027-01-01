@@ -59,8 +59,8 @@ from pyfect.workflow._services import (
     WorkflowInstance,
     WorkflowInstanceService,
 )
+from pyfect.workflow._suspension import add_cause, suspend_with, wrap_activity_result
 from pyfect.workflow._suspension import suspend as suspend_run
-from pyfect.workflow._suspension import suspend_with, wrap_activity_result
 from pyfect.workflow.activity import CurrentAttempt, Exactly, codec_of
 
 if TYPE_CHECKING:
@@ -187,7 +187,7 @@ class DurableDeferred[A, E = Never]:
         nothing is recorded. Completing a deferred the run waits on still
         replays the run."""
         require_effect(effect, "effect")
-        return _record_held(effect, self, check_cache=False)
+        return _record_held(effect, self, is_race=False)
 
     def token(self) -> Effect[Token, Never, WorkflowInstance]:
         """The token of this deferred in the current execution."""
@@ -344,19 +344,19 @@ class _Parked:
 
 
 def _record_held[A, E, R](
-    effect: Effect[A, E, R], self: DurableDeferred[Any, Any], *, check_cache: bool
+    effect: Effect[A, E, R], self: DurableDeferred[Any, Any], *, is_race: bool
 ) -> Effect[A, E, R | WorkflowEngine | WorkflowInstance]:
     """Run ``effect`` as one activity of the workflow and record its exit
-    into ``self`` (with ``check_cache``, a recorded exit is returned
-    instead). The hold spans the lookup, ``effect`` and the write, so a
-    parked sibling cannot suspend the run before the continuation starts."""
+    into ``self`` (a race returns a recorded exit instead). The hold spans
+    the lookup, ``effect`` and the write, so a parked sibling cannot suspend
+    the run before the continuation starts."""
 
     def body() -> Generator[Effect[Any, Any, Any], Any, A]:
         engine = yield from WorkflowEngine()
         instance = yield from WorkflowInstance()
 
         def held() -> Generator[Effect[Any, Any, Any], Any, Exit[A, E] | _Parked]:
-            if check_cache:
+            if is_race:
                 cached = yield from engine.deferred_result(self)
                 if cached is not None:
                     return cached
@@ -386,10 +386,16 @@ def _record_held[A, E, R](
                 def run() -> None:
                     if isinstance(result, Success) and not isinstance(result.value, _Parked):
                         _release_awaits(instance, owned)
-                    else:
-                        parent = _await_owners.get(instance)
-                        if parent is not None:
-                            parent.extend(owned)
+                        return
+                    parent = _await_owners.get(instance)
+                    if parent is not None:
+                        parent.extend(owned)
+                    # A failure that needs an explicit ``resume`` is the run's, or an
+                    # automatic wake would replay it. A race keeps taking those wakes:
+                    # another branch, such as a durable timeout, can still win it.
+                    if local.failed and not is_race:
+                        instance.failed = True
+                    add_cause(instance, local.cause)
 
                 return sync(run)
 
@@ -425,7 +431,7 @@ def race_all[A, E, R](
     deferred: DurableDeferred[A, E] = DurableDeferred(
         f"raceAll/{name}", success=codec_of(success), error=codec_of(error)
     )
-    return _record_held(race_all_effects(*effects), deferred, check_cache=True)
+    return _record_held(race_all_effects(*effects), deferred, is_race=True)
 
 
 __all__ = [

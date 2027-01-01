@@ -79,7 +79,10 @@ class CaptureDefects(Reference[bool], key="effect/workflow/Workflow/CaptureDefec
 
 class SuspendOnFailure(Reference[bool], key="effect/workflow/Workflow/SuspendOnFailure"):
     """A workflow annotation: with ``True``, a failure suspends the
-    execution, to be replayed by ``resume`` (default ``False``)."""
+    execution, to be replayed by ``resume`` (default ``False``). An
+    activity that fails inside ``durable_deferred.race_all`` does not hold
+    the execution for ``resume``: another branch can still win the race, so
+    the next wake runs the activity again."""
 
     @classmethod
     def default(cls) -> bool:

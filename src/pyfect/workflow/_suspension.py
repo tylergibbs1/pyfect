@@ -47,6 +47,12 @@ def suspend_with(instance: WorkflowInstanceService, cause: Cause[Any]) -> Effect
     return _park(instance, cause.annotations.pipe(Context.omit(StackTrace)))
 
 
+def add_cause(instance: WorkflowInstanceService, cause: Cause[Never] | None) -> None:
+    """Add ``cause``, if any, to what suspended the run of ``instance``."""
+    if cause is not None:
+        instance.cause = cause if instance.cause is None else instance.cause + cause
+
+
 class _Registration:
     __slots__ = ("instance", "state")
 
@@ -123,11 +129,7 @@ def wrap_activity_result[A, E, R](
         def release(registration: _Registration, ex: Exit[A, E]) -> None:
             _release(registration)
             if isinstance(ex, Success) and isinstance(ex.value, Suspended):
-                value_cause = ex.value.cause
-                if value_cause is not None:
-                    instance.cause = (
-                        value_cause if instance.cause is None else instance.cause + value_cause
-                    )
+                add_cause(instance, ex.value.cause)
 
         # Outside the release: a race must be able to interrupt the wait.
         return acquire_use_release(
@@ -162,4 +164,4 @@ def with_pending_activity[A, E, R](effect: Effect[A, E, R]) -> Effect[A, E, R]:
     return context().flat_map(with_context)
 
 
-__all__ = ["suspend", "suspend_with", "with_pending_activity", "wrap_activity_result"]
+__all__ = ["add_cause", "suspend", "suspend_with", "with_pending_activity", "wrap_activity_result"]

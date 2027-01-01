@@ -103,8 +103,9 @@ class WorkflowInstanceService:
 
     def copy(self) -> WorkflowInstanceService:
         """A copy sharing the scope and the deferred bookkeeping, with its
-        own activity state and not suspended (Effect's ``{ ...instance,
-        suspended: false, activityState: ... }``)."""
+        own activity state, not suspended and not failed (Effect's
+        ``{ ...instance, suspended: false, failed: false, cause: undefined,
+        activityState: ... }``)."""
         copied = WorkflowInstanceService(
             self.workflow,
             self.execution_id,
@@ -115,8 +116,6 @@ class WorkflowInstanceService:
         )
         copied.interrupted = self.interrupted
         copied.abandoned = self.abandoned
-        copied.cause = self.cause
-        copied.failed = self.failed
         return copied
 
 
