@@ -52,8 +52,9 @@ class SinkMethods(StreamBase[A_co, E_co, R_co]):
         self: SinkMethods[A, E, R], sink: Sink[B, A, object, E2, R2]
     ) -> Stream[B, E | E2, R | R2]:
         """Run ``sink`` again and again on the stream, writing each value it
-        ends with; its leftovers start the next run. A stream failure ends
-        the current run first."""
+        ends with; its leftovers start the next run. When the stream ends or
+        fails, the current run ends first, and ``sink`` runs on what that left
+        over until it uses none of it."""
         from pyfect.stream import _sinking
 
         _require_sink(sink)

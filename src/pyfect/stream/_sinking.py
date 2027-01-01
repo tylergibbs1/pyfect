@@ -62,27 +62,41 @@ def transduce(self: AnyStream, sink: AnySink) -> AnyStream_:
         stopped: AnyEffect | None = None
         leftover: Chunk | None = None
 
-        def next_chunk() -> AnyEffect:
-            nonlocal leftover
-            if leftover is not None:
-                chunk, leftover = leftover, None
-                return _Succeed(chunk)
-            return upstream
-
         def stop(error: object) -> AnyEffect:
             nonlocal stopped
             stopped = _FailCause(fail(error))
             return ENDED
 
-        fed = _Suspend(next_chunk).catch_all(stop)
+        until_stopped = upstream.catch_all(stop)
+
+        def next_chunk() -> AnyEffect:
+            nonlocal leftover
+            if leftover is not None:
+                chunk, leftover = leftover, None
+                return _Succeed(chunk)
+            return until_stopped if stopped is None else ENDED
+
+        fed = _Suspend(next_chunk)
 
         def emit(end: AnyEnd) -> Chunk:
             nonlocal leftover
             leftover = end[1]
             return (end[0],)
 
-        pull = _Suspend(lambda: sink._transform(fed, scope)).map(emit)
-        return _Succeed(_Suspend(lambda: pull if stopped is None else stopped))
+        run = _Suspend(lambda: sink._transform(fed, scope))
+        pull = run.map(emit)
+
+        def after_end(ending: AnyEffect) -> AnyEffect:
+            """What the last run left over is run through the sink too, for as long as it
+            uses some of it."""
+            if not leftover:
+                return ending
+            left = len(leftover)
+            return run.flat_map(
+                lambda end: ending if len(end[1] or ()) >= left else _Succeed(emit(end))
+            )
+
+        return _Succeed(_Suspend(lambda: pull if stopped is None else after_end(stopped)))
 
     return transform_pull(self, build)
 
