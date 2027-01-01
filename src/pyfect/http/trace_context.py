@@ -18,19 +18,25 @@ from pyfect._js import text_encode, trim
 from pyfect.context import Reference
 from pyfect.http.headers import Headers
 from pyfect.tracer import ExternalSpan, Span
+from pyfect.tracer._spans import propagated_span
 
 type FromHeaders = Callable[[Headers], ExternalSpan | None]
 
 
 def to_headers(span: Span) -> Headers:
-    """``b3`` and ``traceparent`` headers naming ``span``."""
-    parent = "" if span.parent is None else f"-{span.parent.span_id}"
-    b3_flag, w3c_flags = ("1", "01") if span.sampled else ("0", "00")
-    trace_id = span.trace_id.rjust(32, "0")
+    """``b3`` and ``traceparent`` headers naming ``span``, or the nearest
+    ancestor that propagates of a span with ``DisablePropagation``. With no such
+    ancestor they hold the ids of ``span``, ``noop``, which receivers ignore."""
+    propagated = propagated_span(span)
+    sent = span if propagated is None else propagated
+    above = None if isinstance(sent, ExternalSpan) else sent.parent
+    parent = "" if above is None else f"-{above.span_id}"
+    b3_flag, w3c_flags = ("1", "01") if sent.sampled else ("0", "00")
+    trace_id = sent.trace_id.rjust(32, "0")
     return Headers(
         {
-            "b3": f"{span.trace_id}-{span.span_id}-{b3_flag}{parent}",
-            "traceparent": f"00-{trace_id}-{span.span_id}-{w3c_flags}",
+            "b3": f"{sent.trace_id}-{sent.span_id}-{b3_flag}{parent}",
+            "traceparent": f"00-{trace_id}-{sent.span_id}-{w3c_flags}",
         }
     )
 
