@@ -10,7 +10,6 @@ from typing import Any, Never
 
 from pyfect import cause as Cause
 from pyfect import exit as Exit
-from pyfect._concurrency import for_each
 from pyfect._core import Effect, _Locally
 from pyfect._fiber import Fiber
 from pyfect.cluster import _cluster_abandon, cluster_metrics
@@ -23,7 +22,6 @@ from pyfect.cluster.cluster_error import (
 )
 from pyfect.cluster.cluster_schema import (
     InterruptOnTermination,
-    Persisted,
     is_uninterruptible_for_server,
 )
 from pyfect.cluster.entity._services import CurrentAddress, CurrentRunnerAddress, KeepAliveLatch
@@ -121,49 +119,49 @@ class _Activation:
 
     # --- replay and restart ---------------------------------------------------------------
 
+    def dispatch(
+        self, request: RequestEntry, write: WriteFn, message: FromClient, on: OnRequest | None
+    ) -> Effect[None]:
+        """Send a request to a handler generation. An interrupted request is
+        not run again: the server answers its interrupt as for a request it is
+        not running. The flag stays, so a later generation still applies it if
+        this one fails first."""
+        request.sent_to = write
+        request.sent_exit = False
+        if request.interrupted:
+            return write(0, rpc_message.Interrupt(request.message.envelope.request_id), None)
+        return write(0, message, on)
+
     def replay(self, write: WriteFn) -> Effect[None]:
-        """Replay the requests already dispatched before admitting new work."""
+        """Replay the requests already dispatched before admitting new work,
+        along with the persisted requests left for the rebuild. Requests
+        admitted meanwhile are sent too, and publishing in the same step as
+        the last check means later ones find the handlers ready."""
+
+        def awaits(request: RequestEntry) -> bool:
+            if (
+                request.sent_to is write
+                or self.active_requests.get(request.message.envelope.request_id) is not request
+            ):
+                return False
+            return request.interrupted or (
+                self.is_active() and (request.sent_to is not None or request.persisted)
+            )
 
         @gen
         def run():
-            if not self.is_active():
-                return
-            for request in list(self.active_requests.values()):
-                if not request.delivered:
-                    continue
-                request.sent_exit = False
-                yield from (
-                    self.write_interrupt(request, write)
-                    if request.interrupted
-                    else write(
-                        0, request_envelope(request), self.core.request_write_options(request)
-                    )
-                )
+            while waiting := [r for r in self.active_requests.values() if awaits(r)]:
+                for request in waiting:
+                    if awaits(request):
+                        yield from self.dispatch(
+                            request,
+                            write,
+                            request_envelope(request),
+                            self.core.request_write_options(request),
+                        )
+            self._ref().publish_unsafe(write)
 
         return run
-
-    def write_interrupt(self, request: RequestEntry, write: WriteFn) -> Effect[None]:
-        """An interrupted request is not run again: its handler generation
-        answers the interrupt as for a request it is not running. Each
-        generation gets it at most once; the flag stays, so a later
-        generation still applies it if this one fails first."""
-        if request.interrupt_sent_to is write:
-            return _VOID
-        request.interrupt_sent_to = write
-        return write(0, rpc_message.Interrupt(request.message.envelope.request_id), None)
-
-    def forward_interrupts(self) -> Effect[None]:
-        """Send the replacement handlers the interrupts remembered after their
-        requests were replayed."""
-
-        def body() -> Effect[None]:
-            write = self._ref().get_unsafe()
-            if write is None:
-                return _VOID
-            interrupted = [r for r in self.active_requests.values() if r.interrupted]
-            return for_each(interrupted, lambda r: self.write_interrupt(r, write)).as_void()
-
-        return suspend(body)
 
     def remove_active_request(self, request_id: Snowflake) -> None:
         """Drop a request that has left this entity, starting the idle timer
@@ -189,7 +187,7 @@ class _Activation:
 
         def after_wait(_: object) -> Effect[None]:
             if self.is_active():
-                return rebuild.and_then(self.forward_interrupts())
+                return rebuild
             return self.end_latch.open().as_void()
 
         def failed(next_cause: Cause.Cause[Any]) -> Effect[None]:
@@ -254,16 +252,21 @@ class _Activation:
                 return servers[0].write(client_id, message, on)
 
             def restart_from(cause: Cause.Cause[Any]) -> Effect[None]:
-                # Do not inherit the failed handler's transaction context.
-                if not activation.is_active():
-                    return activation.end_latch.open().as_void()
-                rebuild = activation._ref().rebuild_unsafe(
-                    from_=writes[0], prepare=activation.replay
-                )
-                if rebuild is None:
-                    return _VOID
-                restarting = set_context(activation.restart(cause, rebuild), handler_context)
-                return fork_in(restarting, core.manager_scope).as_void()
+                def supersede() -> Effect[None]:
+                    if not activation.is_active():
+                        return activation.end_latch.open().as_void()
+                    rebuild = activation._ref().rebuild_unsafe(
+                        from_=writes[0], prepare=activation.replay
+                    )
+                    if rebuild is None:
+                        return _VOID
+                    # Do not inherit the failed handler's transaction context.
+                    restarting = set_context(activation.restart(cause, rebuild), handler_context)
+                    return fork_in(restarting, core.manager_scope).as_void()
+
+                # A reply failing during replay supersedes the very fiber
+                # running this, which must still fork the restart.
+                return suspend(supersede).uninterruptible()
 
             def write_again(request: RequestEntry) -> Effect[None]:
                 return servers[0].write(
@@ -315,7 +318,7 @@ class _Activation:
 
             def answer(request: RequestEntry, exit: Exit.Exit[Any, Any]) -> Effect[None]:
                 request_id = request.message.envelope.request_id
-                persisted = core.storage_enabled and request.message.annotations.get(Persisted)
+                persisted = core.storage_enabled and request.persisted
                 if persisted and isinstance(exit, Exit.Failure) and exit.cause.has_interrupts:
                     # A durable request interrupted by shutdown, or abandoned
                     # because this owner can no longer serve it, is left for
@@ -430,24 +433,29 @@ class _Activation:
     # --- writing to the server --------------------------------------------------------------
 
     def write(self, client_id: int, message: FromClient, on: OnRequest | None) -> Effect[None]:
+        """The storage read loop serves every entity, so nothing it delivers
+        waits for the handlers to be ready, which they never are if every
+        rebuild fails. Only a request that is not persisted waits, on its
+        sender's fiber."""
+
         def body() -> Effect[None]:
-            ref = self._ref()
             if not isinstance(message, rpc_message.Request):
                 return self._write_control(client_id, message, on)
             if not self.is_active():
                 return interrupt()
-            current = ref.get_unsafe()
-            if current is None:
-                return ref.await_.race_first(self.retired.wait()).flat_map(
-                    lambda _: self.write(client_id, message, on)
-                )
             request = self.active_requests.get(Snowflake(int(message.id)))
-            if request is None:
+            # A rebuild may have sent the request since it was admitted.
+            if request is None or request.sent_to is not None:
                 return _VOID
-            request.delivered = True
-            if request.interrupted:
-                return self.write_interrupt(request, current)
-            return current(client_id, message, on)
+            ref = self._ref()
+            current = ref.get_unsafe()
+            if current is not None:
+                return self.dispatch(request, current, message, on)
+            if request.persisted:
+                return _VOID  # Left for the rebuild to send.
+            return ref.await_.race_first(self.retired.wait()).flat_map(
+                lambda _: self.write(client_id, message, on)
+            )
 
         return suspend(body)
 
@@ -459,18 +467,27 @@ class _Activation:
         current = ref.get_unsafe()
         if current is not None:
             return current(client_id, message, on)
-        if isinstance(message, rpc_message.Interrupt):
-            # Waiting could stall the sender for good if every rebuild fails,
-            # so remember the interrupt for the next generation.
-            self.remember_interrupt(Snowflake(int(message.request_id)))
-            return _VOID
-        return ref.await_.flat_map(lambda write: write(client_id, message, on))
-
-    def remember_interrupt(self, request_id: Snowflake) -> None:
-        request = self.active_requests.get(request_id)
-        # Uninterruptible requests ignore it.
-        if request is not None and not is_uninterruptible_for_server(request.message.annotations):
-            request.interrupted = True
+        preparing = ref.preparing_unsafe()
+        match message:
+            case rpc_message.Interrupt():
+                request = self.active_requests.get(Snowflake(int(message.request_id)))
+                if (
+                    request is None
+                    or request.interrupted
+                    or is_uninterruptible_for_server(request.message.annotations)
+                ):
+                    return _VOID
+                # Remembered for the next dispatch, unless already replayed.
+                request.interrupted = True
+                if preparing is None or request.sent_to is not preparing:
+                    return _VOID
+                return preparing(client_id, message, on)
+            case rpc_message.Ack():
+                # Without a replacement, the chunk came from the failed
+                # handlers, and nothing waits for its ack.
+                return _VOID if preparing is None else preparing(client_id, message, on)
+            case _:
+                return ref.await_.flat_map(lambda write: write(client_id, message, on))
 
     # --- draining -------------------------------------------------------------------------
 
@@ -497,7 +514,7 @@ class _Activation:
                 for request_id, request in list(activation.active_requests.items()):
                     annotations = request.message.annotations
                     if (
-                        not request.delivered
+                        request.sent_to is None
                         or request.sent_exit
                         or not annotations.get(InterruptOnTermination)
                         or is_uninterruptible_for_server(annotations)
@@ -534,7 +551,7 @@ class _Activation:
 
     def is_delivered(self, request_id: Snowflake) -> bool:
         request = self.active_requests.get(request_id)
-        return request is not None and request.delivered
+        return request is not None and request.sent_to is not None
 
 
 def _mailbox_series(

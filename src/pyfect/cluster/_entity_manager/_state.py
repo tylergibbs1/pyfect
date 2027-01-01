@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from pyfect._core import Effect
 from pyfect.cause import Cause
 from pyfect.cluster._active_teardowns import ActiveTeardowns
+from pyfect.cluster.cluster_schema import Persisted
 from pyfect.cluster.entity._handlers import Concurrency
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.message import IncomingRequestLocal
@@ -42,16 +43,16 @@ class RequestTransaction:
 
 @dataclass(eq=False, slots=True, kw_only=True)
 class RequestEntry:
-    """A request in an entity's mailbox. ``delivered`` excludes requests
-        awaiting their first dispatch from replay; ``terminating`` treats an
-        early termination interrupt as a shutdown one; an ``interrupted`` request
-    is never run again; a request with a
-        ``caller_scope`` does not outlive its caller."""
+    """A request in an entity's mailbox. ``terminating`` treats an early
+    termination interrupt as a shutdown one; an ``interrupted`` request is
+    never run again; a request with a ``caller_scope`` does not outlive its
+    caller."""
 
     rpc: AnyRpc
     message: IncomingRequestLocal
     sent_reply: bool = False
-    delivered: bool = False
+    sent_to: WriteFn | None = None
+    """The handler generation the request, or its interrupt, was last sent to."""
     sent_exit: bool = False
     terminating: bool = False
     last_sent_chunk: Chunk[Any] | None = None
@@ -63,8 +64,10 @@ class RequestEntry:
     interrupted: bool = False
     """An interrupt arrived while no handlers were ready; it is sent to each
     later handler generation instead of the request."""
-    interrupt_sent_to: WriteFn | None = None
-    """The handler generation the remembered interrupt was last sent to."""
+
+    @property
+    def persisted(self) -> bool:
+        return self.message.annotations.get(Persisted)
 
 
 @dataclass(eq=False, slots=True, kw_only=True)

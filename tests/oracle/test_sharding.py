@@ -22,7 +22,7 @@ from typing import Any, Never, TypedDict, cast
 
 import pyfect as fx
 from pyfect import exit as Exit
-from pyfect import metric, testing
+from pyfect import metric, stream, testing
 from pyfect import schema as S
 from pyfect._fiber import Fiber
 from pyfect.cause import Die
@@ -62,6 +62,7 @@ from pyfect.cluster.snowflake import Snowflake
 from pyfect.context import Context, Tag
 from pyfect.deferred import Deferred
 from pyfect.duration import millis
+from pyfect.errors import Done
 from pyfect.logger import LogLevel
 from pyfect.queue import Queue
 from pyfect.rpc import make as make_rpc
@@ -163,16 +164,25 @@ class DefectingBox(Entity, type="DefectingBox"):
     )
 
 
+class DefectingStreamBox(
+    Entity, type="DefectingStreamBox", rpc_annotations=Context.make(Persisted, True)
+):
+    stream = make_rpc("Stream", success=S.Int, stream=True)
+    send = make_rpc("Send", payload=S.Struct(DiePayload), success=S.String)
+
+
+def _send_or_die(request: Request[DiePayload]) -> fx.Effect[str]:
+    return fx.die(RuntimeError("boom")) if request.payload["die"] else fx.succeed("ok")
+
+
+defecting_box_layer = DefectingBox.to_layer(
+    DefectingBox.handlers().handle(DefectingBox.send)(_send_or_die)
+).pipe(fx.layer.provide_merge(test_sharding))
+
+
 @testing.effect
 def test_interrupting_a_request_that_keeps_defecting_does_not_stall_other_entities():
     """interrupting a request that keeps defecting does not stall other entities"""
-
-    def send(request: Request[DiePayload]) -> fx.Effect[str]:
-        return fx.die(RuntimeError("boom")) if request.payload["die"] else fx.succeed("ok")
-
-    layer = DefectingBox.to_layer(DefectingBox.handlers().handle(DefectingBox.send)(send)).pipe(
-        fx.layer.provide_merge(test_sharding)
-    )
 
     @fx.gen
     def body():
@@ -186,7 +196,73 @@ def test_interrupting_a_request_that_keeps_defecting_does_not_stall_other_entiti
         yield from testing.adjust("1 second")
         assert healthy.poll_unsafe() == Exit.succeed("ok")
 
-    yield from body.pipe(fx.provide(layer))
+    yield from body.pipe(fx.provide(defecting_box_layer))
+
+
+@testing.effect
+def test_another_request_to_a_repeatedly_defecting_entity_does_not_stall_other_entities():
+    """sending another request to a repeatedly defecting entity does not stall other entities
+    (Effect main, #12213)"""
+
+    @fx.gen
+    def body():
+        yield from testing.adjust("1 millis")
+        client = yield from DefectingBox.client()
+        dying = yield from client("a").send({"die": True}).fork(start_immediately=True)
+        yield from testing.adjust("1 second")
+        queued = yield from client("a").send({"die": False}).fork(start_immediately=True)
+
+        healthy = yield from client("b").send({"die": False}).fork(start_immediately=True)
+        yield from testing.adjust("1 second")
+        assert healthy.poll_unsafe() == Exit.succeed("ok")
+
+        yield from dying.interrupt()
+        yield from testing.adjust("10 seconds")
+        assert queued.poll_unsafe() == Exit.succeed("ok")
+
+    yield from body.pipe(fx.provide(defecting_box_layer))
+
+
+@testing.effect
+def test_acknowledging_a_chunk_on_a_repeatedly_defecting_entity_does_not_stall_other_entities():
+    """acknowledging a stream chunk on a repeatedly defecting entity does not stall other
+    entities (Effect main, #12213)"""
+    chunks = yield from Queue[int, Done].unbounded()
+    layer = DefectingStreamBox.to_layer(
+        DefectingStreamBox.handlers()
+        .handle(DefectingStreamBox.stream)(lambda _: stream.from_queue(chunks))
+        .handle(DefectingStreamBox.send)(_send_or_die),
+        concurrency="unbounded",
+    ).pipe(fx.layer.provide_merge(test_sharding))
+
+    @fx.gen
+    def body():
+        yield from testing.adjust("1 millis")
+        client = yield from DefectingStreamBox.client()
+        received = yield from client("a").stream(as_queue=True, stream_buffer_size=1)
+        yield from chunks.offer(0)
+        yield from testing.adjust("1 millis")
+        # With the client's buffer full, the next chunk is acknowledged only once 0 is taken.
+        yield from chunks.offer(1)
+        yield from testing.adjust("1 millis")
+
+        dying = yield from client("a").send({"die": True}).fork(start_immediately=True)
+        yield from testing.adjust("1 second")
+
+        assert (yield from received.take()) == 0
+        yield from testing.adjust("1 second")
+
+        healthy = yield from client("b").send({"die": False}).fork(start_immediately=True)
+        yield from testing.adjust("1 second")
+        assert healthy.poll_unsafe() == Exit.succeed("ok")
+
+        assert (yield from received.take()) == 1
+        yield from dying.interrupt()
+        yield from testing.adjust("10 seconds")
+        yield from chunks.offer(2)
+        assert (yield from received.take()) == 2
+
+    yield from scoped(body).pipe(fx.provide(layer))
 
 
 @testing.effect

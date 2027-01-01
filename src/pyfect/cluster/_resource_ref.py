@@ -114,6 +114,19 @@ class ResourceRef[A = Unsubscripted]:
         state = self._state
         return state.value if isinstance(state, _Ready) else None
 
+    def preparing_unsafe(self) -> A | None:
+        """The acquired resource, while ``prepare`` runs."""
+        state = self._state
+        return state.value if isinstance(state, _Pending) else None
+
+    def publish_unsafe(self, value: A) -> None:
+        """Make the resource being prepared ready before ``prepare`` returns,
+        leaving no gap between its last step and publication. A superseded
+        resource is ignored."""
+        state = self._state
+        if isinstance(state, _Pending) and state.value is value:
+            self._publish(state, value)
+
     @property
     def await_(self) -> Effect[A]:
         """The resource, once ready (interrupted when the ref is closed)."""
@@ -138,7 +151,8 @@ class ResourceRef[A = Unsubscripted]:
     ) -> Effect[None] | None:
         """Replace the resource, unless it is no longer ``from_`` (the same
         object, when given) or the ref is closed; ``None`` when nothing is
-        rebuilt."""
+        rebuilt. Superseding a rebuild interrupts it, so a caller running
+        inside its ``prepare`` runs the returned effect uninterruptibly."""
         state = self._state
         match state:
             case _Closed():
@@ -198,10 +212,8 @@ class ResourceRef[A = Unsubscripted]:
             prepared = void if prepare is None else prepare(value)
 
             def publish(_: None) -> Effect[None]:
-                if self._state is not pending:
-                    return interrupt()
-                self._publish(pending, value)
-                return void
+                self.publish_unsafe(value)
+                return void if self.get_unsafe() is value else interrupt()
 
             return prepared.flat_map(publish)
 
