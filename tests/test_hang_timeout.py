@@ -166,3 +166,65 @@ def test_a_snippet_waits_for_its_servers_start_outside_its_alarm(
             "E *Failed: test hung: still running after 0.5s",
         ]
     )
+
+
+STARVED_TEST = """
+import os
+import subprocess
+import sys
+import time
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def three_busy_processes_on_the_same_cpu():
+    os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
+    busy = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(3)]
+    time.sleep(0.3)
+    yield
+    for process in busy:
+        process.kill()
+    for process in busy:
+        process.wait()
+
+
+def test_computes_for_half_its_limit():
+    began = time.thread_time()
+    while time.thread_time() - began < 0.5:
+        pass
+
+
+def test_computes_for_good():
+    began = time.thread_time()
+    try:
+        while True:
+            pass
+    finally:
+        print(f"computed for {time.thread_time() - began:.0f} s")
+"""
+
+
+@pytest.mark.skipif(
+    not Path("/proc/self/schedstat").exists(), reason="run-queue time is Linux's schedstat"
+)
+def test_a_test_waiting_for_a_cpu_is_not_hung_and_one_that_never_ends_is(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With every CPU busy, two tests that parse all of src/ failed as hung after 60 s in which
+    they computed for 26 s and waited for a CPU for the rest."""
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent))
+    pytester.makepyfile(STARVED_TEST)
+    pytester.makeini("[pytest]\ntest_timeout = 1\n")
+    result = pytester.runpytest_subprocess(
+        "-p", "_timeout", "-p", "no:randomly", timeout=SUBPROCESS_TIMEOUT
+    )
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(
+        [
+            "*_ test_computes_for_good _*",
+            "E *Failed: test hung: still running after 1s",
+            "the test also waited * s for a CPU, which its limit leaves out",
+            "computed for 1 s",
+        ]
+    )
