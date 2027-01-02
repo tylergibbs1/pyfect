@@ -8,7 +8,8 @@ future Effect's returns the shared promise of.
 
 import asyncio
 import gzip
-from typing import Any, Never
+from collections.abc import Callable
+from typing import Any, Literal, Never
 
 import pytest
 
@@ -29,7 +30,7 @@ from pyfect.http.web import WebRequest
 from pyfect.http.web_handler import request_from_web
 from pyfect.logger import CurrentLogAnnotations, CurrentLoggers, Logger
 from pyfect.net.net_address import inet_address_unsafe, ipv4_loopback
-from pyfect.scope import add_finalizer, scoped
+from pyfect.scope import Scope, add_finalizer, scoped
 from pyfect.tracer import CurrentTracer, NativeSpan, SpanRequest, Tracer
 
 BIG_JSON = '{"text":"' + "All work and no play makes Jack a dull boy. " * 100 + '"}'
@@ -250,9 +251,7 @@ def test_routes_a_query_only_url_to_the_root_of_a_router_mounted_under_a_prefix(
 
     @fx.fn
     def program():
-        admin = yield from router.to_http_effect(
-            router.use(lambda service: service.add("GET", "/", _echo_url))
-        )
+        admin = yield from router.to_http_effect(router.add("GET", "/", _echo_url))
         routes = router.use(
             lambda service: service.prefixed("/admin").add("*", "*", admin.or_die())
         )
@@ -264,12 +263,18 @@ def test_routes_a_query_only_url_to_the_root_of_a_router_mounted_under_a_prefix(
 _ADMIN = router.add("GET", "/admin/stats", server_response.text("admin stats"))
 
 
+type _App = fx.Effect[HttpServerResponse, Never, router.Provided]
+
+
 def _mounted(
-    sub_app: fx.Layer[Never, Never, HttpRouter], method: Any, path: str, guard: Any
+    sub_app: fx.Layer[Never, Never, HttpRouter],
+    method: Literal["*", "GET"],
+    path: str,
+    guard: Callable[[_App], _App],
 ) -> fx.Layer[Never, Never, HttpRouter]:
     """A router with ``sub_app`` at ``path``, behind ``guard``."""
 
-    def add(service: HttpRouterService) -> fx.Effect[None, Any, Any]:
+    def add(service: HttpRouterService) -> fx.Effect[None, Never, Scope]:
         return router.to_http_effect(sub_app).flat_map(
             lambda admin: service.add(method, path, guard(admin.or_die()))
         )
@@ -306,8 +311,8 @@ def test_only_serves_sub_app_routes_through_the_mount(
     """(pyfect) toHttpEffect sub-apps, Effect's two titles taken from a table: a sub-app's routes
     are reached only through the handler that mounts it, never around its check."""
 
-    def guard(admin: Any) -> Any:
-        def check(request: ServerRequest) -> Any:
+    def guard(admin: _App) -> _App:
+        def check(request: ServerRequest) -> _App:
             if request.headers.get("authorization") != "Bearer admin":
                 return effect.succeed(server_response.text("unauthorized", status=401))
             return admin
@@ -328,7 +333,7 @@ def test_mounts_a_sub_app_at_one_of_its_own_routes() -> None:
 @testing.effect
 def test_serve_does_not_reuse_a_router_layer_memoized_outside_it() -> Any:
     """serve does not reuse an HttpRouter.layer memoized outside it"""
-    served: list[Any] = []
+    served: list[server.HttpApp] = []
     http_server = server.make(
         address=inet_address_unsafe(ipv4_loopback, 0),
         serve=lambda app, _middleware: effect.sync(lambda: served.append(app)),

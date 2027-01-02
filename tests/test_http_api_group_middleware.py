@@ -100,21 +100,14 @@ def test_an_added_endpoint_is_not_served_without_the_declared_middleware() -> No
 
 
 def test_group_endpoints_are_only_assigned_through_the_middleware_funnel() -> None:
-    """Every ``endpoints`` assignment in group.py goes through ``_wrapped``
-    (or keeps ``cls.endpoints``, already wrapped), so a new class method
-    cannot bring in endpoints that skip the declared middleware."""
+    """Every ``endpoints`` assignment in group.py goes through ``_extended``, which wraps
+    the endpoints it adds, so a new class method cannot bring in endpoints that skip the
+    declared middleware (``_derive`` takes the others from ``cls.endpoints`` itself)."""
     import ast
 
     import _source
 
     tree = _source.tree(_source.SRC / "http_api" / "group.py")
-
-    def funnelled(value: ast.expr) -> bool:
-        if isinstance(value, ast.IfExp):
-            return funnelled(value.body) and funnelled(value.orelse)
-        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-            return value.func.id == "_wrapped"
-        return ast.unparse(value) == "cls.endpoints"
 
     assignments = [
         node
@@ -124,7 +117,7 @@ def test_group_endpoints_are_only_assigned_through_the_middleware_funnel() -> No
     ]
     assert len(assignments) >= 2
     for node in assignments:
-        assert funnelled(node.value), ast.unparse(node)
+        assert ast.unparse(node.value).startswith("_extended("), ast.unparse(node)
 
 
 # --- the served set is the declared set ------------------------------------------

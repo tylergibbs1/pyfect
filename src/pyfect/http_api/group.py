@@ -21,7 +21,7 @@ group class (a subclass, the tag of the same handlers).
 from __future__ import annotations
 
 import types
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, ClassVar, Generic, Never, Self, TypeVar, Union, cast, get_args, get_origin
 
 from pyfect.context import Context, Tag, TagLike
@@ -75,7 +75,7 @@ class HttpApiGroup(Tag[GroupService], Generic[M_co, MT_co], base=True):
             super().__init_subclass__(key=cls.key, _alias=True, **kwargs)
             own = _own_endpoints(cls)
             if own:
-                cls.endpoints = {**cls.endpoints, **_wrapped(cls, own)}
+                cls.endpoints = _extended(cls, cls.endpoints, own)
             return
         # Groups sharing an identifier are one service, as in Effect; the key is derived from
         # a route name, so it doesn't warn as a chosen key does.
@@ -84,10 +84,10 @@ class HttpApiGroup(Tag[GroupService], Generic[M_co, MT_co], base=True):
         cls.top_level = top_level
         cls.annotations = annotations if annotations is not None else Context.empty()
         cls.origin = cls
-        endpoints: dict[str, AnyEndpoint] = {}
+        inherited: dict[str, AnyEndpoint] = {}
         for base in reversed(cls.__mro__[1:]):
-            endpoints |= getattr(base, "endpoints", {})
-        cls.endpoints = endpoints | _wrapped(cls, _own_endpoints(cls))
+            inherited |= getattr(base, "endpoints", {})
+        cls.endpoints = _extended(cls, inherited, _own_endpoints(cls))
 
     def method(self, identifier: str, /) -> Any:
         """On a client's group, the client method of the endpoint
@@ -102,17 +102,17 @@ class HttpApiGroup(Tag[GroupService], Generic[M_co, MT_co], base=True):
     def _derive(
         cls,
         *,
-        changed: Mapping[str, AnyEndpoint] | None = None,
-        added: Mapping[str, AnyEndpoint] | None = None,
+        change: Callable[[AnyEndpoint], AnyEndpoint] = lambda endpoint: endpoint,
+        added: tuple[AnyEndpoint, ...] = (),
         annotations: Context[Any] | None = None,
     ) -> type[Self]:
-        """This group with its own endpoints ``changed`` (they keep their middleware) and
-        others ``added``, which get the middleware the group declares."""
+        """This group with ``change`` made to each of its endpoints, which keep their
+        middleware, and with others ``added``, which get the middleware it declares."""
         derived = types.new_class(cls.__name__, (cls,))
         derived.__qualname__ = cls.__qualname__
         derived.__module__ = cls.__module__
-        endpoints = cls.endpoints if changed is None else changed
-        derived.endpoints = {**endpoints, **_wrapped(derived, added)} if added else endpoints
+        kept = {identifier: change(endpoint) for identifier, endpoint in cls.endpoints.items()}
+        derived.endpoints = _extended(derived, kept, {e.identifier: e for e in added})
         derived.annotations = cls.annotations if annotations is None else annotations
         return derived
 
@@ -120,19 +120,19 @@ class HttpApiGroup(Tag[GroupService], Generic[M_co, MT_co], base=True):
     def add(cls, *endpoints: AnyEndpoint) -> type[Self]:
         """This group with more endpoints (read them from ``endpoints``;
         declare them as attributes to type a client's methods)."""
-        return cls._derive(added={endpoint.identifier: endpoint for endpoint in endpoints})
+        return cls._derive(added=endpoints)
 
     @classmethod
     def prefix(cls, prefix: str) -> type[Self]:
         """This group with every endpoint under ``prefix``."""
-        return cls._derive(changed={k: e.prefix(prefix) for k, e in cls.endpoints.items()})
+        return cls._derive(change=lambda endpoint: endpoint.prefix(prefix))
 
     @classmethod
     def middleware(cls, middleware: AnyMiddleware) -> type[Self]:
         """This group with every endpoint wrapped by ``middleware``. Only the
         endpoints' run time changes; to type the handlers and clients,
         declare it as the group's type argument."""
-        return cls._derive(changed={k: e.middleware(middleware) for k, e in cls.endpoints.items()})
+        return cls._derive(change=lambda endpoint: endpoint.middleware(middleware))
 
     @classmethod
     def annotate[S, T](cls, tag: TagLike[S, T], value: S) -> type[Self]:
@@ -145,13 +145,11 @@ class HttpApiGroup(Tag[GroupService], Generic[M_co, MT_co], base=True):
     @classmethod
     def annotate_endpoints[S, T](cls, tag: TagLike[S, T], value: S) -> type[Self]:
         """This group with an annotation on every endpoint."""
-        return cls._derive(changed={k: e.annotate(tag, value) for k, e in cls.endpoints.items()})
+        return cls._derive(change=lambda endpoint: endpoint.annotate(tag, value))
 
     @classmethod
     def annotate_endpoints_merge(cls, annotations: Context[Any]) -> type[Self]:
-        return cls._derive(
-            changed={k: e.annotate_merge(annotations) for k, e in cls.endpoints.items()}
-        )
+        return cls._derive(change=lambda endpoint: endpoint.annotate_merge(annotations))
 
     @staticmethod
     def make(identifier: str, *, top_level: bool = False) -> type[HttpApiGroup[Never]]:
@@ -209,12 +207,15 @@ def _refuse_merge(cls: type) -> None:
         )
 
 
-def _wrapped(cls: type, endpoints: Mapping[str, AnyEndpoint]) -> Mapping[str, AnyEndpoint]:
-    """``endpoints``, new to the group ``cls``, each wrapped by the middleware it declares.
-    Once only: wrapping one again would move that middleware outside those added since."""
+def _extended(
+    cls: type, kept: Mapping[str, AnyEndpoint], added: Mapping[str, AnyEndpoint]
+) -> Mapping[str, AnyEndpoint]:
+    """``kept``, the endpoints the group ``cls`` derives from others, and those ``added`` to
+    it, wrapped by the middleware it declares. Only these: wrapping one again would move that
+    middleware outside those added since."""
     middlewares = _declared_middlewares(cls)
-    out: dict[str, AnyEndpoint] = {}
-    for identifier, endpoint in endpoints.items():
+    out = dict(kept)
+    for identifier, endpoint in added.items():
         wrapped = endpoint
         for middleware in middlewares:
             wrapped = wrapped.middleware(middleware)

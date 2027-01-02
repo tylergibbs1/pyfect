@@ -269,7 +269,7 @@ def _spec(endpoint: Any) -> dict[str, Any]:
 
 
 def _path_params(schema: Any) -> object:
-    return list(_spec(ep.get("a", "/a/:id/:x", params=schema))["paths"])
+    return list(_spec(ep.get("a", "/a/:id/b:x", params=schema))["paths"])
 
 
 def _multipart_form(schema: Any) -> object:

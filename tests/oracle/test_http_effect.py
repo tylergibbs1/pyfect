@@ -446,7 +446,7 @@ def test_reports_a_failed_cause_without_the_built_in_client_errors() -> None:
         def __http_response__(self) -> fx.Effect[HttpServerResponse]:
             return effect.succeed(server_response.empty(status=409))
 
-    schema_error = fx.run_sync(S.decode_unknown_effect(S.Finite)("abc").flip())
+    schema_error = fx.run_sync(S.decode_unknown_effect(S.Finite)("abc").flip().or_die())
     respondable = Gone("respondable")
     failed = Cause(tuple(map(Fail, (schema_error, NoSuchElementException(), respondable, "boom"))))
     reported: list[object] = []
@@ -456,7 +456,7 @@ def test_reports_a_failed_cause_without_the_built_in_client_errors() -> None:
     )
 
     # The middleware propagates the cause, so both reporting paths see it.
-    def middleware(app: Any) -> Any:
+    def middleware(app: http_effect.HttpApp[Any, Any]) -> http_effect.HttpApp[Any, Any]:
         return app.tap_cause(lambda cause: effect.sync(lambda: seen.append(cause)))
 
     async def main() -> int:
