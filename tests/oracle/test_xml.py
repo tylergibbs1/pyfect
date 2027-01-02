@@ -728,7 +728,8 @@ def test_namespaces_count_in_equality_and_repr_and_survive_pickling() -> None:
     assert repr(element).endswith("namespace='urn:t', local_name='a')")
     assert repr(Element("a")) == "Element(name='a', attributes={}, children=())"
     assert pickle.loads(pickle.dumps(element)) == element
-    for state in (("a", {}, ()), ("a", {}, (), None)):
+    states: list[tuple[object, ...]] = [("a", {}, ()), ("a", {}, (), None)]
+    for state in states:
         old = Element.__new__(Element)
         old.__setstate__(state)
         assert old == Element("a", {}, ())

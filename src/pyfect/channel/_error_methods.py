@@ -152,7 +152,7 @@ class ErrorMethods(
         return _errors.catch_if(self, predicate, f, or_else)
 
     @overload
-    def catch_filter[EB, X, O2, E2 = Never, D2 = None, R2 = Never](
+    def catch_filter[EB, O2, X = Never, E2 = Never, D2 = None, R2 = Never](
         self,
         filter: Callable[[OutErr_co], Result[EB, X]],
         f: Callable[[EB], Channel[O2, E2, D2, InElem_contra, InErr_contra, InDone_contra, R2]],

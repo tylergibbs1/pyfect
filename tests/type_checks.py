@@ -732,6 +732,10 @@ def check_filter_combinators(
         eff.catch_filter(not_found, lambda s: fx.succeed(0.5)),
         fx.Effect[int | float, Invalid, Port],
     )
+    # A filter that rejects nothing leaves no error.
+    assert_type(
+        eff.catch_filter(lambda e: fx.Ok(str(e)), fx.succeed), fx.Effect[int | str, Never, Port]
+    )
 
     def from_invalid(e: Invalid) -> fx.Effect[None, Gone]:
         return fx.fail(Gone())
