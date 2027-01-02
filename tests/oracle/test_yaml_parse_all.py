@@ -1,50 +1,27 @@
 """Ports of Effect's ``encoding/Yaml.test.ts``: its ``document boundaries`` block, the
 streams ``parseAll`` reads. Each test's docstring is the Effect test title; an ``it.each``
-table is a parametrized test.
-
-``parse_all`` returns a ``Result``, as Effect's does; ``parse`` raises ``ValueError`` until
-pyfect 0.8.0. Both skip directives other than ``%YAML 1.2`` and a directive without a
-following ``---`` until 0.8.0, so Effect's ``rejects %s`` table of directives is not ported
-here (``tests/_effect_titles_080.py``), and neither is rejecting a plain scalar that continues
-after a comment.
-"""
+table is a parametrized test."""
 
 from __future__ import annotations
 
 import pytest
 
 from pyfect.encoding import yaml
-from pyfect.result import Err, Ok
+from pyfect.result import Ok
 
-
-def parse_all(source: str) -> list[object]:
-    result = yaml.parse_all(source)
-    assert isinstance(result, Ok), result
-    return result.value
-
-
-def parse_all_failure(source: str) -> str:
-    result = yaml.parse_all(source)
-    assert isinstance(result, Err), result
-    assert result.error.kind == "Decode"
-    assert result.error.module == "Yaml"
-    assert result.error.input == source
-    return result.error.message
+from ._yaml import both_failure_messages, failure_message, parse, parse_all
 
 
 def test_keeps_a_quoted_hash_and_continues_a_plain_scalar_after_a_document_start_marker():
     """keeps a quoted hash and continues a plain scalar after a document start marker"""
     source = "--- ['q # z', b\n  c]\n"
-    assert yaml.parse(source) == ["q # z", "b c"]
+    assert parse(source) == ["q # z", "b c"]
     assert parse_all(source) == [["q # z", "b c"]]
 
 
-def test_continues_a_plain_scalar_after_a_comment_on_a_document_start_line():
-    """(pyfect) Effect 4.2 rejects a plain scalar continuing after a comment, also on a
-    document start line; pyfect 0.7 folds it, as it does after any flow comment"""
-    source = "--- ['a: \"q', b # end\n  c]\n"
-    assert yaml.parse(source) == ['a: "q', "b c"]
-    assert parse_all(source) == [['a: "q', "b c"]]
+def test_rejects_a_plain_scalar_continuing_after_a_comment_on_a_document_start_line():
+    """rejects a plain scalar continuing after a comment on a document start line"""
+    both_failure_messages("--- ['a: \"q', b # end\n  c]\n")
 
 
 @pytest.mark.parametrize(
@@ -95,8 +72,7 @@ def test_parses_a_stream_with_parse_all_and_rejects_it_in_parse(
 ):
     """parses a stream of %s with parseAll and rejects it in parse"""
     assert parse_all(source) == expected, name
-    with pytest.raises(ValueError, match="parse_all"):
-        yaml.parse(source)
+    assert "parse_all" in failure_message(source)
 
 
 @pytest.mark.parametrize(
@@ -159,23 +135,37 @@ def test_scopes_anchors_to_their_document():
         {"a": 1, "b": 1},
         {"c": 2, "d": 2},
     ]
-    assert "alias" in parse_all_failure("a: &x 1\n---\nb: *x\n")
+    assert "alias" in failure_message("a: &x 1\n---\nb: *x\n", yaml.parse_all)
 
 
 @pytest.mark.parametrize(
     ("name", "source"),
     [
+        ("a directive without a start marker", "%YAML 1.2\na: 1\n"),
+        ("a directive after a bare document", "a: 1\n%YAML 1.2\n---\nb: 2\n"),
+        ("an unsupported YAML version", "%YAML 1.1\n---\na: yes\n"),
+        ("a YAML directive with extra parameters", "%YAML 1.2 x\n---\na\n"),
+        ("a TAG directive", "%TAG !e! tag:example.com,2000:\n---\na: 1\n"),
+        ("an indented plain scalar starting with %", "a:\n  %foo\nb: 1\n"),
         ("content after an end marker following a mapping", "a: 1\n... trailing: 2\n"),
-        ("a block mapping on a start marker line", "--- a: 1\n"),
-        ("a block sequence on a start marker line", "--- - 1\n"),
+        ("a non-separation character after an end marker", "a: 1\n... \u00a0\n"),
+        ("a non-separation character before an end marker comment", "a: 1\n... \u00a0 # tail\n"),
+        (
+            "an unsupported YAML version after a byte order mark",
+            "1\n...\n\ufeff%YAML 1.1\n---\na: yes\n",
+        ),
     ],
 )
-def test_rejects_content_a_document_marker_line_cannot_hold(name: str, source: str):
-    """(pyfect) pyfect 0.7 read these markers as text (``{"--- a": 1}``); content after
-    ``...`` and a block collection after ``---`` fail, as in Effect"""
-    with pytest.raises(ValueError):
-        yaml.parse(source)
-    parse_all_failure(source)
+def test_document_boundaries_rejects(name: str, source: str):
+    """document boundaries rejects %s"""
+    both_failure_messages(source)
+
+
+@pytest.mark.parametrize("source", ["--- a: 1\n", "--- - 1\n"])
+def test_rejects_a_block_collection_on_a_document_start_line(source: str):
+    """(pyfect) it starts on the line after the marker"""
+    for message in both_failure_messages(source):
+        assert message == "Block collections cannot start on the document start line at line 1"
 
 
 def test_ends_a_document_s_block_scalar_at_a_marker_with_its_line_break():
@@ -183,21 +173,23 @@ def test_ends_a_document_s_block_scalar_at_a_marker_with_its_line_break():
     assert parse_all("--- |\n  a\n--- >+\n  b\n\n...\n") == ["a\n", "b\n\n"]
 
 
-def test_returns_nesting_past_the_recursion_limit_as_a_failure():
-    """(pyfect) ``parse_all`` returns the failure ``parse`` raises for deep nesting"""
-    assert "nested too deeply" in parse_all_failure("[" * 100_000 + "]" * 100_000)
-
-
 @pytest.mark.parametrize(
     ("source", "expected"),
-    [("|\n--- x\n", ["", "x"]), ('"a\n--- b"\n', None), ("a\n...\nb\n", ["a", "b"])],
+    [("|\n--- x\n", ["", "x"]), ("a\n...\nb\n", ["a", "b"])],
 )
-def test_ends_a_root_scalar_at_a_document_marker(source: str, expected: list[object] | None):
-    """(pyfect) pyfect 0.7 read a ``---`` or ``...`` line inside a root block or quoted
-    scalar as its content; a marker at the start of a line always ends the document"""
-    with pytest.raises(ValueError, match="parse_all"):
-        yaml.parse(source)
-    if expected is None:
-        parse_all_failure(source)
-    else:
-        assert parse_all(source) == expected
+def test_ends_a_root_scalar_at_a_document_marker(source: str, expected: list[object]):
+    """(pyfect) a marker at the start of a line always ends the document"""
+    assert "parse_all" in failure_message(source)
+    assert parse_all(source) == expected
+
+
+def test_a_quoted_scalar_does_not_continue_past_a_document_marker():
+    """(pyfect) a ``---`` line inside quotes ends the document, so the scalar is not closed"""
+    for message in both_failure_messages('"a\n--- b"\n'):
+        assert message == "Unterminated quoted YAML scalar"
+
+
+def test_strips_a_run_of_byte_order_marks_at_once():
+    """(pyfect) each mark may start a document prefix, and a run of them costs one pass"""
+    assert parse_all("\ufeff" * 200_000 + "a: 1\n") == [{"a": 1}]
+    assert yaml.parse("\ufeff") == Ok(None)

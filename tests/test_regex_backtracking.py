@@ -95,13 +95,7 @@ _YAML_RUNS: list[Callable[[int], str]] = [
 
 @pytest.mark.parametrize("make", _YAML_RUNS)
 def test_yaml_parses_long_runs_in_linear_time(make: Callable[[int], str]) -> None:
-    def parse(n: int) -> object:
-        try:
-            return yaml.parse(make(n))
-        except ValueError:
-            return None
-
-    assert _is_linear(parse)
+    assert _is_linear(lambda n: yaml.parse(make(n)))
 
 
 def test_a_resource_uri_template_matches_in_linear_time() -> None:

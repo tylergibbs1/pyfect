@@ -17,13 +17,13 @@ from pyfect import schema as S
 from pyfect._core import Effect
 from pyfect._js import text_encode
 from pyfect._json_text import stringify
+from pyfect.ai import _skill_markdown
 from pyfect.ai._mcp import pages
 from pyfect.ai._mcp.invoke import Invoke, RequestRejected
 from pyfect.ai._mcp.skill_rules import (
     EXTENSION_ID,
     is_safe_relative_path,
     js_order,
-    parse_frontmatter,
     skill_root,
 )
 from pyfect.ai._mcp.skill_schema import SKILL_FRONTMATTER, Skill, SkillResource
@@ -41,6 +41,7 @@ from pyfect.context import Context
 from pyfect.effect import fail, gen, succeed
 from pyfect.errors import IllegalArgumentError
 from pyfect.http import mime
+from pyfect.result import Err
 
 METHODS = frozenset({"skills/list", "skills/get", "resources/directory/read"})
 """The extension's methods, served while any skill is registered."""
@@ -170,9 +171,10 @@ def make_static_skill(  # noqa: PLR0911
 
     # The listed frontmatter is parsed from the served SKILL.md, so the two
     # cannot differ.
-    frontmatter = parse_frontmatter(_decode_text("text/markdown", skill_md[0]) or "")
-    if frontmatter is None:
-        return failed("SKILL.md must begin with YAML frontmatter holding a mapping")
+    parsed = _skill_markdown.parse(_decode_text("text/markdown", skill_md[0]) or "")
+    if isinstance(parsed, Err):
+        return failed(parsed.error)
+    frontmatter = parsed.value.frontmatter
     if frontmatter.get("name") != name:
         listed = stringify(frontmatter["name"]) if "name" in frontmatter else "undefined"
         return failed(f'the frontmatter name {listed} must equal "{name}"')

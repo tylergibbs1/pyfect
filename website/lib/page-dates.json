@@ -24,8 +24,8 @@
     "sha256": "d7a47d6aec26768235091b03d7b0109229703c0f269ccaa087cf50596250738b"
   },
   "ai-skills": {
-    "date": "2026-11-25",
-    "sha256": "d1e3295c5da5991c3750a71c5c5297664a02a84d7acc390b0c96ceb774726c1d"
+    "date": "2027-01-02",
+    "sha256": "f00fbbbf810ede7c868aaeabeb29c0aed28f39cebc900cd4a102ff76881af12c"
   },
   "ai-tool-ledger": {
     "date": "2026-11-26",
@@ -92,8 +92,8 @@
     "sha256": "89cee7b60a8fe648e18fcf9b09bee63d74f609c9be2f1628f39e924769e286e0"
   },
   "data-formats": {
-    "date": "2026-12-08",
-    "sha256": "c31582e97c6bfe2f0730172753f296dc0426ea72cae3eb171ad5753f389aba65"
+    "date": "2027-01-02",
+    "sha256": "8ed4cf0c1f5601e686e8eb5ef59d1f267285a2287c4ef4c2ac431bc634f3f488"
   },
   "devtools": {
     "date": "2026-11-25",
@@ -213,7 +213,7 @@
   },
   "streams": {
     "date": "2027-01-02",
-    "sha256": "fc0f3588291d10c978d63172623069e1a2eea66215182e9d6b75a9f16ef0ef49"
+    "sha256": "ca7723e86f0cf9a31e278e72cc841ffbebd0c353a0ff2a93e109210d8fd0e287"
   },
   "subinterpreters": {
     "date": "2026-11-20",

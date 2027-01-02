@@ -537,6 +537,38 @@ def test_rejects_a_verified_skill_md_whose_frontmatter_differs_from_the_listed_o
 
 
 @testing.effect
+def test_says_why_a_served_skill_md_cannot_be_read():
+    """(pyfect) the reason and the file's line, as Effect's ``internal/skillMarkdown.ts`` gives
+    them, in place of "differs from the frontmatter listed" """
+    skill = _skill(
+        {
+            "uri": "skill://refunds/SKILL.md",
+            "frontmatter": {"name": "refunds", "description": "Process refunds"},
+            "resources": "dynamic",
+        }
+    )
+    for served, reason in [
+        (
+            "---\nname: refunds\ndescription: @ops\n---\n",
+            (
+                "SKILL.md has invalid YAML frontmatter: Plain scalars cannot start with '@', "
+                "quote the text at line 3"
+            ),
+        ),
+        ("Body.\n", "SKILL.md must begin with YAML frontmatter holding a mapping"),
+    ]:
+        scripted = yield from scripted_skills(
+            {
+                "resources/read": lambda _, s=served: {
+                    "contents": [{"uri": "skill://refunds/SKILL.md", "text": s}]
+                }
+            }
+        )
+        error = yield from scripted.client.read_skill_resource(skill, skill["uri"]).flip()
+        assert error.reason.message == f"MCP skill skill://refunds/SKILL.md: {reason}"
+
+
+@testing.effect
 def test_reads_a_skill_md_whose_matching_frontmatter_has_protocol_looking_keys():
     """McpClient skills / should read a SKILL.md whose matching frontmatter has protocol-looking keys"""  # noqa: E501
     for key in ("~effect/Equal", "~effect/Hash"):

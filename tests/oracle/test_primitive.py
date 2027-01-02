@@ -391,7 +391,7 @@ def test_a_file_that_does_not_parse_fails_with_the_js_error_text(env: Services[A
         "Failed to parse '.toml' file content: EncodingError: Expected '=' at line 1, column 2"
     )
     assert (yield from failure("/bad.yaml", 'a: "b')).startswith(
-        "Failed to parse '.yaml' file content: SyntaxError: "
+        "Failed to parse '.yaml' file content: EncodingError: "
     )
 
 

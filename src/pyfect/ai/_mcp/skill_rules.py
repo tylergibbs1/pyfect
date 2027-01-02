@@ -1,5 +1,5 @@
 """The rules of the MCP Skills extension (SEP-2640) that both sides check:
-a skill's URI and paths, its ``SKILL.md`` frontmatter and its manifest
+a skill's URI and paths, its frontmatter and its manifest
 (Effect's ``internal/mcpSkills.ts``).
 
 https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/stable/skills.mdx
@@ -7,19 +7,15 @@ https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/stabl
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Mapping
-from typing import Any, cast
+from typing import Any
 
-from pyfect.ai._mcp.skill_schema import Skill, SkillFrontmatter
-from pyfect.encoding import yaml
+from pyfect.ai._mcp.skill_schema import Skill
 
 EXTENSION_ID = "io.modelcontextprotocol/skills"
 _SKILL_MD = "/SKILL.md"
 
-_FRONTMATTER = re.compile(r"﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|\Z)")
-_LEADING_NEWLINE = re.compile(r"\A\r?\n")
 _SKILL_NAME = re.compile(r"[a-z0-9]++(?:-[a-z0-9]++)*+")
 
 
@@ -36,40 +32,6 @@ def is_skill_name(name: str) -> bool:
     """The Agent Skills ``name`` rule: lowercase letters, digits and single
     hyphens, neither leading nor trailing, at most 64 characters."""
     return len(name) <= 64 and _SKILL_NAME.fullmatch(name) is not None
-
-
-def _as_json(value: object) -> object:
-    """``value`` as JSON carries it: ``.inf`` and ``.nan`` become ``None``."""
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, dict):
-        return {key: _as_json(item) for key, item in cast("dict[str, object]", value).items()}
-    if isinstance(value, list):
-        return [_as_json(item) for item in cast("list[object]", value)]
-    return value
-
-
-def split_skill_md(markdown: str) -> tuple[SkillFrontmatter, str] | None:
-    """The YAML frontmatter of a ``SKILL.md`` and the instructions after it,
-    or ``None`` when the file does not begin with a frontmatter block holding
-    a YAML mapping."""
-    found = _FRONTMATTER.match(markdown)
-    if found is None:
-        return None
-    try:
-        parsed = yaml.parse(found.group(1))
-    except ValueError:
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    frontmatter = cast("SkillFrontmatter", _as_json(cast("dict[str, object]", parsed)))
-    return frontmatter, _LEADING_NEWLINE.sub("", markdown[found.end() :], count=1)
-
-
-def parse_frontmatter(markdown: str) -> SkillFrontmatter | None:
-    """The YAML frontmatter of a ``SKILL.md`` (see ``split_skill_md``)."""
-    split = split_skill_md(markdown)
-    return None if split is None else split[0]
 
 
 def js_order(text: str) -> bytes:

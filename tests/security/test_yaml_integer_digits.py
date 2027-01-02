@@ -12,14 +12,13 @@ The decimal keys run with Python's own limit on ``int`` turned off, as a program
 
 from __future__ import annotations
 
-import contextlib
 import sys
 from collections.abc import Iterator
 
 import pytest
 from _guards import guards
 
-from pyfect.encoding import yaml
+from pyfect.encoding import _yaml_scalar, yaml
 
 _LIMIT = yaml.MAX_INTEGER_DIGITS
 _PYTHON_LIMIT = sys.int_info.default_max_str_digits
@@ -38,16 +37,15 @@ def no_python_limit() -> Iterator[None]:
 
 def _most_digits_converted(text: str, monkeypatch: pytest.MonkeyPatch) -> int:
     converted = [0]
-    convert = yaml._radix_int  # pyright: ignore[reportPrivateUsage]
+    convert = _yaml_scalar._radix_int  # pyright: ignore[reportPrivateUsage]
 
     def counted(sign: int, digits: str, radix: int) -> int:
         value = convert(sign, digits, radix)
         converted.append(len(digits.lstrip("0")))
         return value
 
-    monkeypatch.setattr(yaml, "_radix_int", counted)
-    with contextlib.suppress(ValueError):  # a key past the limit is refused
-        yaml.parse(text)
+    monkeypatch.setattr(_yaml_scalar, "_radix_int", counted)
+    yaml.parse(text)  # a key past the limit is refused
     return max(converted)
 
 

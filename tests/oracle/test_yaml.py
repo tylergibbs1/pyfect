@@ -4,12 +4,14 @@ Effect test title; an ``it.each`` table is a parametrized test."""
 from __future__ import annotations
 
 import re
-from typing import Any, cast
+from collections.abc import Callable
 
 import pytest
 
 from pyfect.encoding import yaml
-from pyfect.result import Err, Ok
+from pyfect.result import Ok
+
+from ._yaml import both_failure_messages, failure_message, parse, parse_all
 
 
 def test_parses_nested_block_and_flow_collections():
@@ -26,7 +28,7 @@ database:
     - user: guest
       roles: []
 """
-    assert yaml.parse(source) == {
+    assert parse(source) == {
         "name": "effect",
         "enabled": True,
         "ports": [3000, 3001],
@@ -51,7 +53,7 @@ folded: >-
   first
   second
 """
-    assert yaml.parse(source) == {
+    assert parse(source) == {
         "quoted": "line\nvalue",
         "literal": "first\nsecond\n",
         "folded": "first second",
@@ -70,7 +72,7 @@ indented: >-
     second
   third
 """
-    assert yaml.parse(source) == {
+    assert parse(source) == {
         "paragraph": "first\nsecond",
         "indented": "first\n  second\nthird",
     }
@@ -102,7 +104,7 @@ indented: >-
 )
 def test_preserves(name: str, source: str, expected: str):
     """preserves %s"""
-    assert yaml.parse(source) == {"message": expected}, name
+    assert parse(source) == {"message": expected}, name
 
 
 _SIBLING_CHOMPING = [
@@ -122,7 +124,7 @@ def test_block_scalar_chomping_applies_before_a_sibling_key(
     style: str, name: str, chomp: str, content: str, expected: str
 ):
     """block scalar chomping (%s) applies %s before a sibling key"""
-    assert yaml.parse(f"message: {style}{chomp}\n{content}next: 1\n") == {
+    assert parse(f"message: {style}{chomp}\n{content}next: 1\n") == {
         "message": expected,
         "next": 1,
     }, name
@@ -141,12 +143,12 @@ def test_block_scalar_chomping_applies_at_end_of_input(
     style: str, name: str, chomp: str, content: str, expected: str
 ):
     """block scalar chomping (%s) applies %s at end-of-input"""
-    assert yaml.parse(f"message: {style}{chomp}\n{content}") == {"message": expected}, name
+    assert parse(f"message: {style}{chomp}\n{content}") == {"message": expected}, name
 
 
 def test_parses_yaml_1_2_2_example_8_6_empty_scalar_chomping():
     """parses YAML 1.2.2 example 8.6 (empty scalar chomping)"""
-    assert yaml.parse("strip: >-\n\nclip: >\n\nkeep: |+\n\n") == {
+    assert parse("strip: >-\n\nclip: >\n\nkeep: |+\n\n") == {
         "strip": "",
         "clip": "",
         "keep": "\n",
@@ -155,7 +157,7 @@ def test_parses_yaml_1_2_2_example_8_6_empty_scalar_chomping():
 
 def test_preserves_kept_trailing_lines_in_block_sequence_entries():
     """preserves kept trailing lines in block sequence entries"""
-    assert yaml.parse("- |+\n  first\n\n- second\n") == ["first\n\n", "second"]
+    assert parse("- |+\n  first\n\n- second\n") == ["first\n\n", "second"]
 
 
 @pytest.mark.parametrize(
@@ -168,7 +170,7 @@ def test_preserves_kept_trailing_lines_in_block_sequence_entries():
 )
 def test_ends_scalars_before_less_indented_comments(indicator: str, content: str, expected: str):
     """ends %s scalars before less-indented comments"""
-    assert yaml.parse(f"message: {indicator}\n{content} # outside\nnext: 1\n") == {
+    assert parse(f"message: {indicator}\n{content} # outside\nnext: 1\n") == {
         "message": expected,
         "next": 1,
     }
@@ -176,8 +178,7 @@ def test_ends_scalars_before_less_indented_comments(indicator: str, content: str
 
 def test_rejects_less_indented_block_scalar_content():
     """rejects less-indented block scalar content"""
-    with pytest.raises(ValueError):
-        yaml.parse("message: |\n    first\n  second\nnext: 1\n")
+    failure_message("message: |\n    first\n  second\nnext: 1\n")
 
 
 def test_resolves_aliases():
@@ -189,7 +190,7 @@ defaults: &defaults
 development:
   settings: *defaults
 """
-    assert yaml.parse(source) == {
+    assert parse(source) == {
         "defaults": {"host": "localhost", "port": 5432},
         "development": {"settings": {"host": "localhost", "port": 5432}},
     }
@@ -197,13 +198,25 @@ development:
 
 def test_rejects_invalid_indentation():
     """rejects invalid indentation"""
-    with pytest.raises(ValueError):
-        yaml.parse("root:\n   child: true\n  sibling: false\n")
+    failure_message("root:\n   child: true\n  sibling: false\n")
+
+
+def test_rejects_block_keys_with_content_after_their_closing_quote():
+    """rejects block keys with content after their closing quote"""
+    for source in (
+        '"a" "b": 1\n',
+        "'a' x 'b': 1\n",
+        '"a"b: 1\n',
+        '!!str "a" x: 1\n',
+        'x:\n  - "a" b: 1\n',
+    ):
+        both_failure_messages(source)
+    assert parse("\"a\" : 1\n'b''c' : 2\n") == {"a": 1, "b'c": 2}
 
 
 def test_allows_tabs_on_comment_and_blank_lines_outside_scalars():
     """allows tabs on comment and blank lines outside scalars"""
-    assert yaml.parse("a: 1\n\t# comment\n\t\nb: 2\n") == {"a": 1, "b": 2}
+    assert parse("a: 1\n\t# comment\n\t\nb: 2\n") == {"a": 1, "b": 2}
 
 
 @pytest.mark.parametrize(
@@ -218,14 +231,12 @@ def test_allows_tabs_on_comment_and_blank_lines_outside_scalars():
 )
 def test_rejects_tabs_in(name: str, source: str):
     """rejects tabs in %s"""
-    with pytest.raises(ValueError, match="Tabs cannot be used for YAML indentation"):
-        yaml.parse(source)
+    assert "Tabs cannot be used for YAML indentation" in failure_message(source)
 
 
 def test_rejects_leading_empty_lines_more_indented_than_the_first_block_content_line():
     """rejects leading empty lines more indented than the first block content line"""
-    with pytest.raises(ValueError):
-        yaml.parse("text: |\n    \n  \tx\n")
+    failure_message("text: |\n    \n  \tx\n")
 
 
 @pytest.mark.parametrize(
@@ -291,7 +302,7 @@ def test_rejects_leading_empty_lines_more_indented_than_the_first_block_content_
 )
 def test_indentless_sequences_parses(name: str, source: str, expected: object):
     """indentless sequences parses $name"""
-    assert yaml.parse(source) == expected, name
+    assert parse(source) == expected, name
 
 
 _FLOW_SCALARS = [
@@ -415,20 +426,20 @@ _FLOW_SCALARS = [
 @pytest.mark.parametrize(("name", "source", "expected"), _FLOW_SCALARS)
 def test_multiline_flow_scalars_folds(name: str, source: str, expected: str):
     """multiline flow scalars folds %s"""
-    assert yaml.parse(source) == {"description": expected}, name
+    assert parse(source) == {"description": expected}, name
     nested = "\n".join(f"  {line}" for line in re.split(r"\r?\n", source))
-    assert yaml.parse(f"metadata:\n{nested}") == {"metadata": {"description": expected}}, name
+    assert parse(f"metadata:\n{nested}") == {"metadata": {"description": expected}}, name
 
 
 def test_ends_plain_scalars_at_sibling_keys_after_terminating_comments():
     """ends plain scalars at sibling keys after terminating comments"""
     source = "description: Deploy\n  and verify. # end\n# between keys\nenabled: true\n"
-    assert yaml.parse(source) == {"description": "Deploy and verify.", "enabled": True}
+    assert parse(source) == {"description": "Deploy and verify.", "enabled": True}
 
 
 def test_folds_plain_sequence_items():
     """folds plain sequence items"""
-    assert yaml.parse("- Deploy\n  and verify.\n- Finish\n") == ["Deploy and verify.", "Finish"]
+    assert parse("- Deploy\n  and verify.\n- Finish\n") == ["Deploy and verify.", "Finish"]
 
 
 @pytest.mark.parametrize(
@@ -495,7 +506,7 @@ def test_folds_plain_sequence_items():
 )
 def test_multiline_flow_collections_parses(name: str, source: str, expected: object):
     """multiline flow collections parses %s"""
-    assert yaml.parse(source) == expected, name
+    assert parse(source) == expected, name
 
 
 @pytest.mark.parametrize(
@@ -508,12 +519,14 @@ def test_multiline_flow_collections_parses(name: str, source: str, expected: obj
         ("unterminated multiline quoted item", 'a: ["x\n  y]\n'),
         ("quoted hash at the parent indentation", 'a: ["x\n# y"]\n'),
         ("quoted bracket at the parent indentation", 'a: ["x\n]y"]\n'),
+        ("continuation after an inline comment", "a: [b # end\n  c]\n"),
+        ("continuation after a comment line", "a: [b\n  # end\n  c]\n"),
+        ("key continuation after an inline comment", "a: {b # end\n  c: 1}\n"),
     ],
 )
 def test_multiline_flow_collections_rejects(name: str, source: str):
     """multiline flow collections rejects %s"""
-    with pytest.raises(ValueError):
-        yaml.parse(source)
+    failure_message(source)
 
 
 @pytest.mark.parametrize(
@@ -547,18 +560,68 @@ def test_multiline_flow_collections_rejects(name: str, source: str):
 )
 def test_scalar_conformance_boundaries_rejects(name: str, source: str):
     """scalar conformance boundaries rejects %s"""
-    with pytest.raises(ValueError):
-        yaml.parse(source)
+    failure_message(source)
 
 
 def test_preserves_numeric_decoding_and_quoted_colon_content():
     """preserves numeric decoding and quoted colon content"""
     source = "description: 123\nquoted: 'Use when: deploy'\ntrailing: \"Deploy:\"\n"
-    assert yaml.parse(source) == {
+    assert parse(source) == {
         "description": 123,
         "quoted": "Use when: deploy",
         "trailing": "Deploy:",
     }
+
+
+def test_resolves_plain_scalars_with_the_core_schema():
+    """resolves plain scalars with the core schema"""
+    source = (
+        "a: tRuE\nb: nULL\nc: .iNf\nd: 0X1F\ne: 0O17\nf: 1_000\ng: _1\nh: 012\ni: -012\n"
+        "j: 5.\nk: .5e3\nl: 0.\n"
+    )
+    assert parse(source) == {
+        "a": "tRuE",
+        "b": "nULL",
+        "c": ".iNf",
+        "d": "0X1F",
+        "e": "0O17",
+        "f": "1_000",
+        "g": "_1",
+        "h": 12,
+        "i": -12,
+        "j": 5,
+        "k": 500,
+        "l": 0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("null", None),
+        ("Null", None),
+        ("NULL", None),
+        ("~", None),
+        ("True", True),
+        ("FALSE", False),
+        ("-0x10", "-0x10"),
+        ("+0o7", "+0o7"),
+        ("+12", 12),
+        ("-.INF", float("-inf")),
+        ("+.inf", float("inf")),
+        ("+.nan", "+.nan"),
+        ("1.", 1.0),
+        ("1e3", 1000.0),
+        ("1e", "1e"),
+        ("2024-01-01", "2024-01-01"),
+        ("yes", "yes"),
+    ],
+)
+def test_reads_an_integer_as_an_int_and_another_number_as_a_float(source: str, expected: object):
+    """(pyfect) the core schema's spellings, in Python's types"""
+    value = parse(source)
+    assert value == expected
+    assert type(value) is type(expected)
 
 
 _SHAPES = [
@@ -583,13 +646,10 @@ _SHAPES = [
 def test_rejects_alone_and_before_or_after_valid_shapes(name: str, malformed: str):
     """malformed content around compatibility shapes rejects %s alone and before or
     after valid shapes"""
-    with pytest.raises(ValueError):
-        yaml.parse(malformed)
+    failure_message(malformed)
     for shape, source in _SHAPES:
-        with pytest.raises(ValueError):
-            yaml.parse(malformed + source)
-        with pytest.raises(ValueError):
-            yaml.parse(source + malformed)
+        failure_message(malformed + source)
+        failure_message(source + malformed)
         assert shape, name
 
 
@@ -619,28 +679,34 @@ def test_rejects_alone_and_before_or_after_valid_shapes(name: str, malformed: st
 )
 def test_compact_nested_block_sequences_parses(name: str, source: str, expected: object):
     """compact nested block sequences parses %s"""
-    assert yaml.parse(source) == expected, name
+    assert parse(source) == expected, name
 
 
 def test_parses_yaml_1_2_2_example_8_15_block_sequence_entry_types():
     """parses YAML 1.2.2 example 8.15 (block sequence entry types)"""
-    assert yaml.parse(
+    assert parse(
         "- # Empty\n- |\n block node\n- - one # Compact\n  - two # sequence\n"
         "- one: two # Compact mapping\n"
     ) == [None, "block node\n", ["one", "two"], {"one": "two"}]
 
 
-def test_rejects_a_less_indented_nested_entry():
-    """compact nested block sequences rejects a less-indented nested entry"""
-    with pytest.raises(ValueError):
-        yaml.parse("- - 1\n - 2\n")
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("less-indented nested entry", "- - 1\n - 2\n"),
+        ("nested sequence on a mapping key line", "a: - - 1\n"),
+        ("sequence on a mapping key line", "a: - 1\n"),
+    ],
+)
+def test_compact_nested_block_sequences_rejects_a(name: str, source: str):
+    """compact nested block sequences rejects a %s"""
+    failure_message(source)
 
 
-def test_reads_or_refuses_a_compact_sequence_of_any_depth():
+def test_refuses_a_line_of_dashes_in_linear_time():
     """(pyfect) each level reads its entry from the line in place, so a line of 200,000
-    dashes is read or refused (nested too deeply) without copying the line per level"""
-    result = yaml.parse_all("- " * 200_000 + "1")
-    assert isinstance(result, Ok) or "nested too deeply" in result.error.message
+    dashes is refused without copying the line per level"""
+    assert "depth" in failure_message("- " * 200_000 + "1")
 
 
 @pytest.mark.parametrize(
@@ -653,7 +719,7 @@ def test_reads_or_refuses_a_compact_sequence_of_any_depth():
 )
 def test_preserves_a_dash_in_a_plain_continuation_of_a(name: str, source: str, expected: object):
     """preserves a dash in a plain continuation of a %s"""
-    assert yaml.parse(source) == expected, name
+    assert parse(source) == expected, name
 
 
 @pytest.mark.parametrize(
@@ -661,8 +727,8 @@ def test_preserves_a_dash_in_a_plain_continuation_of_a(name: str, source: str, e
 )
 def test_preserves_indented_marker_as_a_mapping_value(marker: str, suffix: str):
     """preserves indented %s%s as a mapping value"""
-    assert yaml.parse(f"a:\n  {marker}{suffix}\n") == {"a": marker}
-    assert yaml.parse(f"metadata:\n  a:\n    {marker}{suffix}\n") == {"metadata": {"a": marker}}
+    assert parse(f"a:\n  {marker}{suffix}\n") == {"a": marker}
+    assert parse(f"metadata:\n  a:\n    {marker}{suffix}\n") == {"metadata": {"a": marker}}
 
 
 @pytest.mark.parametrize(
@@ -678,7 +744,7 @@ def test_preserves_indented_marker_as_a_mapping_value(marker: str, suffix: str):
 )
 def test_preserves_single_document_markers_around_a(name: str, source: str, expected: object):
     """preserves single-document markers around a %s"""
-    assert yaml.parse(source) == expected, name
+    assert parse(source) == expected, name
 
 
 @pytest.mark.parametrize(
@@ -699,15 +765,13 @@ def test_preserves_single_document_markers_around_a(name: str, source: str, expe
 )
 def test_resolves_anchored_multiline_scalars(name: str, source: str, expected: str):
     """resolves anchored multiline %s scalars"""
-    assert yaml.parse(source) == {"description": expected, "alias": expected}, name
+    assert parse(source) == {"description": expected, "alias": expected}, name
 
 
 def test_resolves_anchored_nested_indentless_sequences():
     """resolves anchored nested indentless sequences"""
     source = "metadata:\n  tools: &tools\n  - Read\n  - Bash\n  alias: *tools\n"
-    assert yaml.parse(source) == {
-        "metadata": {"tools": ["Read", "Bash"], "alias": ["Read", "Bash"]}
-    }
+    assert parse(source) == {"metadata": {"tools": ["Read", "Bash"], "alias": ["Read", "Bash"]}}
 
 
 def test_resolves_anchors_defined_inside_flow_collections():
@@ -716,7 +780,7 @@ def test_resolves_anchors_defined_inside_flow_collections():
         "mapping: {a: &value 1, b: *value}\nsequence: [&item one, *item, &empty, *empty]\n"
         "alias: *value\n"
     )
-    assert yaml.parse(source) == {
+    assert parse(source) == {
         "mapping": {"a": 1, "b": 1},
         "sequence": ["one", "one", None, None],
         "alias": 1,
@@ -726,19 +790,18 @@ def test_resolves_anchors_defined_inside_flow_collections():
 @pytest.mark.parametrize("source", ["{a: &}", "[&item[1]]", "[&first &second 1]"])
 def test_rejects_invalid_flow_anchor(source: str):
     """rejects invalid flow anchor %s"""
-    with pytest.raises(ValueError):
-        yaml.parse(source)
+    failure_message(source)
 
 
 def test_preserves_hashes_in_json_style_flow_strings_without_colon_spacing():
     """preserves hashes in JSON-style flow strings without colon spacing"""
-    assert yaml.parse('{"description":"Deploy # now"} # end\n') == {"description": "Deploy # now"}
+    assert parse('{"description":"Deploy # now"} # end\n') == {"description": "Deploy # now"}
 
 
 def test_preserves_hashes_in_single_and_double_quoted_flow_sequence_items():
     """preserves hashes in single- and double-quoted flow sequence items"""
     source = "descriptions: [\"Deploy # now\", 'Verify # later'] # end\n"
-    assert yaml.parse(source) == {"descriptions": ["Deploy # now", "Verify # later"]}
+    assert parse(source) == {"descriptions": ["Deploy # now", "Verify # later"]}
 
 
 @pytest.mark.parametrize(
@@ -754,7 +817,7 @@ def test_preserves_hashes_in_single_and_double_quoted_flow_sequence_items():
 )
 def test_sequence_entry_mappings_indented_past_the_dash_parses(source: str, expected: object):
     """sequence entry mappings indented past the dash parses $name"""
-    assert yaml.parse(source) == expected
+    assert parse(source) == expected
 
 
 @pytest.mark.parametrize(
@@ -764,14 +827,12 @@ def test_sequence_entry_mappings_indented_past_the_dash_parses(source: str, expe
 )
 def test_rejects_a_later_key_indented_by(source: str):
     """rejects a later key indented by %s"""
-    with pytest.raises(ValueError):
-        yaml.parse(source)
+    failure_message(source)
 
 
 def test_rejects_a_tab_before_the_first_key():
     """rejects a tab before the first key"""
-    with pytest.raises(ValueError, match="Tabs cannot be used for YAML indentation"):
-        yaml.parse("- \tname: a\n   age: 1\n")
+    assert "Tabs cannot be used for YAML indentation" in failure_message("- \tname: a\n   age: 1\n")
 
 
 def test_merges_mappings_with_explicit_keys_and_earlier_sources_taking_precedence():
@@ -786,7 +847,7 @@ items:
   - <<: *base
     a: 5
 """
-    result: Any = yaml.parse(source)
+    result = parse(source)
     assert result == {
         "base": {"a": 1, "b": 2},
         "other": {"b": 3, "c": 4},
@@ -799,14 +860,13 @@ items:
 
 def test_treats_quoted_merge_keys_as_ordinary_keys():
     """treats quoted merge keys as ordinary keys"""
-    assert yaml.parse("\"<<\": 1\nflow: {'<<': 2}\n") == {"<<": 1, "flow": {"<<": 2}}
+    assert parse("\"<<\": 1\nflow: {'<<': 2}\n") == {"<<": 1, "flow": {"<<": 2}}
 
 
 @pytest.mark.parametrize("source", ["<<: 1\n", "{<<: [{a: 1}, 2]}", "<<: {a: 1}\n<<: {b: 2}\n"])
 def test_rejects_invalid_merge_usage_in(source: str):
     """rejects invalid merge usage in %j"""
-    with pytest.raises(ValueError):
-        yaml.parse(source)
+    failure_message(source)
 
 
 @pytest.mark.parametrize(
@@ -822,30 +882,41 @@ def test_rejects_invalid_merge_usage_in(source: str):
 )
 def test_merge_and_indentation_errors_give_effect_s_message(source: str, message: str):
     """(pyfect) printed by Effect 4.1.2 under Node"""
-    with pytest.raises(ValueError) as raised:
-        yaml.parse(source)
-    assert str(raised.value) == message
+    assert failure_message(source) == message
 
 
-# Effect 4.2.1 titles the 0.7.x parser already meets.
+def test_rejects_a_document_whose_merges_copy_more_than_100_000_keys():
+    """rejects a document whose merges copy more than 100,000 keys"""
+    lines = ["a0: &a0 {k0: 0}"]
+    lines += [f"a{i}: &a{i} {{<<: *a{i - 1}, k{i}: {i}}}" for i in range(1, 600)]
+    assert "merge" in failure_message("\n".join(lines) + "\n")
+
+
+def test_gives_each_document_of_a_stream_its_own_merge_budget():
+    """(pyfect) two documents that each merge 60,000 keys are read, and one is not"""
+    keys = ", ".join(f"k{i}: {i}" for i in range(1000))
+    document = f"b: &b {{{keys}}}\n" + "".join(f"m{i}: {{<<: *b}}\n" for i in range(60))
+    assert len(parse_all(f"{document}---\n{document}")) == 2
+    twice = document + "".join(f"n{i}: {{<<: *b}}\n" for i in range(60))
+    assert "100000 keys" in failure_message(twice)
 
 
 def test_merges_within_the_budget():
     """merges within the budget"""
     keys = ", ".join(f"k{i}: {i}" for i in range(50))
     lines = [f"base: &base {{{keys}}}", *(f"m{i}: {{<<: *base}}" for i in range(500))]
-    result = cast("dict[str, dict[str, int]]", yaml.parse("\n".join(lines) + "\n"))
+    result = parse("\n".join(lines) + "\n")
     assert len(result["m499"]) == 50
 
 
 def test_keeps_ampersands_inside_plain_scalars():
     """keeps ampersands inside plain scalars"""
-    assert yaml.parse("a: x &\nb: [y &]\n") == {"a": "x &", "b": ["y &"]}
+    assert parse("a: x &\nb: [y &]\n") == {"a": "x &", "b": ["y &"]}
 
 
 def test_keeps_exclamation_marks_inside_plain_scalars():
     """keeps exclamation marks inside plain scalars"""
-    assert yaml.parse("a: x!y\nb: hello!\n") == {"a": "x!y", "b": "hello!"}
+    assert parse("a: x!y\nb: hello!\n") == {"a": "x!y", "b": "hello!"}
 
 
 def _flow(depth: int) -> str:
@@ -857,20 +928,176 @@ def _block(depth: int) -> str:
 
 
 @pytest.mark.parametrize("nested", [_flow, _block], ids=["flow", "block"])
-def test_allows_1000_nested_collections(nested: Any):
+def test_allows_1000_nested_collections(nested: Callable[[int], str]):
     """allows 1000 nested %s collections"""
-    yaml.parse(nested(1000))
+    assert isinstance(yaml.parse(nested(1000)), Ok)
+
+
+def test_counts_a_sequence_item_s_mapping_before_its_first_value():
+    """counts a sequence item's mapping before its first value"""
+    assert isinstance(yaml.parse(f"- k: {_flow(998)}\n"), Ok)
+    assert "depth" in failure_message(f"- k: {_flow(999)}\n")
+
+
+@pytest.mark.parametrize(
+    ("nested", "deep"), [(_flow, 100_000), (_block, 5000)], ids=["flow", "block"]
+)
+def test_rejects_deeper_nesting(nested: Callable[[int], str], deep: int):
+    """rejects deeper %s nesting"""
+    assert "depth" in failure_message(nested(1001))
+    assert "depth" in failure_message(nested(deep))
 
 
 def test_parses_a_dash_followed_by_content_or_a_key_s_colon():
     """parses a dash followed by content or a key's colon"""
-    assert yaml.parse("a: {-: [-1, -x, b - c]}\n") == {"a": {"-": [-1, "-x", "b - c"]}}
+    assert parse("a: {-: [-1, -x, b - c]}\n") == {"a": {"-": [-1, "-x", "b - c"]}}
 
 
-def _parse_all(source: str) -> list[object]:
-    result = yaml.parse_all(source)
-    assert isinstance(result, Ok), result
-    return result.value
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("a dash and a space before an item", "a: [- 1]\n"),
+        ("a dash and a tab before an item", "a: [-\t1]\n"),
+        ("a lone dash before a closing bracket", "a: [1, -]\n"),
+        ("a dash and a space before a key's colon", "a: {- : 1}\n"),
+        ("a block sequence entry in a multiline collection", "a: [\n  - 1\n]\n"),
+    ],
+)
+def test_flow_plain_scalars_starting_with_a_dash_rejects(name: str, source: str):
+    """flow plain scalars starting with a dash rejects %s"""
+    failure_message(source)
+
+
+def test_rejects_disallowed_leading_indicators_in_block_values():
+    """rejects disallowed leading indicators in block values (Effect main, #12414)"""
+    for source in (
+        "a: @b\n",
+        "a: `b\n",
+        "a: > text\n",
+        "a: |0\n",
+        "a: |10\n  b\n",
+        "a: ># comment\n  b\n",
+        "a: , b\n",
+        "a: ]\n",
+        "a: }\n",
+        "a: %b\n",
+        "a:\n  @b\n",
+        "a: &x `b\n",
+        "- @b\n",
+    ):
+        both_failure_messages(source)
+
+
+def test_rejects_disallowed_leading_indicators_in_block_keys():
+    """rejects disallowed leading indicators in block keys (Effect main, #12414)"""
+    for indicator in ("@", "`", "|", ">", ",", "]", "}", "%"):
+        both_failure_messages(f"x: 1\n{indicator}a: b\n")
+
+
+def test_rejects_disallowed_leading_indicators_in_flow_scalars():
+    """rejects disallowed leading indicators in flow scalars (Effect main, #12414)"""
+    for source in (
+        "[@b]\n",
+        "[`b]\n",
+        "[|b]\n",
+        "[>b]\n",
+        "[%b]\n",
+        "[a, b,#comment\n]\n",
+        "{@a: b}\n",
+        "{a: >b}\n",
+    ):
+        both_failure_messages(source)
+
+
+def test_keeps_disallowed_indicators_inside_scalars_and_allowed_leading_punctuation():
+    """keeps disallowed indicators inside scalars and allowed leading punctuation (Effect main, #12414)"""  # noqa: E501
+    source = (
+        "email: ada@example.com\npipe: a | b > c\nfolded: first\n  @second\n  | third\n"
+        "listen: :8080\nrange: =1.2\noption: -x\nquestion: ?a\npath: ~/a\n"
+        "flow: [a@b, c|d, e#f, :80, =1, -x, ?a, ~/a]\n"
+    )
+    assert parse(source) == {
+        "email": "ada@example.com",
+        "pipe": "a | b > c",
+        "folded": "first @second | third",
+        "listen": ":8080",
+        "range": "=1.2",
+        "option": "-x",
+        "question": "?a",
+        "path": "~/a",
+        "flow": ["a@b", "c|d", "e#f", ":80", "=1", "-x", "?a", "~/a"],
+    }
+
+
+def test_rejects_empty_flow_sequence_entries():
+    """rejects empty flow sequence entries (Effect main, #12414)"""
+    for source in ("[a, , b]\n", "[ , a]\n", "[,]\n", "[a, , ]\n", "[\n  a,\n  ,\n  b\n]\n"):
+        both_failure_messages(source)
+
+
+def test_allows_a_single_trailing_comma_and_property_only_entries():
+    """allows a single trailing comma and property-only entries (Effect main, #12414)"""
+    assert parse("[a, ]\n") == ["a"]
+    assert parse("[!!str , &x , : , a]\n") == ["", None, {"": None}, "a"]
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("a: 1\nb: @c\n", "Plain scalars cannot start with '@', quote the text at line 2"),
+        ("[a, @b]", "Plain scalars cannot start with '@', quote the text at flow offset 4"),
+        (
+            "a: > text\n",
+            "Invalid block scalar header, quote text that starts with '>' at line 1",
+        ),
+        ("[a, , b]", "Flow sequence entries cannot be empty at flow offset 4"),
+        (
+            "a: [- 1]",
+            (
+                "A flow plain scalar cannot start with '-' followed by white space or a flow"
+                " indicator at flow offset 1"
+            ),
+        ),
+        ("x: [a[, b]", "A flow plain scalar cannot contain '[' or '{' at flow offset 1"),
+        (
+            "{a:1}",
+            (
+                "Flow mapping key 'a:1' has no value, add a space after ':' or quote the key at"
+                " flow offset 4"
+            ),
+        ),
+        ("%YAML 1.1\n---\n", "Unsupported YAML version '1.1', only 1.2 is supported at line 1"),
+        ("%TAG ! x\n---\n", "Unsupported YAML directive '%TAG' at line 1"),
+        ("%YAML 1.2\na: 1\n", "Expected '---' after YAML directives at line 2"),
+        ("%YAML 1.2\n", "Expected '---' after YAML directives at line 2"),
+        ("%YAML 1.2\n%YAML 1.2\n---\n", "Duplicate %YAML directive at line 2"),
+        (
+            "a: !x 1\n",
+            (
+                "Unsupported YAML tag '!x', only the core tags !!str, !!int, !!float, !!bool,"
+                " !!null, !!seq, !!map are supported"
+            ),
+        ),
+        ("a: !!int x\n", "Scalar 'x' does not match the YAML tag !!int"),
+        ("a: !!str [1]\n", "A collection does not match the YAML tag !!str"),
+        ("a: !!map 1\n", "Node does not match the YAML tag !!map"),
+        ('"a" b: 1\n', "Unexpected content after quoted YAML key at line 1"),
+        ("a: - 1\n", "A block sequence cannot start on the same line as a mapping key or anchor"),
+        ("&a b: 1\n", "Mapping keys cannot carry an anchor, tag or alias at line 1"),
+        ("? a\n", "YAML explicit keys (`?`) are not supported at line 1"),
+        (
+            "a: 1\n---\n",
+            "Expected a single YAML document, use parse_all to parse a document stream at line 2",
+        ),
+        (
+            _flow(1001),
+            "YAML collections exceed the maximum nesting depth of 1000 at flow offset 1000",
+        ),
+    ],
+)
+def test_says_what_is_wrong_in_effect_s_words(source: str, message: str):
+    """(pyfect) the messages of Effect at 100139ba55"""
+    assert failure_message(source) == message
 
 
 @pytest.mark.parametrize(
@@ -903,14 +1130,87 @@ def test_flow_implicit_pairs_and_keys_without_values_parses(
     name: str, source: str, expected: object
 ):
     """flow implicit pairs and keys without values parses %s"""
-    assert yaml.parse(source) == expected, name
+    assert parse(source) == expected, name
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("a second separator in a sequence pair", "x: [a: b: c]\n"),
+        ("a second separator after a sequence item", "x: [a, b: c: d]\n"),
+        ("a second separator in a flow mapping value", "x: {a: b: c}\n"),
+    ],
+)
+def test_flow_implicit_pairs_and_keys_without_values_rejects(name: str, source: str):
+    """flow implicit pairs and keys without values rejects %s"""
+    failure_message(source)
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("an opening bracket in a key without a value", "x: {a[}\n"),
+        ("an opening brace in a key without a value", "x: {a{}\n"),
+        ("an opening bracket in a sequence pair key", "x: [a[: 1]\n"),
+        ("an opening bracket in a flow sequence value", "x: [a[, b]\n"),
+        ("an opening brace in a flow mapping value", "x: {b: a{}\n"),
+        ("a colon in a key without a value", "x: {a:1}\n"),
+    ],
+)
+def test_rejects_with_parse_and_parse_all(name: str, source: str):
+    """flow implicit pairs and keys without values rejects %s with parse and parseAll"""
+    both_failure_messages(source)
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "expected"),
+    [
+        (
+            "an apostrophe after a colon in a key",
+            "x: {a:'b: # note\n  42}\n",
+            {"x": {"a:'b": 42}},
+        ),
+        (
+            "a double quote after a colon in a key",
+            'x: {a:"b: # note\n  42}\n',
+            {"x": {'a:"b': 42}},
+        ),
+        (
+            "an apostrophe after a colon in a sequence item",
+            "x: [it:'s # note\n  ]\n",
+            {"x": ["it:'s"]},
+        ),
+        (
+            "a quoted key directly followed by a quoted value",
+            "x: {\"a\":'b' # note\n  }\n",
+            {"x": {"a": "b"}},
+        ),
+        (
+            "a multiline quoted key directly followed by a quoted value",
+            "x: {\"a\n  b\":'c # d'}\ny: {'e\n  f':\"g # h\"}\n",
+            {"x": {"a b": "c # d"}, "y": {"e f": "g # h"}},
+        ),
+        (
+            "a quoted key whose adjacent quoted value starts the next line",
+            "x: {\"a\"\n  :'b # c'}\ny: {'d' # k\n  :\"e # f\"}\n",
+            {"x": {"a": "b # c"}, "y": {"d": "e # f"}},
+        ),
+        (
+            "a comment between a key with a colon and its value",
+            "x: {http://example.com # endpoint\n  : 1}\n",
+            {"x": {"http://example.com": 1}},
+        ),
+    ],
+)
+def test_reads_with_parse_and_parse_all(name: str, source: str, expected: object):
+    """reads %s with parse and parseAll"""
+    assert parse(source) == expected
+    assert parse_all(source) == [expected]
 
 
 def test_rejects_an_empty_key_without_a_value():
     """rejects an empty key without a value"""
-    with pytest.raises(ValueError):
-        yaml.parse("x: {, a: 1}\n")
-    assert isinstance(yaml.parse_all("x: {, a: 1}\n"), Err)
+    both_failure_messages("x: {, a: 1}\n")
 
 
 def test_keeps_flow_indicators_and_colons_in_quoted_keys_and_values():
@@ -921,25 +1221,8 @@ def test_keeps_flow_indicators_and_colons_in_quoted_keys_and_values():
         "y": [{"a[": 1}],
         "z": ["a[", {"b": "c{"}],
     }
-    assert yaml.parse(source) == expected
-    assert _parse_all(source) == [expected]
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        ("x: {a:1}\n", {"x": {"a": 1}}),
-        ("x: {a:[1, 2], b:'c, d'}\n", {"x": {"a": [1, 2], "b": "c, d"}}),
-        ("x: {a: b: c}\n", {"x": {"a": "b: c"}}),
-        ("x: [a: b: c]\n", {"x": [{"a": "b: c"}]}),
-        ("x: [a[: 1]\n", {"x": [{"a[": 1}]}),
-    ],
-)
-def test_keeps_pyfect_0_7_json_like_flow_pairs(source: str, expected: object):
-    """(pyfect) until 0.8.0 a flow key's first ``:`` still splits a JSON-like pair when no
-    ``: `` follows it on its line, and a ``: `` in a flow value is text; Effect 4.2 rejects
-    these"""
-    assert yaml.parse(source) == expected
+    assert parse(source) == expected
+    assert parse_all(source) == [expected]
 
 
 @pytest.mark.parametrize(
@@ -953,22 +1236,13 @@ def test_keeps_pyfect_0_7_json_like_flow_pairs(source: str, expected: object):
 def test_ends_a_flow_key_at_the_colon_that_separates_it(source: str, expected: object):
     """(pyfect) pyfect 0.7 split a flow key at its first ``:`` (``{http://e: 2}`` was
     ``{"http": "//e: 2"}``); a ``:`` followed by a space ends it, as in YAML"""
-    assert yaml.parse(source) == expected
+    assert parse(source) == expected
 
 
-@pytest.mark.parametrize("source", ["x: {a[}\n", "x: {a]}\n", "x: {a{, b: 1}\n"])
-def test_rejects_a_flow_indicator_in_a_key_without_a_value(source: str):
-    """(pyfect) a key without a value cannot hold a flow indicator, as pyfect 0.7 already
-    refused these (it read a key up to its ``:``)"""
-    with pytest.raises(ValueError):
-        yaml.parse(source)
-
-
-def test_reads_a_key_s_json_like_colon_in_linear_time():
-    """(pyfect) only a key's first ``:`` looks ahead along its line, so a key of 100,000
-    colons before its ``: `` is read once"""
+def test_reads_a_key_of_many_colons_in_linear_time():
+    """(pyfect) a key of 100,000 colons before its ``: `` is read once"""
     key = "a:" * 100_000
-    assert yaml.parse(f"{{{key}b: 1}}") == {f"{key}b": 1}
+    assert parse(f"{{{key}b: 1}}") == {f"{key}b": 1}
 
 
 def test_reads_quoted_keys_that_start_with_a_property_indicator_as_text():
@@ -983,12 +1257,10 @@ def test_reads_quoted_keys_that_start_with_a_property_indicator_as_text():
         "flow": {"&b": 4, "*c": 5, "!!str": 6},
         "pair": [{"&d": 7}],
     }
-    assert yaml.parse(source) == expected
-    assert _parse_all(source) == [expected]
+    assert parse(source) == expected
+    assert parse_all(source) == [expected]
     printed = {"&a": 1, "*k": 2, "!x": 3, "!!str": {"&b": 4}}
-    result = yaml.stringify(printed)
-    assert isinstance(result, Ok)
-    assert yaml.parse(result.value) == printed
+    assert parse(yaml.stringify(printed).get_or_raise()) == printed
 
 
 @pytest.mark.parametrize(
@@ -997,7 +1269,7 @@ def test_reads_quoted_keys_that_start_with_a_property_indicator_as_text():
 )
 def test_converts_flow_keys_like_block_keys(name: str, source: str, expected: object):
     """converts %s flow keys like block keys"""
-    assert yaml.parse(source) == expected, name
+    assert parse(source) == expected, name
 
 
 @pytest.mark.parametrize(
@@ -1010,8 +1282,8 @@ def test_converts_flow_keys_like_block_keys(name: str, source: str, expected: ob
 )
 def test_reads_before_an_adjacent_colon_as_a_plain_key_in(source: str, expected: object):
     """reads ? before an adjacent colon as a plain key in %j"""
-    assert yaml.parse(source) == expected
-    assert _parse_all(source) == [expected]
+    assert parse(source) == expected
+    assert parse_all(source) == [expected]
 
 
 @pytest.mark.parametrize(
@@ -1026,7 +1298,7 @@ def test_reads_before_an_adjacent_colon_as_a_plain_key_in(source: str, expected:
 )
 def test_tab_after_a_sequence_dash_parses(name: str, source: str, expected: object):
     """tab after a sequence dash parses %s"""
-    assert yaml.parse(source) == expected, name
+    assert parse(source) == expected, name
 
 
 @pytest.mark.parametrize(
@@ -1034,18 +1306,16 @@ def test_tab_after_a_sequence_dash_parses(name: str, source: str, expected: obje
 )
 def test_rejects_a_tab_before_a(name: str, source: str):
     """rejects a tab before a %s"""
-    with pytest.raises(ValueError, match="Tabs cannot be used for YAML indentation"):
-        yaml.parse(source)
+    assert "Tabs cannot be used for YAML indentation" in failure_message(source)
 
 
 @pytest.mark.parametrize(
-    "source",
-    ["a: [b # end\n  c]\n", "a: [b\n  # end\n  c]\n", "a: {b # end\n  c: 1}\n", "a: [- 1]\n"],
+    ("name", "source"),
+    [("mapping key line", "a: -\t1\n"), ("document start line", "--- -\t1\n")],
 )
-def test_keeps_pyfect_0_7_flow_continuations_and_dashes(source: str):
-    """(pyfect) until 0.8.0 a plain flow scalar may continue after a comment and start with
-    ``- ``, which Effect 4.2 refuses"""
-    yaml.parse(source)
+def test_rejects_a_sequence_on_the(name: str, source: str):
+    """rejects a sequence on the %s"""
+    failure_message(source)
 
 
 @pytest.mark.parametrize(
@@ -1069,4 +1339,212 @@ def test_keeps_pyfect_0_7_flow_continuations_and_dashes(source: str):
 )
 def test_keeps_nbsp_and_u_2028(name: str, source: str, expected: object):
     """keeps NBSP and U+2028 %s"""
-    assert yaml.parse(source) == expected, name
+    assert parse(source) == expected, name
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "expected"),
+    [
+        (
+            "!!str",
+            "a: !!str 123\nb: !!str true\nc: !!str ~\nd: !!str\n",
+            {"a": "123", "b": "true", "c": "~", "d": ""},
+        ),
+        (
+            "!!int",
+            'a: !!int 0x10\nb: !!int "42"\nc: !!int -7\nd: !!int 0o17\n',
+            {"a": 16, "b": 42, "c": -7, "d": 15},
+        ),
+        (
+            "!!float",
+            'a: !!float 1\nb: !!float "2.5"\nc: !!float -.Inf\nd: !!float 1e3\n',
+            {"a": 1, "b": 2.5, "c": float("-inf"), "d": 1000},
+        ),
+        (
+            "!!bool",
+            'a: !!bool true\nb: !!bool "false"\nc: !!bool True\n',
+            {"a": True, "b": False, "c": True},
+        ),
+        (
+            "!!null",
+            'a: !!null ~\nb: !!null\nc: !!null ""\nd: !!null Null\n',
+            {"a": None, "b": None, "c": None, "d": None},
+        ),
+        (
+            "!!seq and !!map",
+            "a: !!seq\n- 1\nb: !!seq [2]\nc: !!map\n  d: 1\ne: !!map {f: 2}\n",
+            {"a": [1], "b": [2], "c": {"d": 1}, "e": {"f": 2}},
+        ),
+        ("a document root tag", "--- !!seq\n- 1\n", [1]),
+        (
+            "tags in flow collections",
+            "- !!int 1\n- [!!str 1, !!bool false]\n- {a: !!null }\n",
+            [1, ["1", False], {"a": None}],
+        ),
+        (
+            "empty flow scalars",
+            "a: {b: !!str}\nc: [!!str , x]\n",
+            {"a": {"b": ""}, "c": ["", "x"]},
+        ),
+        (
+            "anchors before and after tags",
+            'a: !!str &x 1\nb: *x\nc: &y !!int "7"\nd: *y\n',
+            {"a": "1", "b": "1", "c": 7, "d": 7},
+        ),
+        (
+            "block and quoted scalars",
+            "a: !!str |\n  x\nb: !!str 'y'\n",
+            {"a": "x\n", "b": "y"},
+        ),
+        ("a root quoted scalar with a colon", '!!str "x: y"\n', "x: y"),
+        ("a quoted sequence item with a colon", '- !!str "x: y"\n', ["x: y"]),
+        (
+            "quoted scalars with a hash",
+            'a: !!str "x # y"\nb: [!!str "x # y"]\n',
+            {"a": "x # y", "b": ["x # y"]},
+        ),
+        ("a root flow mapping", "!!map {a: 1}\n", {"a": 1}),
+        ("a tag before the end of a flow sequence", "a: [!!str]\n", {"a": [""]}),
+        ("a quoted ampersand", 'a: !!str "&"\n', {"a": "&"}),
+        (
+            "properties split across lines",
+            'a: !!str\n  &a 0x10\nb: *a\nc: !!int\n  &c "7"\nd: *c\n',
+            {"a": "0x10", "b": "0x10", "c": 7, "d": 7},
+        ),
+        (
+            "properties on later lines before an indentless sequence",
+            (
+                "a: !!seq\n  &a\n- 1\nb: *a\nc: &c\n  !!seq\n- 2\nd: *c\n"
+                "e:\n  !!seq &e\n- 3\nf: *e\n"
+            ),
+            {"a": [1], "b": [1], "c": [2], "d": [2], "e": [3], "f": [3]},
+        ),
+    ],
+)
+def test_tags_resolves(name: str, source: str, expected: object):
+    """tags resolves %s"""
+    assert parse(source) == expected
+
+
+def test_reads_a_tagged_number_in_its_python_type():
+    """(pyfect) ``!!float 1`` is a ``float`` and ``!!int "42"`` an ``int``"""
+    values = parse('[!!float 1, !!int "42", !!int 0x10, !!float .nan]')
+    assert [type(value) for value in values] == [float, int, int, float]
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("local tag", "a: !custom x\n"),
+        ("non-specific tag", "a: ! x\n"),
+        ("verbatim tag", "a: !<tag:yaml.org,2002:str> x\n"),
+        ("YAML 1.1 !!binary tag", "a: !!binary aGk=\n"),
+        ("YAML 1.1 !!timestamp tag", "a: !!timestamp 2001-12-14\n"),
+        ("unknown !! tag", "a: !!foo x\n"),
+    ],
+)
+def test_tags_rejects_a(name: str, source: str):
+    """tags rejects a %s"""
+    assert "tag" in failure_message(source)
+
+
+@pytest.mark.parametrize(
+    ("tag", "source"),
+    [
+        ("!!int", "a: !!int x\n"),
+        ("!!int", "a: !!int 1.5\n"),
+        ("!!float", "a: !!float x\n"),
+        ("!!float", "a: !!float 0x10\n"),
+        ("!!bool", "a: !!bool yes\n"),
+        ("!!null", "a: !!null x\n"),
+        ("!!str", "a: !!str [1]\n"),
+        ("!!seq", "a: !!seq {b: 1}\n"),
+        ("!!seq", "a: !!seq x\n"),
+        ("!!map", "a: !!map [1]\n"),
+        ("!!map", "a: !!map\n"),
+    ],
+)
+def test_rejects_content_that_does_not_match(tag: str, source: str):
+    """rejects content that does not match %s in %j"""
+    assert f"tag {tag}" in failure_message(source)
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("a second tag on a block key", "!!str !!int 1: value\n"),
+        ("an explicit key after a tag", "!!str ? bad: value\n"),
+        ("two anchors after a flow tag", "[!!str &a &b foo, *a, *b]\n"),
+        ("a tagged alias on the next line", "a: &a 42\nb: !!str\n  *a\n"),
+        ("a second tag on the next line", "a: !!str\n  !!int 1\n"),
+        ("a second anchor on the next line", "a: &x\n  &y 1\n"),
+        ("flow content directly after a tag", "{a: !!seq[1]}\n"),
+        ("a scalar tag on a flow sequence key", "!!str [1]: value\n"),
+        ("a scalar tag on a flow sequence key in a flow mapping", "{!!str [1]: value}\n"),
+        ("a scalar tag on a flow mapping key", "!!str {k: 1}: value\n"),
+        ("an empty anchor after a tag and anchor", "a: !!str &a &\nb: *a\n"),
+        ("an empty anchor after a tag", "a: !!str &\n"),
+        ("an empty anchor", "a: &\n"),
+        ("an empty anchor before content", "a: & x\n"),
+        ("an empty anchor on a key", "& : 1\n"),
+    ],
+)
+def test_tags_rejects(name: str, source: str):
+    """tags rejects %s"""
+    failure_message(source)
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("an alias block key", "a: &k key\n*k : 1\n"),
+        ("an alias flow key", "a: &n 1\nb: {*n : 2}\n"),
+        ("an alias with a colon in its name", "a: &a:b key\nb: {*a:b : 1}\n"),
+        ("an alias of a collection", "a: &k [1]\n*k : 2\n"),
+        ("an alias that resolves to <<", 'a: &k "<<"\nb: {*k : {x: 1}}\n'),
+        ("an anchored block key", "&k foo: 1\n"),
+        ("an anchored flow key", "a: {&f bar: 2}\n"),
+        ("an anchored flow key that converts", "{&a 0x10: 1}\n"),
+        ("an anchored merge key", "&a <<: {x: 1}\n"),
+        ("an anchored flow merge key", "b: {&c <<: {y: 2}, z: 3}\n"),
+        ("a tagged block key", "!!str 1: x\n"),
+        ("a tagged quoted block key", '!!str "[1]": a\n'),
+        ("a tagged flow key", "{!!str foo: 1}\n"),
+        ("an anchored flow sequence pair key", "x: [&k a: 1]\n"),
+        ("a tagged flow sequence pair key", "x: [!!str a: 1]\n"),
+        ("a tagged empty flow key without a value", "x: {!!str , a: 1}\n"),
+        ("an anchored empty flow key without a value", "x: {&m , c: 1}\n"),
+    ],
+)
+def test_mapping_key_properties_rejects_with_parse_and_parse_all(name: str, source: str):
+    """mapping key properties rejects %s with parse and parseAll"""
+    for message in both_failure_messages(source):
+        assert "cannot carry an anchor, tag or alias" in message
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("block scalar key", "? a\n: 1\n"),
+        ("block collection key", "? [a, b]\n: 1\n"),
+        ("flow mapping key", "{? a : 1}\n"),
+        ("empty block key", "? : 1\n"),
+    ],
+)
+def test_explicit_keys_rejects_a(name: str, source: str):
+    """explicit keys rejects a %s"""
+    assert "explicit key" in failure_message(source)
+
+
+def test_joins_the_escapes_of_a_surrogate_pair_and_refuses_a_code_point_past_unicode():
+    """(pyfect) two ``\\u`` escapes of a surrogate pair are one character, as in a JavaScript
+    string, and a ``\\U`` escape past U+10FFFF fails"""
+    # In ASCII: pytest-xdist cannot send a failure that holds half a pair.
+    assert ascii(parse(r'"\ud83d\ude00 \U0001F600"')) == r"'\U0001f600 \U0001f600'"
+    assert ascii(parse(r'"\ud83d"')) == r"'\ud83d'"
+    assert failure_message(r'"\U00110000"') == "Invalid code point 1114112"
+
+
+def test_reads_a_mapping_or_sequence_value_after_its_properties():
+    """(pyfect) an anchored collection is the value once its tag is checked"""
+    assert parse("a: &x !!map\n  b: 1\nc: *x\n") == {"a": {"b": 1}, "c": {"b": 1}}

@@ -109,8 +109,12 @@ def _asks_for_more(granted: dict[str, int], called: Mapping[str, object], name: 
     return found
 
 
+def _read(path: Path) -> object:
+    return yaml.parse(path.read_text(encoding="utf-8")).get_or_raise()
+
+
 def _workflow(name: str) -> dict[str, object]:
-    return _mapping(yaml.parse((GITHUB / "workflows" / name).read_text(encoding="utf-8")), name)
+    return _mapping(_read(GITHUB / "workflows" / name), name)
 
 
 def test_every_reusable_workflow_call_grants_what_the_called_workflow_asks_for():
@@ -367,9 +371,9 @@ def _install_script() -> str:
 
 
 def _parsed() -> dict[str, object]:
-    files = {path.name: yaml.parse(path.read_text(encoding="utf-8")) for path in WORKFLOWS}
+    files = {path.name: _read(path) for path in WORKFLOWS}
     for path in ACTIONS:
-        files[f"actions/{path.parent.name}"] = yaml.parse(path.read_text(encoding="utf-8"))
+        files[f"actions/{path.parent.name}"] = _read(path)
     return files
 
 

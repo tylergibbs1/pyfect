@@ -26,7 +26,8 @@ from pyfect import schema as S
 from pyfect._core import Effect
 from pyfect._json_text import stringify
 from pyfect._json_value import JsonValue
-from pyfect.ai._mcp.skill_rules import is_safe_relative_path, split_skill_md
+from pyfect.ai import _skill_markdown
+from pyfect.ai._mcp.skill_rules import is_safe_relative_path
 from pyfect.ai._mcp.skill_schema import (
     FRONTMATTER_COMPATIBILITY,
     FRONTMATTER_DESCRIPTION,
@@ -35,6 +36,7 @@ from pyfect.ai._mcp.skill_schema import (
 )
 from pyfect.effect import fail, suspend
 from pyfect.errors import IllegalArgumentError
+from pyfect.result import Err
 from pyfect.schema import ast
 from pyfect.schema import transformation as T
 
@@ -150,7 +152,8 @@ _decode_skill = S.decode_unknown_effect(Skill)
 def from_files(files: Mapping[str, str | bytes], /) -> Effect[Skill, IllegalArgumentError]:
     """The skill a ``SKILL.md`` and its supporting files hold. Fails with
     ``IllegalArgumentError`` when ``SKILL.md`` is missing, is not UTF-8,
-    does not begin with YAML frontmatter, or the skill is not valid."""
+    does not begin with YAML frontmatter that can be read (the message gives
+    the reason and the line), or the skill is not valid."""
 
     def parse() -> Effect[Skill, IllegalArgumentError]:
         supporting = dict(files)
@@ -162,12 +165,15 @@ def from_files(files: Mapping[str, str | bytes], /) -> Effect[Skill, IllegalArgu
                 skill_md = skill_md.decode("utf-8")
             except UnicodeDecodeError:
                 return fail(IllegalArgumentError("SKILL.md is not valid UTF-8"))
-        split = split_skill_md(skill_md)
-        if split is None:
-            return fail(IllegalArgumentError("SKILL.md is missing valid YAML frontmatter"))
-        frontmatter, instructions = split
+        parsed = _skill_markdown.parse(skill_md)
+        if isinstance(parsed, Err):
+            return fail(IllegalArgumentError(parsed.error))
         decoded = _decode_skill(
-            {"frontmatter": frontmatter, "instructions": instructions, "files": supporting}
+            {
+                "frontmatter": parsed.value.frontmatter,
+                "instructions": parsed.value.instructions,
+                "files": supporting,
+            }
         )
         return decoded.map_error(lambda error: IllegalArgumentError(error.message))
 

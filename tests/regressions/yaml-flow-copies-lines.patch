@@ -1,16 +1,13 @@
---- a/src/pyfect/encoding/yaml.py
-+++ b/src/pyfect/encoding/yaml.py
-@@ -633,12 +633,7 @@ class _FlowParser:
-             continuation = _Continuation.PLAIN if self._plain else _Continuation.TOKEN
-             line = self._next_line(self._depth, continuation)
-             if line is not None:
--                if self._token is not None:
--                    self._token.append(self._input[self._token_start :])
--                    self._token_start = 0
--                self._dropped += len(self._input)
--                self._input = f"\n{line}"
--                self._index = 0
-+                self._input += f"\n{line}"
-         return self._input[self._index : self._index + 1]
+--- a/src/pyfect/encoding/_yaml_flow.py
++++ b/src/pyfect/encoding/_yaml_flow.py
+@@ -357,9 +357,7 @@
+         self._commented = False
+         if continuation is not _Continuation.QUOTED:
+             line = self._without_comment(line, continuation)
+-        self._offset += len(self._line)
+-        self._line = f"\n{line}"
+-        self._index = 0
++        self._line += f"\n{line}"
+         return True
  
-     def _fail(self, message: str) -> Never:
+     def _without_comment(self, text: str, continuation: _Continuation) -> str:

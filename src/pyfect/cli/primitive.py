@@ -188,12 +188,17 @@ def _parse_toml(content: str) -> object:
     return toml.parse(content).get_or_raise()
 
 
+def _parse_yaml(content: str) -> object:
+    """``Result.getOrThrow(Yaml.parse(content))``."""
+    return yaml.parse(content).get_or_raise()
+
+
 _FILE_PARSERS: dict[str, Callable[[str], object]] = {
     "ini": ini.parse,
     "json": parse_json,
     "toml": _parse_toml,
-    "yml": yaml.parse,
-    "yaml": yaml.parse,
+    "yml": _parse_yaml,
+    "yaml": _parse_yaml,
 }
 
 

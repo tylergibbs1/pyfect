@@ -52,7 +52,7 @@ const answers: Record<string, (text: string) => unknown> = {
   json5: (t) => ok(Json5.parse(t), json),
   jsonc: (t) => ok(Jsonc.parse(t), json),
   toml: (t) => ok(Toml.parse(t), json),
-  yaml: (t) => thrown(() => json(Yaml.parse(t))),
+  yaml: (t) => ok(Yaml.parse(t), json),
   ini: (t) => thrown(() => json(Ini.parse(t))),
   duration: (t) =>
     some(Duration.fromInput(t), (d: any) => some(Duration.toNanos(d), String) ?? "infinity"),

@@ -31,8 +31,8 @@ match toml.parse("a = 1\na = 2"):
     case Ok():
         raise AssertionError("a key defined twice")
 
-# YAML: the value, or ValueError. Merge keys copy a mapping; explicit keys win.
-settings = yaml.parse(
+# YAML: a Result too. Merge keys copy a mapping; the mapping's own keys win.
+match yaml.parse(
     """
 base: &base
   retries: 3
@@ -41,14 +41,17 @@ prod:
   <<: *base
   timeout: 30
 """
-)
-print(settings)
-assert settings == {"base": {"retries": 3, "timeout": 5}, "prod": {"retries": 3, "timeout": 30}}
+):
+    case Ok(settings):
+        print(settings)
+    case Err(error):
+        raise AssertionError(error)
 
-try:
-    yaml.parse("hosts: [a, b")
-except ValueError as error:
-    print("invalid YAML:", error)
+match yaml.parse("owner: @platform"):
+    case Err(error):
+        print("invalid YAML:", error.message)
+    case Ok():
+        raise AssertionError("text starting with '@' needs quotes")
 
 # A stream of documents: parse_all returns a Result with one value per document.
 match yaml.parse_all("name: api\nreplicas: 2\n---\nname: worker\nreplicas: 1\n"):
@@ -61,7 +64,7 @@ match yaml.parse_all("name: api\nreplicas: 2\n---\nname: worker\nreplicas: 1\n")
 match yaml.stringify({"version": "1.0", "debug": False, "hosts": ["a", "b"]}):
     case Ok(text):
         print(text, end="")
-        assert yaml.parse(text) == {"version": "1.0", "debug": False, "hosts": ["a", "b"]}
+        assert yaml.parse(text) == Ok({"version": "1.0", "debug": False, "hosts": ["a", "b"]})
     case Err(error):
         raise AssertionError(error)
 

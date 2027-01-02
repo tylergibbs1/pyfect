@@ -24,6 +24,8 @@ from pyfect.encoding import yaml
 from pyfect.encoding.encoding_error import EncodingError
 from pyfect.result import Err, Ok
 
+from ._yaml import parse
+
 
 def _printed(value: object, *, indent: int = 2) -> str:
     result = yaml.stringify(value, indent=indent)
@@ -39,10 +41,6 @@ def _failure(value: object) -> EncodingError:
     assert error.kind == "Encode"
     assert error.input is value
     return error
-
-
-def _oracle(output: str) -> object:
-    return yaml.parse(output)
 
 
 def test_prints_scalars_nested_collections_and_empty_collections():
@@ -75,14 +73,14 @@ def test_prints_scalars_nested_collections_and_empty_collections():
         "      roles:\n"
         "        - admin\n"
     )
-    assert _oracle(output) == value
+    assert parse(output) == value
 
 
 def test_round_trips_nested_sequences_and_root_scalars_through_the_reference_parser():
     """round-trips nested sequences and root scalars through the reference parser"""
     values: list[object] = [[[1, 2], [], [[None]]], "text", 42, None, True]
     for value in values:
-        assert _oracle(_printed(value)) == value
+        assert parse(_printed(value)) == value
 
 
 @pytest.mark.parametrize(
@@ -108,7 +106,7 @@ def test_prints_a_string_so_it_re_parses_as_the_same_string(value: str, expected
     """prints %j as %s so it re-parses as the same string"""
     output = _printed(value)
     assert output == f"{expected}\n"
-    assert _oracle(output) == value
+    assert parse(output) == value
 
 
 def test_quotes_strings_and_keys_that_start_with_a_document_marker():
@@ -124,7 +122,7 @@ def test_quotes_mapping_keys_that_would_re_parse_as_other_types():
     value = {"true": 1, "1": 2, "a: b": 3, "": 4}
     output = _printed(value)
     assert output == '"true": 1\n"1": 2\n"a: b": 3\n"": 4\n'
-    assert _oracle(output) == value
+    assert parse(output) == value
 
 
 def test_quotes_strings_and_keys_that_yaml_1_1_parsers_read_as_other_types():
@@ -133,7 +131,7 @@ def test_quotes_strings_and_keys_that_yaml_1_1_parsers_read_as_other_types():
     for value in values:
         output = _printed({value: value})
         assert output == f'"{value}": "{value}"\n'
-        assert _oracle(output) == {value: value}
+        assert parse(output) == {value: value}
 
 
 def test_quotes_the_merge_key_so_it_stays_a_literal_key():
@@ -141,13 +139,13 @@ def test_quotes_the_merge_key_so_it_stays_a_literal_key():
     value = {"<<": {"a": 1}, "b": 2}
     output = _printed(value)
     assert output == '"<<":\n  a: 1\nb: 2\n'
-    assert _oracle(output) == value
+    assert parse(output) == value
 
 
 def test_fails_for_keys_that_do_not_fit_an_implicit_key_once_printed():
     """fails for keys that do not fit an implicit key once printed"""
     longest = "k" * 1024
-    assert _oracle(_printed({longest: 1})) == {longest: 1}
+    assert parse(_printed({longest: 1})) == {longest: 1}
 
     for key in ["k" * 1025, "k" * 1022 + ": x"]:
         message = _failure({"nested": {key: 1}}).message
@@ -172,7 +170,7 @@ def test_prints_a_multiline_string_as_a_literal_block_scalar_when_representable(
     """prints a multiline string %s as a literal block scalar when it is representable"""
     output = _printed({"text": value})
     assert output == f"text: {expected}"
-    assert _oracle(output) == {"text": value}
+    assert parse(output) == {"text": value}
 
 
 @pytest.mark.parametrize(
@@ -202,7 +200,7 @@ def test_escapes_so_the_output_contains_only_printable_characters(value: str, ex
     """escapes %s so the output contains only printable characters"""
     output = _printed(value)
     assert output == f"{expected}\n"
-    assert _oracle(output) == value
+    assert parse(output) == value
 
 
 def test_escapes_an_interior_byte_order_mark_in_a_mapping_key():
@@ -214,7 +212,7 @@ def test_prints_non_finite_numbers_and_negative_zero_so_they_round_trip():
     """prints non-finite numbers and negative zero so they round-trip"""
     output = _printed([math.inf, -math.inf, math.nan, -0.0, 1e21])
     assert output == "- .inf\n- -.inf\n- .nan\n- -0.0\n- 1e+21\n"
-    infinity, negative_infinity, nan, zero, large = cast("list[float]", _oracle(output))
+    infinity, negative_infinity, nan, zero, large = cast("list[float]", parse(output))
     assert (infinity, negative_infinity, large) == (math.inf, -math.inf, 1e21)
     assert math.isnan(nan)
     assert zero == 0
@@ -331,7 +329,7 @@ def test_fails_with_the_path_of_collections_nested_deeper_than_parse_accepts():
     """fails with the path of collections nested deeper than parse accepts"""
     # 1000 collections, counting the empty innermost one, as ``parse`` does.
     deepest = _nest(999, [], lambda value: [value])
-    assert _oracle(_printed(deepest)) == deepest
+    assert parse(_printed(deepest)) == deepest
     cases = [
         (_nest(1000, [], lambda value: [value]), "value" + "[0]" * 1000),
         (_nest(1000, {}, lambda value: {"a": value}), "value" + ".a" * 1000),
@@ -413,9 +411,9 @@ def test_round_trips_floats_and_ints_keeping_their_type():
     """(pyfect) a whole float prints as a float, so ``parse`` reads it back as a ``float``,
     not an ``int`` (JavaScript has one number type; ``1.0`` prints as ``1`` in Effect)"""
     values: list[object] = [*_NUMBERS, 0, 1, -1, 10**20]
-    parsed = cast("dict[str, list[object]]", _oracle(_printed({"x": values})))
+    parsed = cast("dict[str, list[object]]", parse(_printed({"x": values})))
     assert all(map(_same_number, parsed["x"], values)), parsed
-    nan = cast("list[float]", _oracle(_printed([math.nan])))[0]
+    nan = cast("list[float]", parse(_printed([math.nan])))[0]
     assert isinstance(nan, float)
     assert math.isnan(nan)
     assert _printed({"a": 1.0, "b": 1}) == "a: 1.0\nb: 1\n"
@@ -475,4 +473,4 @@ _VALUES = st.recursive(
 @settings(max_examples=300, deadline=None)
 def test_parse_reads_back_what_stringify_prints(value: object):
     """(pyfect) ``parse(stringify(value))`` is ``value``, with the same types"""
-    assert _identical(_oracle(_printed(value)), value)
+    assert _identical(parse(_printed(value)), value)

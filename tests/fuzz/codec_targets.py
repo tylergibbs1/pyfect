@@ -81,7 +81,7 @@ def toml_yaml_ini(data: bytes) -> None:
         case 0:
             toml.parse(value)
         case 1:
-            raises_only(lambda: yaml.parse(value), ValueError)
+            yaml.parse(value)
         case _:
             raises_only(lambda: ini.parse(value), TypeError)
 

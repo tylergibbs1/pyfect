@@ -574,6 +574,13 @@ def test_rejects_a_skill_md_without_frontmatter():
 
 
 @testing.effect
+def test_rejects_a_skill_md_whose_yaml_is_malformed_with_its_line():
+    """(pyfect) the reason and the line of the file, not only that it has no frontmatter"""
+    exit = yield from register_all(refunds("name: refunds\ndescription: @ops"))
+    assert_rejected(exit, "invalid YAML frontmatter: Plain scalars cannot start .* at line 3")
+
+
+@testing.effect
 def test_rejects_a_file_path_that_escapes_the_skill():
     """rejects a file path that escapes the skill"""
     for path in [

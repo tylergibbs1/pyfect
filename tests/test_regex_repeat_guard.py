@@ -75,7 +75,10 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
         "f'[{re.escape(delimiter)}\\r\\n\"]'",
     ): "a character class of the configured delimiter",
     ("src/pyfect/encoding/toml.py", "f'[0-9A-Fa-f]{{{length}}}'"): "a fixed count of hex digits",
-    ("src/pyfect/encoding/yaml.py", "f'[0-9A-Fa-f]{{{length}}}'"): "a fixed count of hex digits",
+    (
+        "src/pyfect/encoding/_yaml_scalar.py",
+        "f'[0-9A-Fa-f]{{{length}}}'",
+    ): "a fixed count of hex digits",
     (
         "src/pyfect/http/find_my_way/_parameters.py",
         "'(?:' + ''.join(regexps) + ')\\\\Z'",

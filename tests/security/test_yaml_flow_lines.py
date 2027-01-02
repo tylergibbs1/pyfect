@@ -12,22 +12,23 @@ import pytest
 from _guards import guards
 
 from pyfect.encoding import yaml
-from pyfect.encoding.yaml import _FlowParser  # pyright: ignore[reportPrivateUsage]
+from pyfect.encoding._yaml_flow import FlowParser
+from pyfect.result import Ok
 
 _LINES = 1000
 
 
 def _most_held(text: str, monkeypatch: pytest.MonkeyPatch) -> int:
     held: list[int] = []
-    peek = _FlowParser._peek  # pyright: ignore[reportPrivateUsage]
+    peek = FlowParser._peek  # pyright: ignore[reportPrivateUsage]
 
-    def counted(parser: _FlowParser) -> str:
+    def counted(parser: FlowParser) -> str:
         character = peek(parser)
         held.append(parser.held)
         return character
 
-    monkeypatch.setattr(_FlowParser, "_peek", counted)
-    yaml.parse(text)
+    monkeypatch.setattr(FlowParser, "_peek", counted)
+    assert isinstance(yaml.parse(text), Ok)
     return max(held)
 
 

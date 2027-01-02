@@ -141,7 +141,7 @@ ANSWERS_OF: dict[str, Callable[[str], Answer]] = {
     "json5": lambda t: _ok(json5.parse(t), _json),
     "jsonc": lambda t: _ok(jsonc.parse(t), _json),
     "toml": lambda t: _ok(toml.parse(t), _json),
-    "yaml": lambda t: _raises(lambda: _json(yaml.parse(t))),
+    "yaml": lambda t: _ok(yaml.parse(t), _json),
     "ini": lambda t: _raises(lambda: _json(ini.parse(t))),
     "duration": lambda t: _nanos(duration.from_input(t)),
     "duration_iso": lambda t: _nanos(duration.from_iso(t)),

@@ -15,6 +15,7 @@ from pyfect import schema as S
 from pyfect._core import Effect
 from pyfect._js import text_encode
 from pyfect._json_value import json_equal
+from pyfect.ai import _skill_markdown
 from pyfect.ai._mcp.client_discovery import (
     DiscoveryLimits,
     DiscoveryLimitsOptions,
@@ -30,7 +31,6 @@ from pyfect.ai._mcp.skill_rules import (
     entry_problem,
     is_direct_child,
     is_skill_file,
-    parse_frontmatter,
 )
 from pyfect.ai._mcp.skill_schema import SKILL, Skill, SkillResource
 from pyfect.ai.mcp_client_error import (
@@ -300,8 +300,10 @@ class SkillsClient:
             # Verified bytes can still carry other frontmatter than the listing, and
             # hosts must not load a skill whose two descriptions differ.
             text = content["text"] if "text" in content else data.decode("utf-8", "replace")
-            frontmatter = parse_frontmatter(text)
-            if frontmatter is not None and json_equal(frontmatter, skill["frontmatter"]):
+            parsed = _skill_markdown.parse(text)
+            if isinstance(parsed, Err):
+                return (yield from _invalid(f"MCP skill {uri}: {parsed.error}"))
+            if json_equal(parsed.value.frontmatter, skill["frontmatter"]):
                 return result
             return (
                 yield from _invalid(

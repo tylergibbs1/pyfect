@@ -57,11 +57,13 @@ def test_deeply_nested_toml_parses_and_too_deep_is_an_encoding_error() -> None:
     assert isinstance(too_deep, Err) and isinstance(too_deep.error, EncodingError)
 
 
-def test_deeply_nested_yaml_parses_and_too_deep_raises_value_error() -> None:
-    assert isinstance(yaml.parse("[" * 5000 + "]" * 5000), list)
-    assert isinstance(yaml.parse("".join(" " * depth + "- \n" for depth in range(3000))), list)
-    with pytest.raises(ValueError, match="nested too deeply"):
-        yaml.parse("[" * 100_000 + "]" * 100_000)
+def test_deeply_nested_yaml_parses_and_too_deep_is_an_encoding_error() -> None:
+    """``yaml`` nests 1000 collections, as Effect's, more than Python's recursion limit allows."""
+    assert isinstance(yaml.parse("[" * 1000 + "]" * 1000), Ok)
+    assert isinstance(yaml.parse("".join(" " * depth + "- \n" for depth in range(1000))), Ok)
+    too_deep = yaml.parse("[" * 100_000 + "]" * 100_000)
+    assert isinstance(too_deep, Err)
+    assert "maximum nesting depth of 1000" in too_deep.error.message
 
 
 @pytest.mark.parametrize("space", ["\x1c", "\x1f", "\x85"])
@@ -172,10 +174,11 @@ def test_yaml_and_json_integers_past_their_digit_limits_are_refused() -> None:
     from pyfect.encoding import MAX_JSON_INTEGER_DIGITS
 
     limit = yaml.MAX_INTEGER_DIGITS
-    assert yaml.parse("a: " + "7" * limit) == {"a": int("7" * limit)}
+    assert yaml.parse("a: " + "7" * limit) == Ok({"a": int("7" * limit)})
     for text in ("a: " + "7" * (limit + 1), "a: 0x" + "f" * (limit + 1)):
-        with pytest.raises(ValueError, match=f"more than {limit} digits"):
-            yaml.parse(text)
+        refused = yaml.parse(text)
+        assert isinstance(refused, Err)
+        assert refused.error.message == f"YAML integer has more than {limit} digits"
     longest = "7" * MAX_JSON_INTEGER_DIGITS
     assert _json_text.parse(f"[-{longest}]") == [-int(longest)]
     with pytest.raises(ValueError, match=f"more than {MAX_JSON_INTEGER_DIGITS} digits"):

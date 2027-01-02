@@ -19,11 +19,7 @@ from pyfect._js import int_text, js_number, trim
 from pyfect._json_text import stringify as json_stringify
 from pyfect._redaction import NO_FORM, json_form
 from pyfect._stack import with_fresh_stack
-
-MAX_DEPTH: Final = 1000
-"""The most collections ``parse`` nests, counting empty ones; printing fails past it."""
-
-DEPTH_ERROR: Final = f"YAML collections exceed the maximum nesting depth of {MAX_DEPTH}"
+from pyfect.encoding._yaml_scalar import CORE_FIRST, DEPTH_ERROR, MAX_DEPTH, is_core_string
 
 IMPLICIT_KEY_LIMIT: Final = 1024
 """YAML 1.2.2 §7.4.2: an implicit key fits in 1024 characters, quotes included."""
@@ -32,17 +28,6 @@ IMPLICIT_KEY_LIMIT: Final = 1024
 class PrintError(Exception):
     """A value ``stringify`` cannot print; the message ends with its path."""
 
-
-# YAML 1.2.2 §10.3: the core schema's scalar spellings.
-_CORE_NULL = re.compile(r"(?:null|Null|NULL|~)")
-_CORE_BOOL = re.compile(r"(?:true|True|TRUE|false|False|FALSE)")
-_CORE_NUMBER = re.compile(
-    r"[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+"
-    r"|[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?"
-    r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)"
-)
-_CORE_FIRST: Final = frozenset("~nNtTfF+-.0123456789")
-"""The characters a non-string core scalar can start with."""
 
 # A closed list of YAML 1.1 spellings, quoted as a convenience for YAML 1.1
 # readers; ``1:20`` and ``0b101``, for example, stay plain.
@@ -58,7 +43,7 @@ _LENIENT_NUMBER = re.compile(
     r"[-+]?(?:0x[0-9a-f]+|0o[0-7]+|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[-+]?[0-9]+)?)",
     re.IGNORECASE,
 )
-_LENIENT_FIRST: Final = _CORE_FIRST | frozenset("_yYoO")
+_LENIENT_FIRST: Final = CORE_FIRST | frozenset("_yYoO")
 
 _PLAIN_UNSAFE_START = re.compile(r"[,\[\]{}#&*!|>'\"%@`]|---|\.\.\.")
 _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*", re.ASCII)
@@ -108,15 +93,6 @@ def _has_non_printable(text: str) -> bool:
     return any(_is_non_printable(char) for char in text)
 
 
-def _is_core_non_string(text: str) -> bool:
-    """Whether a plain ``text`` reads as something other than itself (YAML 1.2.2 §10.3.2)."""
-    return (
-        _CORE_NULL.fullmatch(text) is not None
-        or _CORE_BOOL.fullmatch(text) is not None
-        or _CORE_NUMBER.fullmatch(text) is not None
-    )
-
-
 def _is_lenient_non_string(text: str) -> bool:
     return (
         _LENIENT_WORD.fullmatch(text) is not None
@@ -143,7 +119,7 @@ def _is_plain_safe(text: str) -> bool:  # noqa: PLR0911
             return False
     if text[0] not in _LENIENT_FIRST:
         return True
-    return not _is_core_non_string(text) and not _is_lenient_non_string(text)
+    return is_core_string(text) and not _is_lenient_non_string(text)
 
 
 def _escape_code(code: int) -> str:

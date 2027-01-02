@@ -1,6 +1,6 @@
---- a/src/pyfect/encoding/yaml.py
-+++ b/src/pyfect/encoding/yaml.py
-@@ -260,7 +260,7 @@ def _radix_int(sign: int, digits: str, radix: int) -> int:
+--- a/src/pyfect/encoding/_yaml_scalar.py
++++ b/src/pyfect/encoding/_yaml_scalar.py
+@@ -63,7 +63,7 @@
      significant digits, as an int that long costs superlinear time to convert and to
      print, and a key is printed while parsing."""
      significant = digits.lstrip("0")

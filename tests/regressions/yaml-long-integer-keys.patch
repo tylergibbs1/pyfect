@@ -1,6 +1,6 @@
---- a/src/pyfect/encoding/yaml.py
-+++ b/src/pyfect/encoding/yaml.py
-@@ -259,10 +259,9 @@ def _radix_int(sign: int, digits: str, radix: int) -> int:
+--- a/src/pyfect/encoding/_yaml_scalar.py
++++ b/src/pyfect/encoding/_yaml_scalar.py
+@@ -62,10 +62,9 @@
      """The integer ``digits`` in ``radix``; ``ValueError`` past ``MAX_INTEGER_DIGITS``
      significant digits, as an int that long costs superlinear time to convert and to
      print, and a key is printed while parsing."""
@@ -13,4 +13,4 @@
 +    return sign * (to_int(digits) if radix == 10 else int(digits, radix))
  
  
- def _key_text(value: object) -> str:
+ def _core_int(text: str) -> int | None:
