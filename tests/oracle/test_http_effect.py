@@ -25,11 +25,13 @@ from typing import Any, Never
 import pytest
 
 import pyfect as fx
-from pyfect import effect, layer, scope, stream
+from pyfect import effect, error_reporter, layer, scope, stream
+from pyfect import schema as S
 from pyfect._core import _WithFiber
-from pyfect.cause import Cause
+from pyfect.cause import Cause, Fail, UnhandledError
 from pyfect.context import Context, Reference
 from pyfect.deferred import Deferred
+from pyfect.errors import NoSuchElementException
 from pyfect.exit import Exit, Failure
 from pyfect.exit import fail as fail_exit
 from pyfect.exit import succeed as succeed_exit
@@ -435,6 +437,40 @@ def test_stream_layer() -> None:
         return await (await made.handler(_request())).text()
 
     assert _aio(main) == "420"
+
+
+def test_reports_a_failed_cause_without_the_built_in_client_errors() -> None:
+    """reports a failed cause without the built-in client errors"""
+
+    class Gone(NoSuchElementException):
+        def __http_response__(self) -> fx.Effect[HttpServerResponse]:
+            return effect.succeed(server_response.empty(status=409))
+
+    schema_error = fx.run_sync(S.decode_unknown_effect(S.Finite)("abc").flip())
+    respondable = Gone("respondable")
+    failed = Cause(tuple(map(Fail, (schema_error, NoSuchElementException(), respondable, "boom"))))
+    reported: list[object] = []
+    seen: list[Cause[object]] = []
+    reporters = error_reporter.layer(
+        [error_reporter.make(lambda report: reported.append(report.error))]
+    )
+
+    # The middleware propagates the cause, so both reporting paths see it.
+    def middleware(app: Any) -> Any:
+        return app.tap_cause(lambda cause: effect.sync(lambda: seen.append(cause)))
+
+    async def main() -> int:
+        made = to_web_handler_layer(effect.fail_cause(failed), reporters, middleware)
+        response = await made.handler(_request())
+        await made.dispose()
+        return response.status
+
+    _aio(main)
+    first, second = reported
+    assert first is respondable
+    assert isinstance(second, UnhandledError)
+    assert second.error == "boom"
+    assert seen[0].failures[0] is schema_error
 
 
 def test_custom_context() -> None:

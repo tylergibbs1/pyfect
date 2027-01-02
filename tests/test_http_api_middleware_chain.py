@@ -143,3 +143,23 @@ def test_the_group_middleware_provides_to_the_endpoint_one_with_handle_and_handl
 def test_what_no_middleware_provides_is_still_needed() -> None:
     app = api_layer(_GUARDED, _GUARDED_BY_HANDLE, _GUARDED_MIDDLEWARE)
     assert run_served(app, _get("/me")) == (500, "")
+
+
+def test_a_declared_group_middleware_wraps_outside_the_endpoints_own_copy_of_it() -> None:
+    class Repeated(HttpApiGroup[NeedsBoth | Outer], identifier="repeated"):
+        me = ep.get("me", "/me", success=S.String).middleware(Outer).middleware(Inner)
+
+    assert Repeated.endpoints["me"].middlewares == (Inner, NeedsBoth, Outer)
+
+
+def test_a_derived_group_keeps_its_declared_middleware_where_it_is() -> None:
+    extra = ep.get("extra", "/extra", success=S.String).middleware(Inner)
+    derived = Guarded.middleware(Inner).prefix("/v1").annotate_endpoints(Session, "s").add(extra)
+    assert derived.endpoints["me"].middlewares == (NeedsBoth, Outer, Inner)
+    assert derived.endpoints["extra"].middlewares == (Inner, Outer)
+
+    class Wider(derived):
+        more = ep.get("more", "/more", success=S.String)
+
+    assert Wider.endpoints["me"].middlewares == (NeedsBoth, Outer, Inner)
+    assert Wider.endpoints["more"].middlewares == (Outer,)

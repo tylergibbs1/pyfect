@@ -124,8 +124,8 @@
     "sha256": "f68d94e118b16b4814daf23aab944ef7573e1d70edd7ade5766d50f901478dde"
   },
   "http-api": {
-    "date": "2026-12-22",
-    "sha256": "71cd81352103deb9414a75355e9af54b2249f9779606a1835721f8777189bb9b"
+    "date": "2027-01-02",
+    "sha256": "6c4eae8a601750e50c3c858cee171c930a532a0c75ec96e1885d9d2414b61125"
   },
   "http-server": {
     "date": "2026-12-22",
@@ -156,8 +156,8 @@
     "sha256": "2f58b439313512d14feedea7cfb71d34ff7914b65e2b7af43dc3d98645af974d"
   },
   "observability": {
-    "date": "2026-12-31",
-    "sha256": "c7df279f0e4f37a8e93d8dbf6a501421db76bbdbb2dfdf01bf021b913cffea2e"
+    "date": "2027-01-02",
+    "sha256": "f7d1b72cde302e9cbcc8924a7a1b4ba94e1a1b495964cddc6b0fe9335d0ef3d6"
   },
   "optics": {
     "date": "2026-11-25",

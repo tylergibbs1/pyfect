@@ -14,6 +14,7 @@ from pyfect.effect import void
 from pyfect.http._request_redaction import RequestRedaction
 
 if TYPE_CHECKING:
+    from pyfect.cause import Cause
     from pyfect.exit import Exit
     from pyfect.http._redacted_path import RedactedPath
     from pyfect.http.headers import Pattern
@@ -36,6 +37,7 @@ class RequestState:
         "redacted_header_names",
         "redacted_path",
         "redacted_url_param_names",
+        "reported",
         "request_scope",
         "scope_ejected",
     )
@@ -49,6 +51,8 @@ class RequestState:
         self.redacted_header_names: tuple[Pattern, ...] = ()
         self.redacted_path: RedactedPath | None = None
         """The matched path with its ``redacted_params`` hidden, set when a route matches."""
+        self.reported: tuple[Cause[Any], Cause[Any]] | None = None
+        """The last cause of a failure, and the part of it that was reported."""
         self.request_scope = request_scope
         """The scope ``to_handled`` made for the request, which a transferred body and the
         request both have to finish before it closes."""

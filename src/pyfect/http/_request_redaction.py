@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from pyfect.context import Reference
 from pyfect.http import headers as _headers
 from pyfect.http import url_params as _url_params
-from pyfect.http._url_text import split_path
+from pyfect.http._url_text import split_path, strip_search_and_hash
 from pyfect.http.headers import Pattern
 
 if TYPE_CHECKING:
@@ -18,9 +18,9 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
-class ClientPath:
+class HiddenPath:
     """The path of the request an ``HttpApi`` client sends, as sent and with its redacted
-    params hidden (Effect's ``http/internal/clientPath``)."""
+    params hidden."""
 
     sent: str = field(repr=False)
     redacted: str
@@ -34,12 +34,38 @@ class ClientPath:
         return origin + (self.redacted if path == self.sent else "/REDACTED") + rest
 
 
-class CurrentClientPath(Reference[ClientPath | None]):
-    """The path of the endpoint being called, when it has redacted params."""
+@dataclass(frozen=True, slots=True)
+class DeclaredPath:
+    """An endpoint's path as declared (``/users/:id``), and as the client built it."""
+
+    template: str
+    built: str = field(repr=False)
+
+    def template_of(self, url: str) -> str | None:
+        """The template while ``url`` ends with the path built: a base URL keeps it, a path
+        that a middleware or a transformed client rewrote has none."""
+        return self.template if strip_search_and_hash(url).endswith(self.built) else None
+
+
+@dataclass(frozen=True, slots=True)
+class ClientPath:
+    """What is known of the path an ``HttpApi`` client sends (Effect's
+    ``http/internal/clientPath``): ``hidden`` when it has redacted params, ``declared`` for
+    the endpoint's own request, not those its middleware or a redirect send."""
+
+    hidden: HiddenPath | None = None
+    declared: DeclaredPath | None = None
+
+
+class CurrentClientPath(Reference[ClientPath]):
+    """The path of the endpoint being called."""
 
     @classmethod
-    def default(cls) -> ClientPath | None:
-        return None
+    def default(cls) -> ClientPath:
+        return _NO_PATH
+
+
+_NO_PATH = ClientPath()
 
 
 class SchemaRedactedNames(Reference[tuple[Pattern, ...]]):
@@ -58,7 +84,7 @@ class RequestRedaction:
 
     params: tuple[Pattern, ...]
     headers: tuple[Pattern, ...] = ()
-    path: ClientPath | RedactedPath | None = None
+    path: HiddenPath | RedactedPath | None = None
 
     def url(self, url: str) -> str:
         return self.pathname(_url_params.redact_url(url, self.params))
@@ -81,7 +107,7 @@ def redaction_of(fiber: Fiber[Any, Any]) -> RequestRedaction:
     return RequestRedaction(
         fiber.get_ref(_url_params.CurrentRedactedNames),
         (*fiber.get_ref(_headers.CurrentRedactedNames), *fiber.get_ref(SchemaRedactedNames)),
-        fiber.get_ref(CurrentClientPath),
+        fiber.get_ref(CurrentClientPath).hidden,
     )
 
 

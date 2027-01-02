@@ -155,7 +155,8 @@ with it as before (`defects_only=True` reports only causes with a defect), and
 `error_reporter.report(cause)` sends one cause. There are no reporters by default.
 `error_reporter.layer([...])` installs some, replacing the current ones unless you pass
 `merge_with_existing=True`. HTTP servers and `HttpApi` handlers report the failures they
-turn into responses, so installing the layer is all a server needs.
+turn into responses, so installing the layer is all a server needs. They leave out the client's
+mistakes: a `SchemaError` answered with a 400 and a `NoSuchElementException` answered with a 404.
 
 `error_reporter.make(f)` builds a reporter that calls `f` with one `Report` per typed error
 or defect: `error` as an exception, `severity`, `attributes`, the `cause`, the `fiber` and a

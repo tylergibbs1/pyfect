@@ -24,7 +24,7 @@ from pyfect.http import headers as _headers
 from pyfect.http import trace_context
 from pyfect.http import url as _url
 from pyfect.http import url_params as _url_params
-from pyfect.http._request_redaction import RequestRedaction, redaction_of
+from pyfect.http._request_redaction import CurrentClientPath, RequestRedaction, redaction_of
 from pyfect.http.abort import AbortController, AbortSignal
 from pyfect.http.client._service import HttpClientService
 from pyfect.http.error import HttpClientError, InvalidUrlError, StatusCodeError
@@ -70,12 +70,22 @@ class TracerPropagationEnabled(Reference[bool]):
         return True
 
 
-class SpanNameGenerator(Reference[Callable[[HttpClientRequest], str]]):
-    """The name of a request's span; its method by default."""
+type SpanName = Callable[[HttpClientRequest, str | None], str]
+"""The name of a request's span, from the request and its template: the declared path of an
+``HttpApi`` client's endpoint (``/users/:id``), ``None`` for any other request."""
+
+
+def _span_name(request: HttpClientRequest, template: str | None) -> str:
+    return request.method if template is None else f"{request.method} {template}"
+
+
+class SpanNameGenerator(Reference[SpanName]):
+    """The name of a request's span: ``GET /users/:id`` with a template and ``GET`` without
+    by default. Provide ``lambda request, _template: request.method`` for the method alone."""
 
     @classmethod
-    def default(cls) -> Callable[[HttpClientRequest], str]:
-        return lambda request: request.method
+    def default(cls) -> SpanName:
+        return _span_name
 
 
 class RequestScope(Reference[CloseableScope | None]):
@@ -214,8 +224,13 @@ def _send(
     ):
         return _exchange(send, request, url, fiber, lambda _response: None)
 
+    declared = fiber.get_ref(CurrentClientPath).declared
+    template = None if declared is None else declared.template_of(request.url)
+
     def traced(span: Span) -> Effect[HttpClientResponse, HttpClientError]:
         span.attribute("http.request.method", request.method)
+        if template is not None:
+            span.attribute("url.template", template)
         _add_url_attributes(span, url, redaction.hiding(_redacted_keys(request.url_params)))
         accept = fiber.get_ref(TracerHeaderFilter)
         _add_header_attributes(span, "request", request.headers, accept, redaction)
@@ -240,7 +255,7 @@ def _send(
 
         return in_parent_span(_exchange(send, sent, url, fiber, on_response), span)
 
-    return use_span(fiber.get_ref(SpanNameGenerator)(request), traced, kind="client")
+    return use_span(fiber.get_ref(SpanNameGenerator)(request, template), traced, kind="client")
 
 
 def make(send: Send) -> HttpClientService[HttpClientError]:

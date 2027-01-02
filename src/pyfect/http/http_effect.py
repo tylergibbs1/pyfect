@@ -20,9 +20,10 @@ from pyfect._effect_args import require_effect
 from pyfect._effect_resources import _call_user
 from pyfect._fiber import Fiber
 from pyfect._primitives import _Locally
-from pyfect.cause import Cause
+from pyfect.cause import Cause, Fail
 from pyfect.effect import fail_cause, succeed, void
 from pyfect.error_reporter import report_unsafe
+from pyfect.errors import NoSuchElementException
 from pyfect.exit import Exit, Failure
 from pyfect.http import _request_state
 from pyfect.http import body as _body
@@ -35,7 +36,9 @@ from pyfect.http._request_state import (
 from pyfect.http.middleware._tracer import is_tracer_disabled_unsafe, tracer, uses_native_tracer
 from pyfect.http.server_error import HttpServerError, cause_response
 from pyfect.http.server_request import HttpServerRequest, ServerRequest
+from pyfect.http.server_respondable import is_respondable
 from pyfect.http.server_response import HttpServerResponse, empty
+from pyfect.schema import SchemaError
 from pyfect.scope import CloseableScope, Scope
 
 type HttpApp[E = Never, R = Never] = Effect[HttpServerResponse, E, R]
@@ -85,7 +88,7 @@ def _send_unhandled(
     def recover(cause: Cause[Any]) -> Effect[object, Any, Any]:
         if state.handled:
             return fail_cause(cause)
-        report_unsafe(fiber, cause)
+        _report(fiber, state, cause)
         return _send_cause(fiber, state, request, cause, handle_response)
 
     return _send(state, request, response, handle_response).catch_cause(recover)
@@ -105,13 +108,32 @@ def _send_cause(
     )
 
 
+def _is_client_error(error: object) -> bool:
+    """``to_response_or_else`` answers ``error`` with its own 400 or 404."""
+    return isinstance(error, (SchemaError, NoSuchElementException)) and not is_respondable(error)
+
+
+def _report(fiber: Fiber[Any, Any], state: RequestState, cause: Cause[Any]) -> None:
+    """Report ``cause`` without the client errors in it. When the app and the middleware fail
+    with the same cause, both report the same object, which a reporter skips the second time."""
+    if state.reported is None or state.reported[0] is not cause:
+        kept = tuple(
+            reason
+            for reason in cause.reasons
+            if not (isinstance(reason, Fail) and _is_client_error(reason.error))
+        )
+        state.reported = (cause, cause if len(kept) == len(cause.reasons) else Cause(kept))
+    report_unsafe(fiber, state.reported[1])
+
+
 def to_handled[E, R, EH = Never, RH = Never](
     app: Effect[HttpServerResponse, E, R | Scope],
     handle_response: ResponseHandler[EH, RH],
     middleware: HttpMiddleware | None = None,
 ) -> Effect[None, Never, R | RH | HttpServerRequest]:
     """Handle the current request with ``app`` and write the response with
-    ``handle_response``. A failure becomes its response and is reported;
+    ``handle_response``. A failure becomes its response and is reported,
+    except a ``SchemaError`` or ``NoSuchElementException`` answered with a 400 or 404;
     the request's ``Scope`` closes with the handler's exit."""
     require_effect(app, "app")
 
@@ -128,7 +150,7 @@ def to_handled[E, R, EH = Never, RH = Never](
 
             def respond(pair: tuple[HttpServerResponse, Cause[Any]]) -> Effect[Any, Any, Any]:
                 response, reported = pair
-                report_unsafe(fiber, reported)
+                _report(fiber, state, reported)
                 rest = succeed(response) if not reported.reasons else fail_cause(reported)
                 return _send(state, request, response, handle_response).flat_map(lambda _: rest)
 
@@ -145,7 +167,7 @@ def to_handled[E, R, EH = Never, RH = Never](
         else:
 
             def middleware_failed(cause: Cause[Any]) -> Effect[object, Any, Any]:
-                report_unsafe(fiber, cause)
+                _report(fiber, state, cause)
                 return (
                     void
                     if state.handled

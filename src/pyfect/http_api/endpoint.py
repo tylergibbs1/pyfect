@@ -28,6 +28,7 @@ from pyfect.http.router import prefix_path
 from pyfect.http_api import _media_type as media_type
 from pyfect.http_api import schema as api_schema
 from pyfect.http_api._client_method import EndpointClient
+from pyfect.http_api._path import assert_path_params
 from pyfect.http_api.middleware import AnyMiddleware, HttpApiMiddleware
 from pyfect.schema import Bottom, Codec, Top, ast, to_codec_json, to_codec_string_tree
 
@@ -162,10 +163,8 @@ class AddMiddleware(
         P_co, Q_co, B_co, CB_co, H_co, S, CS_co, E, M_co | T, MT_co | T, T, R1 | LR_co
     ]: ...
     def __call__(self, middleware: AnyMiddleware, /) -> Any:
-        endpoint = self.endpoint
-        if middleware in endpoint.middlewares:
-            return endpoint
-        return replace(endpoint, middlewares=(*endpoint.middlewares, middleware))
+        inside = tuple(m for m in self.endpoint.middlewares if m is not middleware)
+        return replace(self.endpoint, middlewares=(*inside, middleware))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -251,12 +250,16 @@ class HttpApiEndpoint(Generic[P_co, Q_co, B_co, CB_co, H_co, S, CS_co, E, M_co, 
         return self if methods is None else methods[self.identifier]
 
     def prefix(self, prefix: str) -> Self:
-        """This endpoint under ``prefix``."""
-        return replace(self, path=prefix_path(self.path, prefix))
+        """This endpoint under ``prefix``, whose parameters an explicit
+        ``params`` struct must declare too (``ValueError``)."""
+        path = prefix_path(self.path, prefix)
+        assert_path_params(self.identifier, self.method, path, self.params)
+        return replace(self, path=path)
 
     middleware = _MiddlewareMethod()
     """``endpoint.middleware(M)``: this endpoint wrapped by the middleware
-    ``M``, outside those it has. Its handler may fail with ``M``'s errors,
+    ``M``, outside those it has (one it has already moves there, and still
+    runs once). Its handler may fail with ``M``'s errors,
     a client too, and the services ``M`` provides are the handler's and the
     inner middleware's. The group layer needs ``M``."""
 
@@ -316,15 +319,19 @@ def make(
     disable_codecs: bool = False,
 ) -> AnyEndpoint:
     """An endpoint; the schemas are checked here (``ValueError``): a
-    stream is a success or payload of a method with a body, at most one
-    upgrade and no stream beside it, response headers once per status, ..."""
+    ``params`` struct declares every parameter of ``path`` that starts a
+    segment (without ``params``, any is allowed), a stream is a success or
+    payload of a method with a body, at most one upgrade and no stream beside
+    it, response headers once per status, ..."""
     properties: Callable[[Top], Top] = _same if disable_codecs else to_codec_http_properties
+    path_params = None if params is None else properties(params)
+    assert_path_params(identifier, method, path, path_params)
     payload_map = _payload(payload, method, disable_codecs)
     return HttpApiEndpoint(
         identifier,
         method,
         path,
-        params=None if params is None else properties(params),
+        params=path_params,
         query=None if query is None else properties(query),
         headers=None if headers is None else properties(headers),
         payload=payload_map,

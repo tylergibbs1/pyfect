@@ -15,7 +15,9 @@ schemas.
 
 `endpoint.get`, `post`, `put`, `patch`, `delete`, ... declare endpoints; a class extending
 `HttpApiGroup` holds them, and `HttpApi.make(name).add(Group)` collects the groups. An error
-schema's `http_api_status` annotation is the status it is sent with.
+schema's `http_api_status` annotation is the status it is sent with. A `params` struct must declare
+every path parameter that starts a segment (`/users/:id`), those of a `prefix` too: a missing one
+is a `ValueError`.
 
 A group's own members can't be endpoint attributes: `add`, `annotate`, `annotate_endpoints`,
 `annotate_endpoints_merge`, `annotate_merge`, `annotations`, `endpoints`, `identifier`, `key`,
@@ -104,8 +106,9 @@ body), unless the union itself is annotated, as in Effect. With
 
 A group declared `HttpApiGroup[Authorization]` puts every one of its endpoints behind it, and
 `endpoint.middleware(AdminOnly)` puts one endpoint behind it. Middleware wrap in the order
-they are added, each outside the last (`.middleware(A).middleware(B)` runs `B` around `A`), and a group's middleware wraps outside an endpoint's
-own, so what an outer middleware provides reaches the inner ones: `AdminOnly` gets the
+they are added, each outside the last (`.middleware(A).middleware(B)` runs `B` around `A`), and a
+group's middleware wraps outside an endpoint's own, so what an outer middleware provides reaches
+the inner ones. One added twice runs once, where it was added last: `AdminOnly` gets the
 `Caller` that `Authorization` provides. Register the endpoints with
 `handle_all(builder.entry(Account.whoami)(...), builder.entry(Account.admin)(...))`; each entry
 is typed by its endpoint, so the group layer needs the middleware and what they need, less
@@ -121,6 +124,10 @@ fails or runs the handler with what it provides. Pyright checks that the handler
 is provided. The function's effect may read services, here `Tokens()`; it runs with the
 services of the group's layer, as a handler does, so provide `Tokens` to the group's layer
 (`AccountLive`), not to the middleware's own.
+
+A client span is named by the method and the declared path (`GET /users/:id`), which
+`url.template` records too. Provide `http.client.SpanNameGenerator` a function of the request and
+that template (`None` for other requests) to name spans yourself.
 
 On the client side, `middleware.layer_client(Authorization, send)` runs `send` around every
 request to the middleware's endpoints: it gets a `ClientMiddlewareOptions` and sends the

@@ -27,7 +27,12 @@ from pyfect.encoding import sse
 from pyfect.exit import Exit, Failure, Success
 from pyfect.http import body as http_body
 from pyfect.http import response
-from pyfect.http.client import HttpClient, HttpClientService, TracerHeaderFilter
+from pyfect.http.client import (
+    HttpClient,
+    HttpClientService,
+    SpanNameGenerator,
+    TracerHeaderFilter,
+)
 from pyfect.http.client import make as make_http_client
 from pyfect.http.error import DecodeError, HttpClientError, InvalidUrlError, StatusCodeError
 from pyfect.http.request import HttpClientRequest
@@ -1146,6 +1151,62 @@ def test_redacts_redacted_path_params_in_client_error_messages_and_json() -> Non
     assert "s3cret" not in timeout_error.message
     assert "/p/REDACTED/visible" in repr(timeout_error.to_json())
     assert "s3cret" not in repr(timeout_error.to_json())
+
+
+def test_records_the_declared_path_template_only_on_the_endpoint_request() -> None:
+    """HttpApiClient / records the declared path template only on the endpoint request"""
+    from pyfect.http import request as client_request
+
+    class Auth(HttpApiMiddleware, key="HttpApiClient/UrlTemplate/Auth"):
+        pass
+
+    get = ep.get("get", "/users/:id", params=struct({"id": S.String}))
+    group = HttpApiGroup.make("users").add(get).prefix("/v1").middleware(Auth)
+    api = HttpApi.make("Api").add(group)
+    spans: list[NativeSpan] = []
+
+    def make(request: SpanRequest) -> NativeSpan:
+        spans.append(NativeSpan(request))
+        return spans[-1]
+
+    def send(
+        request: HttpClientRequest, url: fx.Url, *_: Any
+    ) -> Effect[HttpClientResponse, HttpClientError]:
+        redirect = {"location": "http://other/tenants/7/v1/users/42"}
+        return effect.succeed(
+            response.make(request, status=302, headers=redirect)
+            if url.hostname == "localhost"
+            else response.make(request, status=204)
+        )
+
+    transport = make_http_client(send)
+
+    def auth(options: ClientMiddlewareOptions) -> Any:
+        # A helper request whose path ends with the endpoint's path
+        allowed = transport.execute(client_request.post("http://acl/v1/users/42"))
+        return allowed.and_then(options.next(options.request))
+
+    def custom(_request: HttpClientRequest, template: str | None) -> str:
+        return f"custom {template}"
+
+    def program() -> Any:
+        c = yield from client.make_with(
+            api, http_client=transport.follow_redirects(), base_url="http://localhost/tenants/7"
+        ).pipe(fx.provide(layer_client(Auth, auth)))
+        call = get_group(c, group).method("get").response_only(params={"id": "42"})
+        yield from call
+        yield from call.pipe(fx.provide_service(SpanNameGenerator, custom))
+
+    _run(effect.gen(program).with_tracer(Tracer(make)))
+    sent = [s for s in spans if s.kind == "client"]
+    assert [(span.name, span.attributes.get("url.template")) for span in sent] == [
+        ("POST", None),
+        ("GET /v1/users/:id", "/v1/users/:id"),
+        ("GET", None),
+        ("custom None", None),
+        ("custom /v1/users/:id", "/v1/users/:id"),
+        ("custom None", None),
+    ]
 
 
 def test_applies_transform_client_to_endpoint_clients_exactly_once() -> None:

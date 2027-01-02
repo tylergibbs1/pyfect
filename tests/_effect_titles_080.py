@@ -137,11 +137,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "runs a failed instant once and moves on to the next (calculateNextRunFromPrevious: %s)",  # noqa: E501
         ),
     },
-    10976: {
-        "effect/test/http/HttpEffect.test.ts": (
-            "reports a failed cause without the built-in client errors",
-        ),
-    },
     10982: {
         "effect/test/ai/McpServer/McpServer.test.ts": (
             "invalid custom JSON Schema fragment or title annotation",
@@ -158,15 +153,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     11075: {
         "effect/test/FileSystem.test-utils.ts": (
             "remove deletes empty directories, requires recursive for non-empty ones and force for missing paths",  # noqa: E501
-        ),
-    },
-    # An endpoint whose explicit closed ``params`` schema lacks a segment-leading path
-    # parameter is accepted today (the parameter is ignored); Effect throws when it is defined.
-    11114: {
-        "effect/test/httpapi/HttpApiEndpoint.test.ts": (
-            "rejects undeclared segment-leading parameters on explicit closed params",
-            "validates against encoded wire keys in both codec modes",
-            "validates prefixed paths across endpoint, group, and api prefixing",
         ),
     },
     # A toolkit tool whose success JSON Schema is a string lists no outputSchema and answers
@@ -214,13 +200,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
         "sql/pg/test/PgPool.in-process.test.ts": (
             "parents a connection opened by a pooled password provider under the provider's span (pool traced: %s)",  # noqa: E501
             "reports the connect a statement waited for under its span, only with propagation and timing",  # noqa: E501
-        ),
-    },
-    # HttpApiClient spans are named by the method alone today; Effect names them
-    # ``GET /users/:id`` and records the template as ``url.template``.
-    11273: {
-        "effect/test/httpapi/HttpApiClient.test.ts": (
-            "records the declared path template only on the endpoint request",
         ),
     },
     # layer_http's max_sessions (default 1000) answers an initialize past the cap with a 503;

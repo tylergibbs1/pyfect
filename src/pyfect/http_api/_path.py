@@ -14,6 +14,8 @@ from pyfect.schema import Top, ast
 _EMPTY: frozenset[str] = frozenset()
 _PARAM = re.compile(r":(\w+)", re.ASCII)
 _PARAMS = re.compile(r"::|:(\w+)", re.ASCII)
+_ENDS_NAME = ("", "/", "?", "(", ".", ":", "-")
+"""What may follow a parameter's name in the path."""
 
 
 def param_names(schema: Top | None) -> AbstractSet[str] | None:
@@ -25,6 +27,36 @@ def param_names(schema: Top | None) -> AbstractSet[str] | None:
     if node is not None and not node.index_signatures:
         return frozenset(str(p.name) for p in node.properties)
     return None
+
+
+def assert_path_params(identifier: str, method: str, path: str, schema: Top | None) -> None:
+    """Raise ``ValueError`` when a closed ``schema`` lacks a parameter that starts a segment
+    of ``path``: ``to_router_path`` would make it literal text. One inside a segment
+    (``/offers:resolve``) may be meant as text."""
+    names = None if schema is None else param_names(schema)
+    if names is None:
+        return
+    missing: dict[str, None] = {}
+    position = 0
+    while (param := _PARAMS.search(path, position)) is not None:
+        position = param.end()
+        name = param.group(1)
+        if name is None:
+            continue
+        following = path[position : position + 1]
+        if name not in names:
+            leading = path[: param.start()].endswith("/") or param.start() == 0
+            if not leading or following not in _ENDS_NAME:
+                continue
+            missing[name] = None
+        if following == "(":
+            position = closing_parenthesis(path, position) + 1
+    if missing:
+        listed = ", ".join(f'":{name}"' for name in missing)
+        raise ValueError(
+            f'HttpApiEndpoint "{identifier}" ({method} {path}): missing path '
+            f"parameter{'s' if len(missing) > 1 else ''} {listed} in params schema"
+        )
 
 
 def to_router_path(path: str, schema: Top | None) -> str:

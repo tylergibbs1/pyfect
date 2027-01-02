@@ -23,7 +23,7 @@ import pytest
 import pyfect as fx
 from pyfect import effect, layer, redacted, stream
 from pyfect import schema as S
-from pyfect.context import Context
+from pyfect.context import Context, Tag
 from pyfect.exit import Failure, Success
 from pyfect.http import http_effect, router, server
 from pyfect.http import response as client_response
@@ -649,6 +649,48 @@ def test_round_trips_a_query_request_body() -> None:
         lambda c: c.method("run")(payload={"query": "effect"}),
     )
     assert r == {"query": "effect"}
+
+
+class _CurrentUser(Tag[str], key="test/HttpApiBuilder/Order/CurrentUser"): ...
+
+
+class _Auth(HttpApiMiddleware[_CurrentUser], key="test/HttpApiBuilder/Order/Auth"): ...
+
+
+class _NeedsUser(
+    HttpApiMiddleware[Never, Never, _CurrentUser], key="test/HttpApiBuilder/Order/NeedsUser"
+): ...
+
+
+def test_runs_a_middleware_attached_again_once_at_its_last_position() -> None:
+    """HttpApiBuilder middleware order / runs a middleware attached again once, at its last position"""  # noqa: E501
+    get = ep.get("get", "/", success=S.String).middleware(_Auth)
+    g = HttpApiGroup.make("test").add(get).middleware(_NeedsUser).middleware(_Auth)
+    calls: list[str] = []
+
+    def auth(handler: Any, _options: Any) -> Any:
+        def run() -> Any:
+            calls.append("Auth")
+            return handler.pipe(fx.provide_service(_CurrentUser, "user-1"))
+
+        return effect.suspend(run)
+
+    def needs_user(handler: Any, _options: Any) -> Any:
+        def run(user: str) -> Any:
+            calls.append(f"NeedsUser({user})")
+            return handler
+
+        return _CurrentUser().flat_map(run)
+
+    result = call_group(
+        HttpApi.make("Api").add(g),
+        g,
+        lambda h: h.handle(g.endpoints["get"])(lambda _: _CurrentUser()),
+        lambda c: c.method("get")(),
+        layer.merge(layer.succeed(_Auth, auth), layer.succeed(_NeedsUser, needs_user)),
+    )
+    assert result == "user-1"
+    assert calls == ["Auth", "NeedsUser(user-1)"]
 
 
 def test_encodes_each_element_as_a_json_line() -> None:

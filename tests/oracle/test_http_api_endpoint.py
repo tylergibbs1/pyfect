@@ -13,7 +13,9 @@ from pyfect import schema as S
 from pyfect.http_api import endpoint as ep
 from pyfect.http_api import openapi
 from pyfect.http_api import schema as api_schema
+from pyfect.http_api.api import HttpApi
 from pyfect.http_api.endpoint import BufferedPayload
+from pyfect.http_api.group import HttpApiGroup
 
 from ._http_api import struct
 
@@ -48,6 +50,63 @@ def test_prefixes_an_endpoint() -> None:
     prefixed = ep.get("getUser", "/users/:id").prefix("/v1")
     assert prefixed.identifier == "getUser"
     assert prefixed.path == "/v1/users/:id"
+
+
+def test_rejects_undeclared_segment_leading_parameters_on_explicit_closed_params() -> None:
+    """HttpApiEndpoint path parameter validation / rejects undeclared segment-leading parameters on explicit closed params"""  # noqa: E501
+    two = "/users/:userId/posts/:postId"
+    with pytest.raises(ValueError, match="missing path") as raised:
+        ep.get("getPost", two, params=struct({"userId": S.NumberFromString}))
+    assert str(raised.value) == (
+        f'HttpApiEndpoint "getPost" (GET {two}): missing path parameter ":postId" in params schema'
+    )
+    with pytest.raises(ValueError, match='missing path parameters ":userId", ":postId" in params'):
+        ep.get("getPost", two, params=struct({}))
+    with pytest.raises(ValueError, match='missing path parameter ":postId"'):
+        ep.get("getPost", two, params=struct({"userId": S.String}), disable_codecs=True)
+
+    for path, name in {
+        "/:postId/": "postId",
+        "/users/:id?": "id",
+        "/upload/:0?": "0",
+        r"/users/:id(\d+)": "id",
+        r"/previews/:id(^(?:\d)+)preview": "id",
+        "/operations/:id:wait": "id",
+        "/items/:id-bar": "id",
+        "/files/:id.json": "id",
+        "/offers:resolve(/:id/detail)": "id",
+        "/items/::literal(/:id": "id",
+    }.items():
+        with pytest.raises(ValueError, match=f'missing path parameter ":{name}" in'):
+            ep.get("ep", path, params=struct({}))
+    with pytest.raises(ValueError, match='missing path parameter ":postId"'):
+        ep.get("regexSlash", "/:id([^/:x.]+)/:postId", params=struct({"id": S.String}))
+
+
+@pytest.mark.parametrize("disable_codecs", [False, True])
+def test_validates_against_encoded_wire_keys_in_both_codec_modes(disable_codecs: bool) -> None:
+    """HttpApiEndpoint path parameter validation / validates against encoded wire keys in both codec modes"""  # noqa: E501
+    params = struct({"userId": S.String}).pipe(S.encode_keys({"userId": "user_id"}))
+    ep.get("ok", "/users/:user_id", params=params, disable_codecs=disable_codecs)
+    with pytest.raises(ValueError, match='missing path parameter ":userId"'):
+        ep.get("bad", "/users/:userId", params=params, disable_codecs=disable_codecs)
+
+
+def test_validates_prefixed_paths_across_endpoint_group_and_api_prefixing() -> None:
+    """HttpApiEndpoint path parameter validation / validates prefixed paths across endpoint, group, and api prefixing"""  # noqa: E501
+    post = ep.get("getPost", "/posts/:postId", params=struct({"postId": S.String}))
+    posts = HttpApiGroup.make("posts").add(post)
+    missing = 'missing path parameter ":userId"'
+    with pytest.raises(ValueError, match=missing):
+        post.prefix("/users/:userId")
+    with pytest.raises(ValueError, match=missing):
+        posts.prefix("/users/:userId")
+    with pytest.raises(ValueError, match=missing):
+        HttpApi.make("api").add(posts).prefix("/users/:userId")
+
+    both = struct({"userId": S.String, "postId": S.String})
+    prefixed = ep.get("getPost", "/posts/:postId", params=both).prefix("/users/:userId")
+    assert prefixed.path == "/users/:userId/posts/:postId"
 
 
 def test_normalizes_payload_map_keys_while_preserving_the_declared_content_type() -> None:

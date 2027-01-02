@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from pyfect._fiber import current_fiber
@@ -11,6 +12,7 @@ from pyfect.effect import Effect, succeed, suspend, sync
 from pyfect.http import body as _body
 from pyfect.http import url as _url
 from pyfect.http import url_params as _url_params
+from pyfect.http._request_redaction import CurrentClientPath
 from pyfect.http.client._service import HttpClientService
 from pyfect.http.headers import CurrentRedactedNames, Headers, is_redacted_name
 from pyfect.http.request import HttpClientRequest
@@ -104,8 +106,10 @@ def _follow[E, R](
                 return succeed(response)
             # Abort the discarded response to release its connection unread.
             abort = response._abort_unread
+            # The next request is not the endpoint's own, so its span has no template.
+            hop = _follow(post, max_redirects, succeed(following), redirects + 1)
             return sync(abort).and_then(
-                _follow(post, max_redirects, succeed(following), redirects + 1)
+                hop.update_service(CurrentClientPath, lambda path: replace(path, declared=None))
             )
 
         return post(requests.map(remember)).flat_map(follow)

@@ -75,7 +75,7 @@ class HttpApiGroup(Tag[GroupService], Generic[M_co, MT_co], base=True):
             super().__init_subclass__(key=cls.key, _alias=True, **kwargs)
             own = _own_endpoints(cls)
             if own:
-                cls.endpoints = _wrapped(cls, {**cls.endpoints, **own})
+                cls.endpoints = {**cls.endpoints, **_wrapped(cls, own)}
             return
         # Groups sharing an identifier are one service, as in Effect; the key is derived from
         # a route name, so it doesn't warn as a chosen key does.
@@ -87,7 +87,7 @@ class HttpApiGroup(Tag[GroupService], Generic[M_co, MT_co], base=True):
         endpoints: dict[str, AnyEndpoint] = {}
         for base in reversed(cls.__mro__[1:]):
             endpoints |= getattr(base, "endpoints", {})
-        cls.endpoints = _wrapped(cls, endpoints | _own_endpoints(cls))
+        cls.endpoints = endpoints | _wrapped(cls, _own_endpoints(cls))
 
     def method(self, identifier: str, /) -> Any:
         """On a client's group, the client method of the endpoint
@@ -102,13 +102,17 @@ class HttpApiGroup(Tag[GroupService], Generic[M_co, MT_co], base=True):
     def _derive(
         cls,
         *,
-        endpoints: Mapping[str, AnyEndpoint] | None = None,
+        changed: Mapping[str, AnyEndpoint] | None = None,
+        added: Mapping[str, AnyEndpoint] | None = None,
         annotations: Context[Any] | None = None,
     ) -> type[Self]:
+        """This group with its own endpoints ``changed`` (they keep their middleware) and
+        others ``added``, which get the middleware the group declares."""
         derived = types.new_class(cls.__name__, (cls,))
         derived.__qualname__ = cls.__qualname__
         derived.__module__ = cls.__module__
-        derived.endpoints = cls.endpoints if endpoints is None else _wrapped(derived, endpoints)
+        endpoints = cls.endpoints if changed is None else changed
+        derived.endpoints = {**endpoints, **_wrapped(derived, added)} if added else endpoints
         derived.annotations = cls.annotations if annotations is None else annotations
         return derived
 
@@ -116,24 +120,19 @@ class HttpApiGroup(Tag[GroupService], Generic[M_co, MT_co], base=True):
     def add(cls, *endpoints: AnyEndpoint) -> type[Self]:
         """This group with more endpoints (read them from ``endpoints``;
         declare them as attributes to type a client's methods)."""
-        added = dict(cls.endpoints)
-        for endpoint in endpoints:
-            added[endpoint.identifier] = endpoint
-        return cls._derive(endpoints=added)
+        return cls._derive(added={endpoint.identifier: endpoint for endpoint in endpoints})
 
     @classmethod
     def prefix(cls, prefix: str) -> type[Self]:
         """This group with every endpoint under ``prefix``."""
-        return cls._derive(endpoints={k: e.prefix(prefix) for k, e in cls.endpoints.items()})
+        return cls._derive(changed={k: e.prefix(prefix) for k, e in cls.endpoints.items()})
 
     @classmethod
     def middleware(cls, middleware: AnyMiddleware) -> type[Self]:
         """This group with every endpoint wrapped by ``middleware``. Only the
         endpoints' run time changes; to type the handlers and clients,
         declare it as the group's type argument."""
-        return cls._derive(
-            endpoints={k: e.middleware(middleware) for k, e in cls.endpoints.items()}
-        )
+        return cls._derive(changed={k: e.middleware(middleware) for k, e in cls.endpoints.items()})
 
     @classmethod
     def annotate[S, T](cls, tag: TagLike[S, T], value: S) -> type[Self]:
@@ -146,12 +145,12 @@ class HttpApiGroup(Tag[GroupService], Generic[M_co, MT_co], base=True):
     @classmethod
     def annotate_endpoints[S, T](cls, tag: TagLike[S, T], value: S) -> type[Self]:
         """This group with an annotation on every endpoint."""
-        return cls._derive(endpoints={k: e.annotate(tag, value) for k, e in cls.endpoints.items()})
+        return cls._derive(changed={k: e.annotate(tag, value) for k, e in cls.endpoints.items()})
 
     @classmethod
     def annotate_endpoints_merge(cls, annotations: Context[Any]) -> type[Self]:
         return cls._derive(
-            endpoints={k: e.annotate_merge(annotations) for k, e in cls.endpoints.items()}
+            changed={k: e.annotate_merge(annotations) for k, e in cls.endpoints.items()}
         )
 
     @staticmethod
@@ -211,9 +210,8 @@ def _refuse_merge(cls: type) -> None:
 
 
 def _wrapped(cls: type, endpoints: Mapping[str, AnyEndpoint]) -> Mapping[str, AnyEndpoint]:
-    """``endpoints`` each wrapped by the middleware ``cls`` declares. Every
-    assignment of a group's ``endpoints`` goes through here, so no class
-    method can bring in an endpoint that skips it."""
+    """``endpoints``, new to the group ``cls``, each wrapped by the middleware it declares.
+    Once only: wrapping one again would move that middleware outside those added since."""
     middlewares = _declared_middlewares(cls)
     out: dict[str, AnyEndpoint] = {}
     for identifier, endpoint in endpoints.items():

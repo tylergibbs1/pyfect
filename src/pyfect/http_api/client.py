@@ -15,7 +15,7 @@ success is the value, a declared error the failure, any other status an
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Generic, Never, TypeIs, TypeVar, cast
 from urllib.parse import quote
 
@@ -27,7 +27,13 @@ from pyfect.http import body as http_body
 from pyfect.http import headers as _headers
 from pyfect.http import request as client_request
 from pyfect.http import url_params
-from pyfect.http._request_redaction import ClientPath, CurrentClientPath, SchemaRedactedNames
+from pyfect.http._request_redaction import (
+    ClientPath,
+    CurrentClientPath,
+    DeclaredPath,
+    HiddenPath,
+    SchemaRedactedNames,
+)
 from pyfect.http._url_text import to_path
 from pyfect.http.client import HttpClient, HttpClientService
 from pyfect.http.error import HttpClientError
@@ -264,17 +270,31 @@ def _execute(
     http: HttpClientService[Any, Any],
     services: Context[Any],
     reflected: ReflectedEndpoint,
-) -> Callable[[HttpClientRequest], Effect[HttpClientResponse, Any, Any]]:
+) -> Callable[[HttpClientRequest, DeclaredPath], Effect[HttpClientResponse, Any, Any]]:
     """Sends a request through the client middleware found in
-    ``services``, the last declared outermost."""
-    send: Callable[[HttpClientRequest], Effect[HttpClientResponse, Any, Any]] = http.execute
-    for middleware in reflected.middleware:
-        found = services.get_option(client_tag(middleware))
-        if found is None:
-            continue
-        run = cast("Callable[[ClientMiddlewareOptions], Effect[Any, Any, Any]]", found.value)
-        send = _wrap(run, send, reflected)
-    return send
+    ``services``, the last declared outermost. Only the request itself has
+    the endpoint's declared path, not those the middleware send."""
+    found = [services.get_option(client_tag(middleware)) for middleware in reflected.middleware]
+    runs = [
+        cast("Callable[[ClientMiddlewareOptions], Effect[Any, Any, Any]]", run.value)
+        for run in found
+        if run is not None
+    ]
+
+    def execute(
+        request: HttpClientRequest, declared: DeclaredPath
+    ) -> Effect[HttpClientResponse, Any, Any]:
+        def own(request: HttpClientRequest) -> Effect[HttpClientResponse, Any, Any]:
+            return http.execute(request).update_service(
+                CurrentClientPath, lambda path: replace(path, declared=declared)
+            )
+
+        send: Callable[[HttpClientRequest], Effect[HttpClientResponse, Any, Any]] = own
+        for run in runs:
+            send = _wrap(run, send, reflected)
+        return send(request)
+
+    return execute
 
 
 def _wrap(
@@ -314,15 +334,16 @@ def _endpoint_call(
     def call(request: Mapping[str, Any], mode: ResponseMode) -> Effect[Any, Any, Any]:
         def run() -> Any:
             http_request = client_request.make(endpoint.method, endpoint.path)
-            path: ClientPath | None = None
+            built = endpoint.path
+            hidden: HiddenPath | None = None
             if _has_parts(request):
                 if encode_params is not None:
                     params = yield from encode_params(request.get("params"))
-                    sent = make_url(params)
-                    http_request = http_request.set_url(sent)
+                    built = make_url(params)
+                    http_request = http_request.set_url(built)
                     if reflected.redacted_params:
                         shown = make_url(_hide(params, reflected.redacted_params))
-                        path = ClientPath(full_path(sent), full_path(shown))
+                        hidden = HiddenPath(full_path(built), full_path(shown))
                 http_request = yield from set_payload(http_request, request.get("payload"))
                 if encode_headers is not None:
                     headers = yield from encode_headers(request.get("headers"))
@@ -332,11 +353,13 @@ def _endpoint_call(
                     http_request = http_request.append_url_params(query)
             if upgrade is not None:
                 http_request = http_request.upgrade(upgrade.protocol)
-            sending: Effect[HttpClientResponse, Any, Any] = execute(http_request)
+            sending: Effect[HttpClientResponse, Any, Any] = execute(
+                http_request, DeclaredPath(endpoint.path, built)
+            )
             if redacted is not None:
                 sending = _with_redacted_names(sending, redacted)
-            if path is not None:
-                sending = sending.pipe(provide_service(CurrentClientPath, path))
+            if hidden is not None:
+                sending = sending.pipe(provide_service(CurrentClientPath, ClientPath(hidden)))
             response: HttpClientResponse = yield from sending
             if mode == "response-only":
                 return response
