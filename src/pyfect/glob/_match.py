@@ -124,14 +124,6 @@ def can_descend(compiled: Compiled, states: States) -> bool:
     return any(not isinstance(compiled.nodes[state], End) for state in states)
 
 
-def needs_directory(compiled: Compiled, states: States) -> bool:
-    for state in states:
-        node = compiled.nodes[state]
-        if isinstance(node, End) and node.directory_only:
-            return True
-    return False
-
-
 def match(compiled: Compiled, path: str) -> bool:
     if path == "" or is_unc(path):
         return False

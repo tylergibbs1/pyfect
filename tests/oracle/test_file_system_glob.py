@@ -144,13 +144,13 @@ def test_traverses_directories_whose_read_link_reports_that_they_are_not_links()
     assert (yield from _Fake().glob("**")) == ["a", "a/x.ts"]
 
 
-@pytest.mark.parametrize("pattern", [".", "../*", "/x"])
+@pytest.mark.parametrize(("pattern", "root", "path"), [("a", None, "a"), ("x", "/", "/x")])
 @testing.effect
-def test_fails_when_probing_fails_unexpectedly(pattern: str):
-    """fails when probing %s fails unexpectedly"""
-    error = _failure("Unknown", "stat", pattern)
-    fs = _Fake(stat=lambda path: fx.fail(error) if path in (".", "..", "/") else None)
-    assert (yield from fs.glob(pattern).exit()) == exit_.fail(error)
+def test_fails_when_probing_fails_unexpectedly(pattern: str, root: str | None, path: str):
+    """fails when probing $path fails unexpectedly"""
+    error = _failure("Unknown", "stat", path)
+    fs = _Fake(stat=lambda probed: fx.fail(error) if probed == path else None)
+    assert (yield from fs.glob(pattern, root=root).exit()) == exit_.fail(error)
 
 
 @testing.effect
@@ -276,6 +276,36 @@ def test_propagates_defects_from_read_link():
     assert (yield from fs.glob("**").exit()).has_dies
 
 
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("/", ["/"]),
+        ("/**", ["/", "/C:", "/C:/x.ts", "/a", "/a/x.ts"]),
+        ("C:/", ["C:/"]),
+        ("C:/**", ["C:/", "C:/b", "C:/b/x.ts"]),
+        ("Z:/", []),
+        # the root is a result exactly when the compiled pattern accepts it
+        ("/**/.", []),
+        ("/{,a}", ["/", "/a"]),
+        # `C:` below `/` is a directory name, not a drive
+        ("/{C:,a}/x.ts", ["/C:/x.ts", "/a/x.ts"]),
+    ],
+)
+@testing.effect
+def test_matches_a_pattern_from_the_filesystem_root(pattern: str, expected: list[str]):
+    """matches $pattern from the filesystem root"""
+    fs = _Fake(
+        directories={
+            "/": ["C:", "a"],
+            "/C:": ["x.ts"],
+            "/a": ["x.ts"],
+            "C:/": ["b"],
+            "C:/b": ["x.ts"],
+        }
+    )
+    assert (yield from fs.glob(pattern, root="missing")) == expected
+
+
 _INHERITED = ["d", "d/other", "d/other/x.ts", "d/sub", "d/sub/keep", "d/sub/x.ts", "d/x.ts"]
 
 
@@ -312,9 +342,9 @@ _READS = [
         [".", "d", "d/sub"],
     ),
     # literal prefixes are probed, not listed
-    _Reads("a literal path", lambda: ["d/x.ts"], ["d/x.ts"], []),
+    _Reads("a literal path", lambda: "d/x.ts", ["d/x.ts"], []),
     _Reads("two literal paths", lambda: ["d/x.ts", "d/sub/x.ts"], ["d/sub/x.ts", "d/x.ts"], []),
-    _Reads("a literal directory", lambda: ["d"], ["d"], []),
+    _Reads("a literal directory", lambda: "d", ["d"], []),
     _Reads(
         "a custom matcher",
         lambda: pf.select([pf.include(PathMatcher(lambda path, _directory: path == "d/x.ts"))]),
@@ -340,10 +370,7 @@ _READS = [
 @pytest.mark.parametrize("case", _READS, ids=[case.name for case in _READS])
 @testing.effect
 def test_reads_only_directories_a_filter_could_include_from(case: _Reads):
-    """reads only directories $name could include from
-
-    Effect passes the literal rows as a string, which pyfect reads as 0.7's string pattern
-    until 0.8.0; a one-pattern list is the same filter."""
+    """reads only directories $name could include from"""
     read: list[str] = []
 
     def record(path: str) -> Fx[list[str]] | None:

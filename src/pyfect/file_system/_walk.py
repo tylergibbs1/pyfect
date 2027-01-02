@@ -1,4 +1,4 @@
-"""What both ``FileSystem.glob`` walks share (Effect's ``internal/glob.ts``, file system
+"""The parts of the ``FileSystem.glob`` walk (Effect's ``internal/glob.ts``, file system
 walk): path joining, the errors a walk skips, and running subdirectory walks in forked
 fibers while slots are free."""
 

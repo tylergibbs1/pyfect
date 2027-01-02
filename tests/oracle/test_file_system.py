@@ -54,6 +54,7 @@ from pyfect.platform_error import (
     AlreadyExists,
     BadArgument,
     BadResource,
+    DirectoryNotEmpty,
     NotFound,
     PlatformError,
 )
@@ -579,14 +580,10 @@ def test_make_directory_requires_parents_unless_recursive(fs_layer: Services[Fil
 
 
 @testing.effect
-def test_remove_requires_recursive_for_non_empty_directories_and_force_for_missing_paths(
+def test_remove_deletes_empty_directories_and_requires_recursive_for_non_empty_ones(
     fs_layer: Services[FileSystem],
 ):
-    """remove requires recursive for non-empty directories and force for missing paths
-
-    Effect 4.1.7's title. Effect 4.2 renames it, as it removes empty directories, ported here,
-    and tags the non-empty directory ``DirectoryNotEmpty``, which waits for 0.8.0
-    (``tests/_effect_titles_080.py``, #11075); until then it is ``BadResource``."""
+    """remove deletes empty directories, requires recursive for non-empty ones and force for missing paths"""  # noqa: E501
     fs = yield from _fs()
     root = yield from fs.make_temp_directory_scoped()
     directory = f"{root}/directory"
@@ -596,7 +593,7 @@ def test_remove_requires_recursive_for_non_empty_directories_and_force_for_missi
     yield from fs.write_file_string(file, "content")
 
     error = yield from fs.remove(directory).flip()
-    assert isinstance(error.reason, BadResource)
+    assert isinstance(error.reason, DirectoryNotEmpty)
     assert (error.reason.method, error.reason.path_or_descriptor) == ("remove", directory)
     assert (yield from fs.read_file_string(f"{directory}/file")) == "content"
     yield from fs.remove(f"{directory}/", recursive=True)
@@ -911,22 +908,6 @@ def test_utimes_sets_timestamps_and_copy_with_preserve_timestamps_keeps_mtime(
 
 
 @testing.effect
-def test_glob_honors_exclude_patterns(fs_layer: Services[FileSystem]):
-    """glob honors exclude patterns"""
-    fs = yield from _fs()
-    root = yield from fs.make_temp_directory_scoped()
-    yield from fs.make_directory(f"{root}/src")
-    yield from fs.write_file_string(f"{root}/src/index.ts", "")
-    yield from fs.write_file_string(f"{root}/src/index.test.ts", "")
-    yield from fs.write_file_string(f"{root}/src/readme.md", "")
-
-    matches = yield from fs.glob("**/*.ts", root=root, exclude=("**/*.test.ts",))
-
-    assert len(matches) == 1
-    assert _posix(matches[0]).endswith("src/index.ts")
-
-
-@testing.effect
 def test_glob_drops_paths_a_bang_pattern_excludes(fs_layer: Services[FileSystem]):
     """glob drops paths a `!` pattern excludes"""
     fs = yield from _fs()
@@ -1037,71 +1018,6 @@ def _glob_fixture():
     return root
 
 
-class _GlobCase(NamedTuple):
-    pattern: str
-    expected: list[str]
-    exclude: tuple[str, ...] = ()
-    dot: bool = False
-
-
-_GLOB_CASES = [
-    _GlobCase(
-        "**/*.ts",
-        ["a/x.ts", "b/y.ts", "node_modules/pkg/index.ts", "src/index.ts", "src/sub/deep.ts"],
-    ),
-    _GlobCase(".*", [".env", ".hidden"]),
-    _GlobCase("src/**", ["src", "src/index.ts", "src/sub", "src/sub/deep.js", "src/sub/deep.ts"]),
-    _GlobCase("*/", ["a", "b", "node_modules", "src"]),
-    _GlobCase("{a,b}/*.ts", ["a/x.ts", "b/y.ts"]),
-    _GlobCase("src/index.ts", ["src/index.ts"]),
-    _GlobCase("readme.*", []),
-    _GlobCase("**/.", []),
-    _GlobCase("src/index.ts/.", []),
-    _GlobCase("src/.", ["src"]),
-    _GlobCase(
-        "**/*.ts",
-        [".hidden/secret.ts", "a/x.ts", "b/y.ts", "src/index.ts", "src/sub/deep.ts"],
-        exclude=("node_modules",),
-        dot=True,
-    ),
-    _GlobCase("*", ["README.md", "a", "b", "node_modules"], exclude=("**/src/", "**/README.md/")),
-]
-
-
-@pytest.mark.parametrize(
-    "case",
-    _GLOB_CASES,
-    ids=[f"glob {c.pattern} (exclude: {list(c.exclude)}, dot: {c.dot})" for c in _GLOB_CASES],
-)
-@testing.effect
-def test_glob_pattern(glob_layer: Services[FileSystem], case: _GlobCase):
-    """glob $pattern (exclude: $exclude, dot: $dot)"""
-    fs = yield from _fs()
-    root = yield from _glob_fixture()
-    assert (yield from fs.glob(case.pattern, root=root, exclude=case.exclude, dot=case.dot)) == (
-        case.expected
-    )
-
-
-@testing.effect
-def test_glob_returns_absolute_paths_for_an_absolute_pattern(glob_layer: Services[FileSystem]):
-    """glob returns absolute paths for an absolute pattern"""
-    fs = yield from _fs()
-    root = _posix((yield from _glob_fixture()))
-    assert (yield from fs.glob(f"{glob.escape(root)}/src/**/*.ts")) == [
-        f"{root}/src/index.ts",
-        f"{root}/src/sub/deep.ts",
-    ]
-
-
-@testing.effect
-def test_glob_resolves_dot_dot_segments_against_root(glob_layer: Services[FileSystem]):
-    """glob resolves .. segments against root"""
-    fs = yield from _fs()
-    root = yield from _glob_fixture()
-    assert (yield from fs.glob("../a/*.ts", root=f"{root}/src")) == ["../a/x.ts"]
-
-
 @testing.effect
 def test_glob_returns_an_empty_array_for_a_missing_root(glob_layer: Services[FileSystem]):
     """glob returns an empty array for a missing root"""
@@ -1121,15 +1037,8 @@ def test_glob_includes_a_dangling_symlink(glob_layer: Services[FileSystem]):
 
 
 @testing.effect
-def test_glob_enters_a_symlink_only_through_a_segment_that_names_it(
-    glob_layer: Services[FileSystem],
-):
-    """(pyfect) glob enters a symlinked directory only through a pattern segment that names
-    it, never through a globstar
-
-    Effect 4.2.1's port of this also expects the string pattern ``link/`` to match nothing
-    (a symlink is not a directory), which waits for 0.8.0 with the rest of Effect's PathFilter
-    reading of string patterns (``tests/_effect_titles_080.py``); a pattern list already does."""
+def test_glob_follows_a_named_symlink_but_not_through_a_globstar(glob_layer: Services[FileSystem]):
+    """glob follows a named symlink but not through **"""
     fs = yield from _fs()
     root = yield from fs.make_temp_directory_scoped()
     yield from fs.make_directory(f"{root}/target")
@@ -1152,10 +1061,8 @@ def test_glob_enters_a_symlink_only_through_a_segment_that_names_it(
         "target/file.ts",
         "target/other.ts",
     ]
-    # the link itself is not a directory (Effect 4.2 for every input; a string pattern keeps
-    # pyfect 0.7's answer, which follows the link, until 0.8.0)
-    assert (yield from fs.glob(["link/"], root=root)) == []
-    assert (yield from fs.glob("link/", root=root)) == ["link"]
+    # the link itself is not a directory
+    assert (yield from fs.glob("link/", root=root)) == []
     # a restriction can supply `link` as a probed name, but `**` still does not follow it
     assert (yield from fs.glob(pf.restrict(["link/file.ts", "**/*.ts"], "link/*"), root=root)) == [
         "link/file.ts"
@@ -1179,7 +1086,26 @@ class _FilterCase(NamedTuple):
 
 
 _FILTER_CASES = [
-    *(_FilterCase(c.pattern, c.expected, c.exclude or None, c.dot or None) for c in _GLOB_CASES),
+    _FilterCase(
+        "**/*.ts",
+        ["a/x.ts", "b/y.ts", "node_modules/pkg/index.ts", "src/index.ts", "src/sub/deep.ts"],
+    ),
+    _FilterCase(".*", [".env", ".hidden"]),
+    _FilterCase("src/**", ["src", "src/index.ts", "src/sub", "src/sub/deep.js", "src/sub/deep.ts"]),
+    _FilterCase("*/", ["a", "b", "node_modules", "src"]),
+    _FilterCase("{a,b}/*.ts", ["a/x.ts", "b/y.ts"]),
+    _FilterCase("src/index.ts", ["src/index.ts"]),
+    _FilterCase("readme.*", []),
+    _FilterCase("**/.", []),
+    _FilterCase("src/index.ts/.", []),
+    _FilterCase("src/.", ["src"]),
+    _FilterCase(
+        "**/*.ts",
+        [".hidden/secret.ts", "a/x.ts", "b/y.ts", "src/index.ts", "src/sub/deep.ts"],
+        exclude=("node_modules",),
+        dot=True,
+    ),
+    _FilterCase("*", ["README.md", "a", "b", "node_modules"], exclude=("**/src/", "**/README.md/")),
     # the root is never a result; use `exists` to check it
     _FilterCase(".", []),
     # `filter` expectations: BuildKit's walk (tonistiigi/fsutil@ca65610) and
@@ -1243,19 +1169,14 @@ _FILTER_CASES = [
 )
 @testing.effect
 def test_glob_filter_pattern(glob_layer: Services[FileSystem], case: _FilterCase):
-    """glob $pattern (exclude: $exclude, dot: $dot, filter: $filter)
-
-    Effect passes a plain pattern string, which pyfect reads as 0.7's string pattern until
-    0.8.0; here it goes through ``path_filter.from_input``, as Effect's ``glob`` does."""
+    """glob $pattern (exclude: $exclude, dot: $dot, filter: $filter)"""
     fs = yield from _fs()
     root = yield from _glob_fixture()
     # `exclude` patterns become `path_filter.exclude` rules after the parsed ones
     parsed = _filter(*case.filter) if case.filter else None
     excluded = pf.make(pf.exclude(pattern) for pattern in case.exclude) if case.exclude else None
     combined = pf.concat(parsed, excluded) if parsed and excluded else parsed or excluded
-    selection = (
-        pf.from_input(case.pattern) if case.dot is None else pf.select(case.pattern, dot=case.dot)
-    )
+    selection = case.pattern if case.dot is None else pf.select(case.pattern, dot=case.dot)
     input = pf.restrict(selection, combined) if combined else selection
     assert (yield from fs.glob(input, root=root)) == case.expected
 
@@ -1378,8 +1299,6 @@ def test_glob_returns_paths_relative_to_an_absolute_root_without_the_root_itself
         "sub/deep.js",
         "sub/deep.ts",
     ]
-    # and for a filter
-    assert (yield from fs.glob(pf.empty, root=f"{root}/src/sub")) == ["deep.js", "deep.ts"]
 
 
 @testing.effect
@@ -1388,7 +1307,6 @@ def test_glob_resolves_dot_dot_segments_in_root(glob_layer: Services[FileSystem]
     fs = yield from _fs()
     root = yield from _glob_fixture()
     assert (yield from fs.glob("*.ts", root=f"{root}/src/../a")) == ["x.ts"]
-    assert (yield from fs.glob(["*.ts"], root=f"{root}/src/../a")) == ["x.ts"]
 
 
 @testing.effect
@@ -1415,12 +1333,10 @@ def test_glob_filter_evaluates_directory_rules_against_the_entrys_own_type(
 
 
 @testing.effect
-def test_glob_filter_dies_on_a_unc_path_a_dot_dot_segment_or_an_escaped_separator(
+def test_glob_dies_on_a_unc_path_a_dot_dot_segment_or_an_escaped_separator(
     glob_layer: Services[FileSystem],
 ):
-    """A pattern list with a UNC path, a ``..`` segment or an escaped separator dies.
-    Effect 4.2 makes such a string pattern die too; a string keeps pyfect 0.7's meaning
-    until 0.8.0 (``tests/_effect_titles_080.py``)."""
+    """glob dies on a UNC path, a .. segment or an escaped separator"""
     fs = yield from _fs()
     root = _posix((yield from _glob_fixture()))
     for pattern in (
@@ -1428,18 +1344,24 @@ def test_glob_filter_dies_on_a_unc_path_a_dot_dot_segment_or_an_escaped_separato
         "../a/*.ts",
         "src/../a/*.ts",
         "src\\/index.ts",
-        # an absolute pattern in a list, here with an escaped separator in its literal prefix
+        # an escaped separator in an absolute pattern's literal prefix
         f"{glob.escape(root)}/a\\/b/file.ts",
         # compiling discards a branch with `.` after `**`, which must not hide it
         "{**/src\\/index.ts/.,README.md}",
     ):
-        exit = yield from fs.glob([pattern], root=root).exit()
+        exit = yield from fs.glob(pattern, root=root).exit()
         assert exit.has_dies, pattern
-    # a list item that is no pattern or rule dies too
-    exit = yield from fs.glob(cast("list[str]", [1]), root=root).exit()
-    assert exit.has_dies
-    with pytest.raises(TypeError, match="exclude and dot"):
-        fs.glob(pf.empty, exclude=("x",))  # pyright: ignore[reportArgumentType]
+
+
+@testing.effect
+def test_glob_dies_on_an_absolute_pattern_in_a_list_or_an_item_that_is_no_rule(
+    glob_layer: Services[FileSystem],
+):
+    """(pyfect) Only a single absolute string is a pattern: one in a list, or an item that is
+    neither a string nor a rule, dies."""
+    fs = yield from _fs()
+    for input in (["/a"], ["!/a"], cast("list[str]", [1])):
+        assert (yield from fs.glob(input).exit()).has_dies, input
 
 
 @testing.effect

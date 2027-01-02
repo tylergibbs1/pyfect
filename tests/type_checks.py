@@ -5527,8 +5527,9 @@ def check_tx_pubsub(hub: fx.TxPubSub[int], ref: fx.TxSubscriptionRef[str]) -> No
 def check_path_filter(fs: fx.file_system.FileSystemService) -> None:
     assert_type(fs.glob(["**", "!x"]), fx.Effect[list[str], fx.PlatformError, Never])
     assert_type(fs.glob(pf.empty, root="a"), fx.Effect[list[str], fx.PlatformError, Never])
-    # a filter is restricted, not given `exclude` or `dot`
-    fs.glob(pf.empty, dot=True)  # pyright: ignore[reportArgumentType]
+    # a selection is made with `dot` and restricted, not given `exclude` or `dot`
+    fs.glob("**", dot=True)  # pyright: ignore[reportCallIssue]
+    fs.glob("**", exclude=("x",))  # pyright: ignore[reportCallIssue]
     assert_type(pf.match(pf.empty, "a"), pf.Rule | None)
     assert_type(pf.empty.pipe(pf.restrict("!x")), pf.PathFilter)
     assert_type(pf.excludes("a")(pf.empty), bool)
@@ -5561,7 +5562,7 @@ def check_platform(
     assert_type(fs.sink("a"), fx.Sink[None, bytes, Never, fx.PlatformError, Never])
     assert_type(fs.watch("a"), fx.Stream[file_system.WatchEvent, fx.PlatformError, Never])
     fx.provide_service(file_system.WatchBackend, file_system.WatchfilesBackend())
-    assert_type(fs.glob("**", dot=True), fx.Effect[list[str], fx.PlatformError, Never])
+    assert_type(fs.glob("**"), fx.Effect[list[str], fx.PlatformError, Never])
     assert_type(
         fs.read_directory_entries("a"),
         fx.Effect[tuple[file_system.DirectoryEntry, ...], fx.PlatformError, Never],
@@ -11200,6 +11201,7 @@ def check_jose(
             error.reason,
             jose_error.InvalidToken
             | jose_error.InvalidKey
+            | jose_error.CryptoFailed
             | jose_error.InvalidArgument
             | jose_error.AlgorithmNotAllowed
             | jose_error.SignatureVerificationFailed

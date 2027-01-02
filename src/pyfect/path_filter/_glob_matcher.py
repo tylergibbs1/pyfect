@@ -73,10 +73,16 @@ _ESCAPED = re.compile(r"\\(.)", re.DOTALL)
 
 
 def is_relative_pattern(pattern: str) -> bool:
-    """Whether every brace expansion of ``pattern`` is relative, without a ``..`` segment
-    or an escaped ``/``, so that it names one path segment per entry below the root."""
+    """Whether every brace expansion of ``pattern`` is relative and names one path segment
+    per entry below the root."""
+    return names_segments(pattern, absolute=False)
+
+
+def names_segments(pattern: str, *, absolute: bool) -> bool:
+    """Whether no brace expansion of ``pattern`` has a ``..`` segment or an escaped ``/``, and
+    unless ``absolute`` is allowed, none is absolute."""
     return all(
-        not is_absolute(expanded)
+        (absolute or not is_absolute(expanded))
         and all(
             (decoded := _ESCAPED.sub(r"\1", segment)) != ".." and "/" not in decoded
             for segment in split_segments(expanded)

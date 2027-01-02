@@ -19,6 +19,7 @@ from pyfect.path import Path
 from pyfect.platform_error import (
     BadArgument,
     BadResource,
+    DirectoryNotEmpty,
     NotFound,
     PermissionDenied,
     PlatformError,
@@ -63,6 +64,7 @@ def test_the_platform_error_carries_its_reasons_cause():
         (errno.EACCES, PermissionDenied),
         (errno.EPERM, PermissionDenied),
         (errno.ENOTDIR, BadResource),
+        (errno.ENOTEMPTY, DirectoryNotEmpty),
         (errno.EIO, Unknown),
     ],
 )
@@ -203,24 +205,6 @@ def test_copy_makes_missing_parents_and_keeps_symbolic_links(
     assert (tmp_path / "new" / "deep" / "f").read_text() == "x"
     assert os.readlink(tmp_path / "copy" / "link") == "f"
     assert os.readlink(tmp_path / "copy" / "dangling") == "/nonexistent"
-
-
-@testing.effect
-def test_glob_excludes_whole_directories_as_node_does(
-    live_fs: Services[FileSystem], tmp_path: FsPath
-):
-    # Expected values printed by Node 24's fs.glob.
-    (tmp_path / "a" / "b").mkdir(parents=True)
-    for name in ("x.ts", ".hidden.ts", "a/y.ts", "a/b/z.ts"):
-        (tmp_path / name).write_text("")
-    fs = yield from FileSystem()
-    root = str(tmp_path)
-    assert (yield from fs.glob("**/*.ts", root=root, exclude=("a",))) == ["x.ts"]
-    assert sorted((yield from fs.glob("**/*.ts", root=root, exclude=("a/b",)))) == [
-        "a/y.ts",
-        "x.ts",
-    ]
-    assert (yield from fs.glob("a/", root=root)) == ["a"]
 
 
 def test_device_numbers_are_read_as_unsigned_64_bit():

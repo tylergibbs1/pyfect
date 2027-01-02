@@ -27,6 +27,7 @@ type SystemErrorTag = Literal[
     "AlreadyExists",
     "BadResource",
     "Busy",
+    "DirectoryNotEmpty",
     "InvalidData",
     "NotFound",
     "PermissionDenied",
@@ -98,6 +99,13 @@ class Busy(SystemError):
 
 
 @dataclass(eq=False)
+class DirectoryNotEmpty(SystemError):
+    """Platform error reason: the directory has entries."""
+
+    tag: ClassVar[SystemErrorTag] = "DirectoryNotEmpty"
+
+
+@dataclass(eq=False)
 class InvalidData(SystemError):
     """Platform error reason: the data is not valid for the operation."""
 
@@ -159,6 +167,7 @@ _BY_TAG: dict[SystemErrorTag, type[SystemError]] = {
         AlreadyExists,
         BadResource,
         Busy,
+        DirectoryNotEmpty,
         InvalidData,
         NotFound,
         PermissionDenied,
@@ -245,6 +254,7 @@ _TAGS_BY_ERRNO: dict[int, SystemErrorTag] = {
     errno.EISDIR: "BadResource",
     errno.ENOTDIR: "BadResource",
     errno.EBUSY: "Busy",
+    errno.ENOTEMPTY: "DirectoryNotEmpty",
     errno.ELOOP: "BadResource",
 }
 
@@ -278,6 +288,7 @@ __all__ = [
     "BadArgument",
     "BadResource",
     "Busy",
+    "DirectoryNotEmpty",
     "InvalidData",
     "NotFound",
     "PermissionDenied",
