@@ -142,10 +142,11 @@ def test_only_nodes_resolved_on_first_use_can_recur_and_they_move_to_a_fresh_sta
     assert lazy == {ast.Suspend, ast.Class}
     for cls in lazy:
         assert "with_fresh_stack" in inspect.getsource(cls), cls
-    for module in (to_formatter_module, to_equivalence_module):
-        derivation = module._Derivation
-        for method in (derivation._suspend, derivation._class):
-            assert "with_fresh_stack" in inspect.getsource(method), method
+    formatter: Any = to_formatter_module
+    walks: tuple[Any, ...] = (formatter._Derivation, to_equivalence_module)
+    for walk in walks:
+        for derive in (walk._suspend, walk._class):
+            assert "with_fresh_stack" in inspect.getsource(derive), derive
 
 
 def test_the_json_log_text_of_a_deep_value_is_written_in_full():

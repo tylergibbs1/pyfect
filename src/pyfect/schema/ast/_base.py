@@ -30,6 +30,16 @@ type Checks = tuple[Check[Any], *tuple[Check[Any], ...]]
 """The checks of a node, run in order on the value it parsed."""
 
 
+class _OwnMemo[A](list[A]):
+    """A node's memo of functions, which may not pickle: a copied or unpickled node (an
+    error's, say) starts with an empty one."""
+
+    __slots__ = ()
+
+    def __reduce__(self) -> tuple[type[_OwnMemo[A]], tuple[()]]:
+        return (type(self), ())
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class AST(ABC):
     """A schema node. Nodes compare by identity, as in Effect.
@@ -97,6 +107,14 @@ class AST(ABC):
     )
     """The canonical codecs derived from this exact node, by derivation (``CodecDerivation.of``):
     Effect memoizes ``toCodecJson`` and the other codec derivations by node."""
+    equivalence: _OwnMemo[Callable[[Any, Any], bool]] = field(
+        default_factory=_OwnMemo[Callable[[Any, Any], bool]],
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    """What ``to_equivalence`` compiled this exact node to, the first one kept
+    (Effect memoizes ``toEquivalence``'s walk by node)."""
     tag: ClassVar[str]
 
     def owner(self) -> AST:

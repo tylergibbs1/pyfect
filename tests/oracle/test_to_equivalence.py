@@ -330,6 +330,47 @@ class _Tagged(TypedDict):
     value: str
 
 
+class _Pair(TypedDict):
+    a: float
+    b: float
+
+
+class _SharedLeaf(TypedDict):
+    left: _Pair
+    right: _Pair
+    tuple: tuple[float, ...]
+    record: Mapping[str, float]
+    union: float | str
+    option: object
+    redacted: Redacted[float]
+
+
+def test_compiles_a_shared_nested_schema_once():
+    """compiles a shared nested schema once"""
+    derivations = 0
+
+    def strict() -> Equivalence[float]:
+        nonlocal derivations
+        derivations += 1
+        return lambda a, b: a == b
+
+    leaf = S.Number.override_to_equivalence(strict)
+    pair = S.Struct(_Pair, a=leaf, b=leaf)
+    schema = S.Struct(
+        _SharedLeaf,
+        left=pair,
+        right=pair,
+        tuple=S.TupleWithRest(S.Tuple(leaf), leaf, leaf),
+        record=S.Record(S.String, leaf),
+        union=S.Union(leaf, S.String),
+        option=S.Option(leaf),
+        redacted=S.Redacted(leaf),
+    )
+
+    S.to_equivalence(schema)
+    assert derivations == 1
+
+
 def test_precompiles_union_members():
     """precompiles Union members"""
     derivations = 0
