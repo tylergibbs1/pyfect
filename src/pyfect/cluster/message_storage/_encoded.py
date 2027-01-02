@@ -31,7 +31,6 @@ from pyfect.cluster.message import (
 )
 from pyfect.cluster.message_storage._service import (
     MessageStorageService,
-    RequestsForAddress,
     SaveDuplicate,
     SaveResult,
     SaveSuccess,
@@ -81,6 +80,16 @@ class EncodedStorage(Protocol):
     def request_id_for_primary_key(
         self, primary_key: str, /
     ) -> Effect[Snowflake | None, PersistenceError]: ...
+
+    def requests_for_address(
+        self, *, address: EntityAddress, tag: str
+    ) -> Effect[list[PartialRequestEncoded], PersistenceError]:
+        """Every request saved for ``address`` under the RPC ``tag``,
+        processed or not, in no particular order (Effect's
+        ``requestsForAddress``). The entity type, entity id and tag match
+        exactly, including case; the shard is ignored, so requests saved
+        before a shard reassignment are included."""
+        ...
 
     def replies_for(
         self, request_ids: Sequence[str], /
@@ -239,6 +248,11 @@ class _EncodedBase:
         key = envelope.primary_key_by_address(address=address, tag=tag, id=id)
         return self._encoded.request_id_for_primary_key(key)
 
+    def requests_for_address(
+        self, *, address: EntityAddress, tag: str
+    ) -> Effect[list[PartialRequestEncoded], PersistenceError]:
+        return self._encoded.requests_for_address(address=address, tag=tag)
+
     def unprocessed_messages(
         self,
         shard_ids: Iterable[ShardId],
@@ -392,27 +406,6 @@ def _json_checked(encoded: reply_.Encoded) -> Effect[reply_.Encoded, MalformedMe
     return MalformedMessage.refail(try_(check))
 
 
-class _ListingEncodedBase(_EncodedBase):
-    """The ``StorageBase`` of a driver that is a ``RequestsForAddress``."""
-
-    __slots__ = ("_listing",)
-
-    def __init__(
-        self,
-        encoded: EncodedStorage,
-        listing: RequestsForAddress,
-        snowflakes: SnowflakeGenerator,
-        clock: ClockService,
-    ) -> None:
-        super().__init__(encoded, snowflakes, clock)
-        self._listing = listing
-
-    def requests_for_address(
-        self, *, address: EntityAddress, tag: str
-    ) -> Effect[list[PartialRequestEncoded], PersistenceError]:
-        return self._listing.requests_for_address(address=address, tag=tag)
-
-
 def make_encoded(
     encoded: EncodedStorage,
 ) -> Effect[MessageStorageService, Any, SnowflakeGeneratorTag]:
@@ -421,12 +414,7 @@ def make_encoded(
     def body() -> Generator[Effect[Any, Any, Any], Any, MessageStorageService]:
         snowflakes = yield from SnowflakeGeneratorTag()
         clock = yield from Clock()
-        base = (
-            _ListingEncodedBase(encoded, encoded, snowflakes, clock)
-            if isinstance(encoded, RequestsForAddress)
-            else _EncodedBase(encoded, snowflakes, clock)
-        )
-        return (yield from make(base))
+        return (yield from make(_EncodedBase(encoded, snowflakes, clock)))
 
     return gen(body)
 

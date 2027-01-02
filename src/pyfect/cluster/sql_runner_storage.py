@@ -32,7 +32,7 @@ from pyfect._js import text_encode
 from pyfect._text_keys import key_bytes
 from pyfect.cause import Cause
 from pyfect.cluster._resource_ref import ResourceRef
-from pyfect.cluster._shard_lock import LockCheck, effective_interval
+from pyfect.cluster._shard_lock import effective_interval
 from pyfect.cluster._sql_keys import MSSQL_EXACT_TEXT
 from pyfect.cluster.cluster_error import PersistenceError
 from pyfect.cluster.runner_storage import (
@@ -820,18 +820,18 @@ class _Storage:
         return PersistenceError.refail(self.with_lock_operation_deadline(acquire))
 
     def refresh(
-        self, address: str, shard_ids: Sequence[str], /
+        self, address: str, shard_ids: Sequence[str], /, *, heartbeat: bool
     ) -> Effect[list[str], PersistenceError]:
-        def run(lock_check: bool) -> Effect[list[str], Any]:
-            if not lock_check:
-                return self.refresh_with_heartbeat(address, shard_ids)
-            if self.lock_conn is not None:
-                return self.check_locks(address, shard_ids)
+        refreshed: Effect[list[str], Any]
+        if heartbeat:
+            refreshed = self.refresh_with_heartbeat(address, shard_ids)
+        elif self.lock_conn is not None:
+            refreshed = self.check_locks(address, shard_ids)
+        else:
             # In the caller's context, so in the reply's transaction when it
             # has one.
-            return self.with_lock_operation_deadline(self.refresh_shards(address, shard_ids))
-
-        return PersistenceError.refail(LockCheck().flat_map(run))
+            refreshed = self.with_lock_operation_deadline(self.refresh_shards(address, shard_ids))
+        return PersistenceError.refail(refreshed)
 
     def refresh_with_heartbeat(
         self, address: str, shard_ids: Sequence[str]

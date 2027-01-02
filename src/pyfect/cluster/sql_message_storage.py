@@ -18,6 +18,14 @@ On MySQL, ``delete_processed`` needs MySQL 8.0.1+ or MariaDB 10.6+ for
 ``ROW`` or ``MIXED``. Inside a caller's transaction it keeps that
 transaction's isolation level, which must also be READ COMMITTED on MySQL
 before 8.0.20 and on MariaDB, or it can deadlock with a concurrent reply.
+
+On PostgreSQL, the server ends the storage's transactions once their runner
+has not answered for ``ShardingConfig``'s ``shard_lock_expiration``, so a
+frozen runner does not keep its row locks. The storage sets
+``idle_in_transaction_session_timeout`` for the transactions it begins and
+keeps a running ``WithTransaction`` handler's transaction alive. A caller's
+own transactions keep their settings.
+
 Python's integers are exact, so ids need no ``SafeIntegers``; SHA-256 comes
 from ``hashlib`` (Effect reads a ``Digest`` service).
 """
@@ -38,6 +46,7 @@ from pyfect._js import js_length, text_encode
 from pyfect.cause import Cause, Fail
 from pyfect.cluster import snowflake as snowflake_
 from pyfect.cluster._sql_keys import MSSQL_EXACT_TEXT, key_in
+from pyfect.cluster._transaction_idle_timeout import TransactionIdleTimeout
 from pyfect.cluster.cluster_error import PersistenceError
 from pyfect.cluster.entity_address import EntityAddress
 from pyfect.cluster.envelope import Encoded as EnvelopeEncoded
@@ -54,8 +63,10 @@ from pyfect.cluster.message_storage import (
     make_encoded,
 )
 from pyfect.cluster.reply import ChunkEncoded, Encoded, WithExitEncoded
-from pyfect.cluster.sharding_config import ShardingConfig
+from pyfect.cluster.sharding_config import ShardingConfig, ShardingConfigService
 from pyfect.cluster.snowflake import Snowflake
+from pyfect.duration import Duration, from_input_unsafe
+from pyfect.duration import Input as DurationInput
 from pyfect.effect import die, fail, fail_cause, gen, provide_service, succeed, suspend, void
 from pyfect.option import Option
 from pyfect.persistence._sql_keys import MYSQL_EXACT_TEXT, key_equals, mssql_match
@@ -188,8 +199,11 @@ def _group_addresses(
 class _Storage:
     """The ``EncodedStorage`` of one client."""
 
-    def __init__(self, sql: SqlClientService, prefix: str) -> None:
+    def __init__(
+        self, sql: SqlClientService, prefix: str, shard_lock_expiration: Duration | None
+    ) -> None:
         self.sql = sql
+        self.idle_timeout = TransactionIdleTimeout(sql, shard_lock_expiration)
         self.messages = sql.identifier(f"{prefix}_messages")
         self.replies = sql.identifier(f"{prefix}_replies")
         self.supports_booleans: bool = sql.on_dialect_or_else(
@@ -481,13 +495,15 @@ class _Storage:
         claim on SQL Server reads replies while it holds message locks, so
         there writers also write a request's other messages before its
         replies."""
-        return self.sql(
-            "SELECT 1 FROM {} {} WHERE id = {} {} {}",
-            self.messages,
-            self.update_lock,
-            request_id,
-            self.sql.literal("") if filter is None else filter,
-            self.for_update,
+        return self.idle_timeout.first(
+            self.sql(
+                "SELECT 1 FROM {} {} WHERE id = {} {} {}",
+                self.messages,
+                self.update_lock,
+                request_id,
+                self.sql.literal("") if filter is None else filter,
+                self.for_update,
+            )
         )
 
     def update_family(
@@ -615,12 +631,15 @@ class _Storage:
                 self.replies,
                 sql.identifier(f"{self.replies_table}_request_lookup_idx"),
             )
-        return sql(
+        replies = sql(
             "DELETE FROM {} WHERE request_id IN (SELECT id FROM {} WHERE {})",
             self.replies,
             self.messages,
             entity,
-        ).and_then(sql("DELETE FROM {} WHERE {}", self.messages, entity))
+        )
+        return self.idle_timeout.first(replies).and_then(
+            sql("DELETE FROM {} WHERE {}", self.messages, entity)
+        )
 
     def lock_deletable(self, eligible: Fragment, limit: int) -> Effect[Sequence[Row], SqlError]:
         """Locks up to ``limit`` eligible requests, skipping locked ones,
@@ -648,14 +667,16 @@ class _Storage:
                 eligible,
                 self.limit_fragment(limit),
             ).flat_map(lock)
-        return sql(
-            "SELECT {} FROM {} {} WHERE {} ORDER BY last_reply_id ASC {} {}",
-            self.id_column,
-            self.messages,
-            self.skip_locked_hint,
-            eligible,
-            self.limit_fragment(limit),
-            self.for_update_skip_locked,
+        return self.idle_timeout.first(
+            sql(
+                "SELECT {} FROM {} {} WHERE {} ORDER BY last_reply_id ASC {} {}",
+                self.id_column,
+                self.messages,
+                self.skip_locked_hint,
+                eligible,
+                self.limit_fragment(limit),
+                self.for_update_skip_locked,
+            )
         )
 
     def cleanup_isolation[A, E, R](self, effect: Effect[A, E, R]) -> Effect[A, E, R]:
@@ -700,6 +721,7 @@ class _Storage:
         limit_fragment = self.limit_fragment(limit)
         deliverable = sql.unsafe(str(now))
         if sql.dialect == "pg":
+            # One autocommit statement, not a transaction, so it needs no idle timeout.
             return sql(
                 "WITH messages AS ("
                 "UPDATE {} m SET last_read = {} FROM ("
@@ -1132,25 +1154,36 @@ class _Storage:
                 return die(found.error)
             return fail_cause(found if not isinstance(found, Fail) else cause)
 
-        return self.sql.with_transaction(effect).catch_cause(defect)
+        return self.sql.with_transaction(self.idle_timeout.kept_alive(effect)).catch_cause(defect)
 
 
 def _refail[A](effect: Effect[A, Any]) -> Effect[A, PersistenceError]:
     return PersistenceError.refail(effect).with_tracer_enabled(False)
 
 
-def make_encoded_storage(*, prefix: str = "cluster") -> Effect[EncodedStorage, Never, SqlClient]:
-    """The driver on the tables of ``prefix`` (already migrated)."""
-    return SqlClient().map(lambda sql: _Storage(sql.without_transforms(), prefix))
+def make_encoded_storage(
+    *, prefix: str = "cluster", shard_lock_expiration: DurationInput | None = None
+) -> Effect[EncodedStorage, Never, SqlClient]:
+    """The driver on the tables of ``prefix`` (already migrated). On
+    PostgreSQL, ``shard_lock_expiration`` bounds how long the transactions of
+    a runner that stopped answering keep their row locks; without it nothing
+    does. The layers take it from ``ShardingConfig``."""
+    expiration = None if shard_lock_expiration is None else from_input_unsafe(shard_lock_expiration)
+    return SqlClient().map(lambda sql: _Storage(sql.without_transforms(), prefix, expiration))
 
 
 def make(
-    *, prefix: str = "cluster"
+    *, prefix: str = "cluster", shard_lock_expiration: DurationInput | None = None
 ) -> Effect[MessageStorageService, Never, SqlClient | snowflake_.Generator]:
-    """Run the migrations, then a message storage on the tables."""
+    """Run the migrations, then a message storage on the tables
+    (``shard_lock_expiration`` as in ``make_encoded_storage``)."""
     return (
         run_migrations(prefix=prefix)
-        .flat_map(lambda _: make_encoded_storage(prefix=prefix))
+        .flat_map(
+            lambda _: make_encoded_storage(
+                prefix=prefix, shard_lock_expiration=shard_lock_expiration
+            )
+        )
         .flat_map(make_encoded)
     )
 
@@ -1475,9 +1508,17 @@ def layer_storage(
 ) -> layer_.Layer[MessageStorage, Never, SqlClient | ShardingConfig]:
     """Message storage on migrated tables (with its own snowflake
     generator)."""
-    return layer_.effect(
-        MessageStorage, make_encoded_storage(prefix=prefix).flat_map(make_encoded)
-    ).pipe(layer_.provide(snowflake_.layer_generator))
+
+    def storage(
+        config: ShardingConfigService,
+    ) -> Effect[MessageStorageService, Never, SqlClient | snowflake_.Generator]:
+        return make_encoded_storage(
+            prefix=prefix, shard_lock_expiration=config.shard_lock_expiration
+        ).flat_map(make_encoded)
+
+    return layer_.effect(MessageStorage, ShardingConfig().flat_map(storage)).pipe(
+        layer_.provide(snowflake_.layer_generator)
+    )
 
 
 def layer_with(

@@ -245,12 +245,12 @@ def _reset_overlap(pg_server: Any) -> fx.Effect[None, Any, Any]:
     deny_once = [True]
 
     def wrap_ownership(storage: Any) -> Any:
-        def refresh(address: Any, shard_ids: Any) -> fx.Effect[Any, Any]:
+        def refresh(address: Any, shard_ids: Any, *, heartbeat: bool) -> fx.Effect[Any, Any]:
             shards = list(shard_ids)
             if deny_once[0] and probe.returned.is_done_unsafe() and len(shards) == 1:
                 deny_once[0] = False
                 return fx.fail(PersistenceError(cause=RuntimeError("inconclusive lock refresh")))
-            return storage.refresh(address, shards)
+            return storage.refresh(address, shards, heartbeat=heartbeat)
 
         return copy.replace(storage, refresh=refresh)
 

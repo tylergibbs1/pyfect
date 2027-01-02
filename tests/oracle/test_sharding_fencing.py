@@ -15,7 +15,6 @@ from pyfect import schema as S
 from pyfect import testing
 from pyfect._fiber import Fiber
 from pyfect.cluster import message_storage, runner_health, runner_storage, runners, sharding
-from pyfect.cluster._shard_lock import LockCheck
 from pyfect.cluster.cluster_schema import Dynamic, Persisted, WithTransaction
 from pyfect.cluster.entity import Entity, Request
 from pyfect.cluster.entity_id import EntityId
@@ -86,18 +85,18 @@ def _with_fenced_entity(body: Callable[[_Fenced], fx.Effect[None, Any, Any]]) ->
 
     def fenced_storage(storage: runner_storage.RunnerStorageService) -> Any:
         def refresh(
-            address: RunnerAddress, shard_ids: Iterable[ShardId]
+            address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool
         ) -> fx.Effect[list[ShardId], Any]:
             shards = list(shard_ids)
             if not fence.fenced:
-                return storage.refresh(address, shards)
+                return storage.refresh(address, shards, heartbeat=heartbeat)
 
-            def record(lock_check: bool) -> list[ShardId]:
-                if lock_check:
+            def record() -> list[ShardId]:
+                if not heartbeat:
                     fence.refreshes.append(shards)
                 return []
 
-            return LockCheck().map(record)
+            return fx.sync(record)
 
         return copy.replace(storage, refresh=refresh)
 

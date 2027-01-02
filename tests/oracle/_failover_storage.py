@@ -107,7 +107,7 @@ def make_failover_storage(state: FailoverState, clock: ClockService) -> RunnerSt
         return fx.sync(run)
 
     def refresh(
-        _address: RunnerAddress, shard_ids: Iterable[ShardId]
+        _address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool
     ) -> fx.Effect[list[ShardId], PersistenceError]:
         def run() -> fx.Effect[list[ShardId], PersistenceError]:
             shards = list(shard_ids)

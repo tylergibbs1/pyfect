@@ -4,7 +4,7 @@ releases several shards one ``release`` at a time, through its current ``release
 from __future__ import annotations
 
 import copy
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -36,13 +36,18 @@ def _storage_without_release_many(released: list[ShardId]) -> RunnerStorageServi
     def release(_address: RunnerAddress, shard_id: ShardId) -> fx.Effect[None]:
         return fx.sync(lambda: released.append(shard_id))
 
+    def refresh(
+        _address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool = True
+    ) -> fx.Effect[list[ShardId]]:
+        return fx.succeed(list(shard_ids))
+
     return RunnerStorageService(
         register=lambda _runner, _healthy: fx.die("unused"),
         unregister=lambda _address: fx.void,
         get_runners=fx.succeed([]),
         set_runner_health=lambda _address, _healthy: fx.void,
         acquire=lambda _address, shard_ids: fx.succeed(list(shard_ids)),
-        refresh=lambda _address, shard_ids: fx.succeed(list(shard_ids)),
+        refresh=refresh,
         release=release,
         release_all=lambda _address: fx.void,
     )
@@ -129,7 +134,9 @@ class _DriverWithoutReleaseMany:
     def acquire(self, address: str, shard_ids: Sequence[str], /) -> fx.Effect[list[str], Any]:
         return fx.succeed(list(shard_ids))
 
-    def refresh(self, address: str, shard_ids: Sequence[str], /) -> fx.Effect[list[str], Any]:
+    def refresh(
+        self, address: str, shard_ids: Sequence[str], /, *, heartbeat: bool
+    ) -> fx.Effect[list[str], Any]:
         return fx.succeed(list(shard_ids))
 
     def release(self, address: str, shard_id: str, /) -> fx.Effect[None, Any]:

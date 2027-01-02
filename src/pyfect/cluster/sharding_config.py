@@ -39,6 +39,11 @@ class ShardingConfigService:
     shards_per_group: int
     shard_lock_refresh_interval: Duration
     shard_lock_expiration: Duration
+    """How long a shard lock outlives the last refresh of the runner holding
+    it. On PostgreSQL, ``sql_message_storage`` also has the server end its
+    transactions once their runner has not answered for this long, which
+    releases their row locks. Other databases keep those until the runner's
+    connection closes."""
     shard_lock_disable_advisory: bool
     preemptive_shutdown: bool
     entity_mailbox_capacity: int | Unbounded

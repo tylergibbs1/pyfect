@@ -189,13 +189,13 @@ def test_keeps_shards_acquired_while_an_earlier_lock_refresh_is_in_flight():
             return acquired
 
         @fx.fn
-        def refresh(address: RunnerAddress, shard_ids: Iterable[ShardId]):
+        def refresh(address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool):
             shards = list(shard_ids)
             if (yield from acquire_started.is_done()) and not (yield from acquire_done.is_done()):
                 assert shards == []
                 yield from refresh_started.succeed(None)
                 yield from acquire_done.wait()
-            return (yield from storage.refresh(address, shards))
+            return (yield from storage.refresh(address, shards, heartbeat=heartbeat))
 
         return copy.replace(storage, acquire=acquire, refresh=refresh)
 
@@ -250,7 +250,7 @@ def test_releases_a_lost_requested_shard_without_dropping_a_shard_acquired_durin
             )
 
         @fx.fn
-        def refresh(address: RunnerAddress, shard_ids: Iterable[ShardId]):
+        def refresh(address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool):
             shards = list(shard_ids)
             if not counts["lost"] and shards:
                 counts["lost"] = 1
@@ -259,7 +259,7 @@ def test_releases_a_lost_requested_shard_without_dropping_a_shard_acquired_durin
                 yield from refresh_response.wait()
                 lost: list[ShardId] = []
                 return lost
-            return (yield from storage.refresh(address, shards))
+            return (yield from storage.refresh(address, shards, heartbeat=heartbeat))
 
         return copy.replace(storage, acquire=acquire, refresh=refresh)
 
@@ -364,7 +364,7 @@ def test_refreshes_a_newly_acquired_shard_when_retrying_a_failed_lock_refresh():
             return (yield from storage.acquire(address, shard_ids))
 
         @fx.fn
-        def refresh(address: RunnerAddress, shard_ids: Iterable[ShardId]):
+        def refresh(address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool):
             shards = list(shard_ids)
             if (yield from refresh_failed.is_done()):
                 yield from retry_shards.succeed(shards)
@@ -372,7 +372,7 @@ def test_refreshes_a_newly_acquired_shard_when_retrying_a_failed_lock_refresh():
                 assert shards == []
                 yield from refresh_failed.succeed(None)
                 return (yield from fx.fail(PersistenceError(cause=RuntimeError("refresh failed"))))
-            return (yield from storage.refresh(address, shards))
+            return (yield from storage.refresh(address, shards, heartbeat=heartbeat))
 
         return copy.replace(storage, acquire=acquire, refresh=refresh)
 
@@ -690,10 +690,16 @@ def test_unregisters_during_persistent_lock_failures_despite_successful_empty_pr
                 lambda: failure if failing[0] else storage.acquire(address, shard_ids)
             )
 
-        def refresh(address: RunnerAddress, shard_ids: Iterable[ShardId]) -> fx.Effect[Any, Any]:
+        def refresh(
+            address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool
+        ) -> fx.Effect[Any, Any]:
             def run() -> fx.Effect[Any, Any]:
                 shards = list(shard_ids)
-                return failure if failing[0] and shards else storage.refresh(address, shards)
+                return (
+                    failure
+                    if failing[0] and shards
+                    else storage.refresh(address, shards, heartbeat=heartbeat)
+                )
 
             return fx.suspend(run)
 

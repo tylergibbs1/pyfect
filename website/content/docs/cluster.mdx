@@ -292,6 +292,14 @@ commits (stream chunks at once).
 `message_storage.layer_memory` keeps them in memory; `sql_message_storage.layer` uses
 Effect's tables on a [SQL](/docs/sql) client (SQLite, PostgreSQL, MySQL or SQL Server).
 
+An RPC annotated `ClusterSchema.WithTransaction` runs its handler and saves its reply in one
+transaction of the storage. On PostgreSQL the server ends that transaction, and the storage's
+own, once the runner has not answered for `shard_lock_expiration`, so a frozen runner does not
+keep its row locks: the storage sets `idle_in_transaction_session_timeout` in the transactions
+it begins. A handler that waits can take as long as it needs, because the runner sends a
+statement now and then. One that blocks the runner's thread for longer loses its transaction,
+and its request runs again: move blocking work to a [thread](/docs/threads).
+
 A persisted entity keeps every request and its final reply, to answer a duplicate from
 storage, so its tables grow without bound. `message_retention.make(entity=Counter,
 retention="7 days")` adds a singleton that deletes the entity's requests whose final reply

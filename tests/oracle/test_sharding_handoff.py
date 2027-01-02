@@ -678,7 +678,9 @@ def _singleton_storage(state: _SingletonStorageState) -> RunnerStorageService:
 
         return fx.sync(run)
 
-    def granted(_address: RunnerAddress, shard_ids: Iterable[ShardId]) -> fx.Effect[list[ShardId]]:
+    def granted(
+        _address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool = True
+    ) -> fx.Effect[list[ShardId]]:
         return fx.sync(lambda: list(shard_ids))
 
     return RunnerStorageService(

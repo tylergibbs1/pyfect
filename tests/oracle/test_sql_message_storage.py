@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Generator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Never
 
@@ -32,13 +33,15 @@ import pytest
 
 import pyfect as fx
 from pyfect import testing
-from pyfect.cluster import entity_address, envelope, shard_id
+from pyfect.cluster import entity_address, envelope, shard_id, sharding_config
 from pyfect.cluster import sql_message_storage as SqlMessageStorage
 from pyfect.cluster.cluster_error import PersistenceError
 from pyfect.cluster.entity_id import EntityId
 from pyfect.cluster.entity_type import EntityType
 from pyfect.cluster.message import IncomingRequest, OutgoingEnvelope, OutgoingRequest
 from pyfect.cluster.message_storage import (
+    MessageStorage,
+    MessageStorageService,
     SaveDuplicate,
     SaveSuccess,
     make_encoded,
@@ -48,7 +51,8 @@ from pyfect.cluster.snowflake import Generator as SnowflakeGenerator
 from pyfect.cluster.snowflake import Snowflake
 from pyfect.latch import Latch
 from pyfect.sql.client import SqlClient
-from pyfect.sql.error import ConstraintError, UniqueViolation, is_sql_error
+from pyfect.sql.error import ConnectionError, ConstraintError, UniqueViolation, is_sql_error
+from pyfect.sql.statement import CurrentTransformer
 
 from ._cluster_messages import (
     LongKeyPayload,
@@ -730,6 +734,132 @@ def test_unprocessed_messages_by_id(backend: Backend):
 
         yield from storage.save_reply((yield from make_reply(request)))
         assert (yield from storage.unprocessed_messages_by_id(ids)) == []
+
+    yield from run(backend, body)
+
+
+# --- Effect main (#12689): PostgreSQL ends a frozen runner's transactions ------------------
+
+only_pg = pytest.mark.parametrize("backend", ["pg"], indirect=True)
+
+
+def _expiring_storage(env: Env) -> fx.Effect[MessageStorageService, Any, fx.Scope]:
+    """The storage of a runner whose locks, and idle transactions, expire after a second."""
+    config = replace(sharding_config.DEFAULTS, shard_lock_expiration=fx.duration.seconds(1))
+    layer = SqlMessageStorage.layer_storage(prefix=env.prefix).pipe(
+        fx.layer.provide(
+            fx.layer.merge(sharding_config.layer(config), fx.layer.succeed(SqlClient, env.sql))
+        )
+    )
+    return layer.build().map(lambda built: built.get_unsafe(MessageStorage))
+
+
+@only_pg
+@testing.live
+def test_releases_the_row_locks_of_a_runner_frozen_in_a_handler_transaction(backend: Backend):
+    """releases the row locks of a runner frozen in a handler transaction (Effect main, #12689)"""
+
+    def body(env: Env) -> Generator[fx.Effect[Any, Any, Any], Any]:
+        storage = yield from _expiring_storage(env)
+        request = yield from make_request()
+        yield from storage.save_request(request)
+        lock_row = env.sql(
+            "SELECT 1 FROM {} WHERE id = {} FOR UPDATE",
+            env.messages,
+            str(request.envelope.request_id),
+        )
+        next_owner = Latch(False)
+        waiting = yield from next_owner.wait().and_then(lock_row).fork()
+
+        def handler() -> Generator[fx.Effect[Any, Any, Any], Any]:
+            yield from lock_row
+            yield from next_owner.open()
+            yield from fx.sleep("200 millis")
+            assert waiting.poll_unsafe() is None
+            # Freezes the runner's thread; its connections stay open.
+            time.sleep(2)
+            yield from waiting.join().timeout("5 seconds")
+            yield from env.sql("SELECT 1")
+
+        defect = yield from storage.with_transaction(fx.gen(handler)).catch_defect(fx.succeed)
+        assert is_sql_error(defect), repr(defect)
+        assert isinstance(defect.reason, ConnectionError)
+
+    yield from run(backend, body)
+
+
+@only_pg
+@testing.live
+def test_keeps_a_slow_handlers_transaction_open_past_shard_lock_expiration(backend: Backend):
+    """keeps a slow handler's transaction open past shardLockExpiration (Effect main, #12689)"""
+
+    def body(env: Env) -> Generator[fx.Effect[Any, Any, Any], Any]:
+        storage = yield from _expiring_storage(env)
+
+        def handler() -> Generator[fx.Effect[Any, Any, Any], Any, Any]:
+            yield from fx.sleep("2 seconds")
+            # Fails if the storage has taken a snapshot in the transaction.
+            yield from env.sql("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            return (yield from env.sql("SELECT current_setting('transaction_isolation') AS value"))
+
+        rows = yield from storage.with_transaction(fx.gen(handler))
+        assert rows == [{"value": "serializable"}]
+
+    yield from run(backend, body)
+
+
+@only_pg
+@testing.live
+def test_releases_row_locks_when_save_reply_stalls(backend: Backend):
+    """releases row locks when saveReply stalls (Effect main, #12689)"""
+
+    def body(env: Env) -> Generator[fx.Effect[Any, Any, Any], Any]:
+        storage = yield from _expiring_storage(env)
+        request = yield from make_request()
+        yield from storage.save_request(request)
+        locked = Latch(False)
+
+        def stall(statement: Any, _sql: Any, _fiber: Any, _span: Any) -> fx.Effect[Any]:
+            # Stop once save_reply has locked the request's row.
+            if statement.compile()[0].lstrip().startswith("UPDATE"):
+                return locked.open().and_then(fx.never)
+            return fx.succeed(statement)
+
+        reply = yield from make_reply(request)
+        save = (
+            yield from storage.save_reply(reply)
+            .pipe(fx.provide_service(CurrentTransformer, stall))
+            .fork()
+        )
+        yield from locked.wait()
+        yield from storage.reset_shards([request.envelope.address.shard_id]).timeout("5 seconds")
+        yield from save.interrupt()
+
+    yield from run(backend, body)
+
+
+@only_pg
+@testing.live
+def test_keeps_the_idle_timeout_of_a_callers_transaction(backend: Backend):
+    """keeps the idle timeout of a caller's transaction (Effect main, #12689)"""
+
+    def body(env: Env) -> Generator[fx.Effect[Any, Any, Any], Any]:
+        storage = yield from _expiring_storage(env)
+        request = yield from make_request()
+        yield from storage.save_request(request)
+        reply = yield from make_reply(request)
+
+        def caller() -> Generator[fx.Effect[Any, Any, Any], Any, Any]:
+            yield from env.sql("SET LOCAL idle_in_transaction_session_timeout = 60000")
+            yield from storage.with_transaction(storage.save_reply(reply))
+            return (
+                yield from env.sql(
+                    "SELECT current_setting('idle_in_transaction_session_timeout') AS value"
+                )
+            )
+
+        rows = yield from env.sql.with_transaction(fx.gen(caller))
+        assert rows == [{"value": "1min"}]
 
     yield from run(backend, body)
 

@@ -65,7 +65,9 @@ def _membership_storage(membership: Membership) -> RunnerStorageService:
 
         return fx.sync(run)
 
-    def grant(_address: RunnerAddress, shards: Iterable[ShardId]) -> fx.Effect[list[ShardId]]:
+    def grant(
+        _address: RunnerAddress, shards: Iterable[ShardId], *, heartbeat: bool = True
+    ) -> fx.Effect[list[ShardId]]:
         return fx.succeed(list(shards))
 
     return RunnerStorageService(
@@ -302,7 +304,7 @@ def _shared_cluster_storage(cluster: _SharedCluster, port: int) -> RunnerStorage
         return fx.sync(run).delay(fx.duration.seconds(delay / 1000))
 
     def refresh(
-        address: RunnerAddress, shard_ids: Iterable[ShardId]
+        address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool
     ) -> fx.Effect[list[ShardId], PersistenceError]:
         requested = list(shard_ids)
         return fx.sync(lambda: [s for s in requested if is_owner(s, address)])

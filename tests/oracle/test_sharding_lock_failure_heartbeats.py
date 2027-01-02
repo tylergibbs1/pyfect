@@ -101,7 +101,7 @@ class _Storage:
             return fx.suspend(lambda: locks_failed if self.fail_locks else fx.succeed(requested))
 
         def refresh(
-            address: RunnerAddress, shard_ids: Iterable[ShardId]
+            address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool
         ) -> fx.Effect[list[ShardId], PersistenceError]:
             requested = list(shard_ids)
 

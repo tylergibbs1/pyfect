@@ -28,7 +28,6 @@ from pyfect.cluster import (
     snowflake,
     sql_runner_storage,
 )
-from pyfect.cluster._shard_lock import LockCheck
 from pyfect.cluster.machine_id import MachineId
 from pyfect.cluster.runner import Runner
 from pyfect.cluster.runner_address import RunnerAddress
@@ -235,7 +234,7 @@ def test_checks_the_locks_of_shards_that_reply_together_with_one_query():
     server.statements.clear()
 
     def confirm(checked: ShardId) -> fx.Effect[bool, Any]:
-        refreshed = storage.refresh(ADDRESS, [checked]).pipe(fx.provide_service(LockCheck, True))
+        refreshed = storage.refresh(ADDRESS, [checked], heartbeat=False)
         return refreshed.map(lambda shards: checked in shards)
 
     checks = yield from fx.for_each([*held, not_held], confirm, concurrency="unbounded").fork()

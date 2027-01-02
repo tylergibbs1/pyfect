@@ -41,7 +41,19 @@ class WithTransaction(Reference[bool], key="effect/cluster/ClusterSchema/WithTra
     that fails with one or loses its connection, and for a handler that dies
     of either. Any other failure to begin or commit, such as a broken
     deferred constraint, is then the request's reply, as a defect, and a
-    handler's own failure stays its reply when only the rollback fails."""
+    handler's own failure stays its reply when only the rollback fails.
+
+    With ``sql_message_storage`` on PostgreSQL, a handler can take as long as
+    it needs while its runner answers, even if the server sets a shorter
+    ``idle_in_transaction_session_timeout``. When the runner is frozen or its
+    thread is blocked, the server ends the transaction once its session has
+    been idle for ``ShardingConfig``'s ``shard_lock_expiration`` (a query
+    still running on the server is not idle). The handler's next query or the
+    commit then fails with a lost connection. A persisted request is retried
+    as above, unless the handler fails with its own error. A non-persisted
+    one may not be: its success may have been delivered before the commit
+    failed, and with ``disable_fatal_defects`` a defect from the lost
+    connection is its reply."""
 
     @classmethod
     def default(cls) -> bool:

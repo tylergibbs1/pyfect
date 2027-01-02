@@ -383,7 +383,9 @@ class _RunnerStorageController:
                     runner.address for runner, healthy in self.last_runners if healthy
                 )
 
-        def refresh(address: RunnerAddress, shard_ids: Any) -> fx.Effect[list[ShardId], Any]:
+        def refresh(
+            address: RunnerAddress, shard_ids: Any, *, heartbeat: bool
+        ) -> fx.Effect[list[ShardId], Any]:
             shards = list(shard_ids)
             if self.failing_refreshes:
                 return fx.fail(PersistenceError(cause=RuntimeError("Lock refresh failed")))
@@ -391,7 +393,9 @@ class _RunnerStorageController:
                 self.held_shard = None
                 return fx.never
             return self._while_frozen(
-                self.refresh_paused, storage.refresh(address, shards), lambda: shards
+                self.refresh_paused,
+                storage.refresh(address, shards, heartbeat=heartbeat),
+                lambda: shards,
             )
 
         def acquire(address: RunnerAddress, shard_ids: Any) -> fx.Effect[list[ShardId], Any]:
@@ -458,9 +462,11 @@ class _RunnerStorageController:
 
             return fx.suspend(lambda: self.after_heartbeat).and_then(fx.sync(count))
 
-        def refresh(address: RunnerAddress, shard_ids: Any) -> fx.Effect[list[ShardId], Any]:
+        def refresh(
+            address: RunnerAddress, shard_ids: Any, *, heartbeat: bool
+        ) -> fx.Effect[list[ShardId], Any]:
             shards = list(shard_ids)
-            return guarded(bool(shards), storage.refresh(address, shards)).tap(
+            return guarded(bool(shards), storage.refresh(address, shards, heartbeat=heartbeat)).tap(
                 lambda _: landed(shards)
             )
 

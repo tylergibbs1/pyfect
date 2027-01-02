@@ -14,7 +14,6 @@ import pytest
 import pyfect as fx
 from pyfect import testing
 from pyfect.cluster import runner_address, shard_id, sharding_config, sql_runner_storage
-from pyfect.cluster._shard_lock import LockCheck
 from pyfect.cluster.runner import Runner
 from pyfect.cluster.runner_storage import RunnerStorageService
 from pyfect.exit import Failure
@@ -85,7 +84,7 @@ def test_after_a_pooled_heartbeat_fails_an_empty_refresh_uses_the_lock_connectio
     runners, moved = sql.identifier(f"{prefix}_runners"), sql.identifier(f"{prefix}_moved")
 
     def check() -> fx.Effect[Any, Any]:
-        return storage.refresh(ADDRESS1, [SHARD]).pipe(fx.provide_service(LockCheck, True))
+        return storage.refresh(ADDRESS1, [SHARD], heartbeat=False)
 
     yield from storage.register(RUNNER, True)
     assert (yield from storage.acquire(ADDRESS1, [SHARD])) == [SHARD]
@@ -123,8 +122,8 @@ def test_reply_checks_share_queries_on_a_table_of_locks(backend: Backend):
     statements = len(seen.statements)
 
     def confirm(checked: shard_id.ShardId) -> fx.Effect[bool, Any]:
-        refreshed = storage.refresh(ADDRESS1, [checked])
-        return refreshed.pipe(fx.provide_service(LockCheck, True)).map(lambda s: s == [checked])
+        refreshed = storage.refresh(ADDRESS1, [checked], heartbeat=False)
+        return refreshed.map(lambda shards: shards == [checked])
 
     checked = [*held, shard_id.make("default", 9)]
     yield from seen.sending.close()

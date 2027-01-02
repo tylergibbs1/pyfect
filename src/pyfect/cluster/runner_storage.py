@@ -24,6 +24,14 @@ from pyfect.context import Tag
 from pyfect.effect import succeed, sync
 
 
+class Refresh(Protocol):
+    """How a storage implements ``RunnerStorageService.refresh``."""
+
+    def __call__(
+        self, address: RunnerAddress, shard_ids: Iterable[ShardId], /, *, heartbeat: bool
+    ) -> Effect[list[ShardId], PersistenceError]: ...
+
+
 class RunnerStorageService:
     """Where the cluster's runners register and lock their shards
     (Effect's ``RunnerStorage``). ``copy.replace(storage, acquire=...)``
@@ -55,9 +63,7 @@ class RunnerStorageService:
         acquire: Callable[
             [RunnerAddress, Iterable[ShardId]], Effect[list[ShardId], PersistenceError]
         ],
-        refresh: Callable[
-            [RunnerAddress, Iterable[ShardId]], Effect[list[ShardId], PersistenceError]
-        ],
+        refresh: Refresh,
         release: Callable[[RunnerAddress, ShardId], Effect[None, PersistenceError]],
         release_many: Callable[[RunnerAddress, Sequence[ShardId]], Effect[None, PersistenceError]]
         | None = None,
@@ -107,16 +113,20 @@ class RunnerStorageService:
         return self._acquire(address, shard_ids)
 
     def refresh(
-        self, address: RunnerAddress, shard_ids: Iterable[ShardId]
+        self, address: RunnerAddress, shard_ids: Iterable[ShardId], *, heartbeat: bool = True
     ) -> Effect[list[ShardId], PersistenceError]:
         """Extends the locks of ``shard_ids`` the runner at ``address``
         still holds and writes its heartbeat, and gives back those shards.
         Fails with ``PersistenceError`` when the storage cannot be written.
 
+        With ``heartbeat=False`` only the locks are refreshed: the check of a
+        shard before a persisted reply is stored, perhaps in the reply's own
+        transaction.
+
         After a failure, the runner takes a successful refresh of no shards
         as proof that lock storage has recovered. So a storage should make
         that refresh fail while its lock operations still do."""
-        return self._refresh(address, shard_ids)
+        return self._refresh(address, shard_ids, heartbeat=heartbeat)
 
     def release(self, address: RunnerAddress, shard_id: ShardId) -> Effect[None, PersistenceError]:
         """Releases the lock the runner at ``address`` holds on
@@ -172,7 +182,7 @@ class EncodedRunnerStorage(Protocol):
     ) -> Effect[list[str], PersistenceError]: ...
 
     def refresh(
-        self, address: str, shard_ids: Sequence[str], /
+        self, address: str, shard_ids: Sequence[str], /, *, heartbeat: bool
     ) -> Effect[list[str], PersistenceError]: ...
 
     def release(self, address: str, shard_id: str, /) -> Effect[None, PersistenceError]: ...
@@ -228,10 +238,11 @@ def make_encoded(encoded: EncodedRunnerStorage) -> RunnerStorageService:
         return encoded.acquire(encode_runner_address(address), shards).map(_shard_ids)
 
     def refresh(
-        address: RunnerAddress, shard_ids: Iterable[ShardId]
+        address: RunnerAddress, shard_ids: Iterable[ShardId], /, *, heartbeat: bool
     ) -> Effect[list[ShardId], PersistenceError]:
         shards = [str(s) for s in shard_ids]
-        return encoded.refresh(encode_runner_address(address), shards).map(_shard_ids)
+        refreshed = encoded.refresh(encode_runner_address(address), shards, heartbeat=heartbeat)
+        return refreshed.map(_shard_ids)
 
     return RunnerStorageService(
         register=lambda runner, healthy: encoded.register(
@@ -304,7 +315,7 @@ def _make_memory() -> RunnerStorageService:
         return sync(run)
 
     def refresh(
-        _address: RunnerAddress, _shard_ids: Iterable[ShardId]
+        _address: RunnerAddress, _shard_ids: Iterable[ShardId], /, *, heartbeat: bool
     ) -> Effect[list[ShardId], PersistenceError]:
         return sync(lambda: list(acquired))
 
@@ -339,6 +350,7 @@ __all__ = [
     "EncodedReleaseMany",
     "EncodedRunnerStorage",
     "PersistenceError",
+    "Refresh",
     "RunnerStorage",
     "RunnerStorageService",
     "encode_runner",

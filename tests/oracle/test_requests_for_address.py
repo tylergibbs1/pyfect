@@ -1,6 +1,6 @@
 """Ports of the ``requestsForAddress`` cases (Effect #10885) of Effect's
 ``test/cluster/MessageStorage.test.ts`` and platform-node's
-``SqlMessageStorage.integration.test.ts``, and what a storage without it does."""
+``SqlMessageStorage.integration.test.ts``."""
 
 from __future__ import annotations
 
@@ -14,19 +14,14 @@ import pyfect as fx
 from pyfect import schema as S
 from pyfect import testing
 from pyfect.cluster import message_storage, shard_id, sharding_config, snowflake
-from pyfect.cluster.cluster_error import PersistenceError
 from pyfect.cluster.message_storage import (
     NOOP,
-    MemoryDriver,
     MessageStorage,
-    RequestsForAddress,
     SaveDuplicate,
     SaveSuccess,
 )
 from pyfect.rpc import make as make_rpc
-from pyfect.workflow import Complete, Suspended, durable_deferred, workflow
 
-from . import _cluster_workflows as W
 from ._cluster_messages import (
     GetUserRpc,
     LongKeyPayload,
@@ -246,63 +241,3 @@ def test_a_transaction_that_found_a_duplicate_does_not_block_its_reply(mysql_bac
         assert stored == fx.Some(None), "the open transaction must not block the reply"
 
     yield from run(mysql_backend, body)
-
-
-class _WithoutListing:
-    """A driver written before ``requests_for_address``: everything else of ``driver``'s."""
-
-    def __init__(self, driver: Any) -> None:
-        self._driver = driver
-
-    def __getattr__(self, name: str) -> Any:
-        if name == "requests_for_address":
-            raise AttributeError(name)
-        return getattr(self._driver, name)
-
-
-@testing.effect
-def test_a_storage_without_requests_for_address_still_wakes_the_starting_parent():
-    """Not an Effect title: Effect requires ``requestsForAddress`` of every storage. Here one
-    written for 0.7.0 keeps working, and its children wake the parent that started them."""
-    gate = durable_deferred.make("NoListing/Gate", success=S.String)
-    child = workflow.make(
-        "NoListing/Child", payload=W.EMPTY, success=S.String, idempotency_key=lambda _: "one"
-    )
-    parent = workflow.make(
-        "NoListing/Parent", payload=W.EMPTY, success=S.String, idempotency_key=lambda _: "one"
-    )
-
-    def without_listing(driver: Any) -> fx.Effect[Any, Any, Any]:
-        encoded: Any = _WithoutListing(driver.encoded)
-        return message_storage.make_encoded(encoded)
-
-    make_storage = MemoryDriver().flat_map(without_listing)
-    storage_layer = (
-        fx.layer.effect(MessageStorage, make_storage.pipe(fx.provide(snowflake.layer_generator)))
-        .pipe(fx.layer.provide(message_storage.memory_driver_layer))
-        .pipe(fx.layer.provide(sharding_config.layer_defaults))
-    )
-    layer = fx.layer.merge(
-        child.to_layer(lambda _, __: gate.wait()),
-        parent.to_layer(lambda _, __: child.execute({})),
-    ).pipe(fx.layer.provide_merge(W.make_test_workflow_engine(storage_layer=storage_layer)))
-
-    @fx.gen
-    def program():
-        storage = yield from MessageStorage()
-        assert not storage.lists_requests
-        assert not isinstance(storage.base, RequestsForAddress)
-        address = (yield from make_request()).envelope.address
-        error = yield from storage.requests_for_address(address=address, tag="parent").flip()
-        assert isinstance(error, PersistenceError)
-
-        parent_id = yield from parent.execute({}, discard=True)
-        child_id = yield from child.execution_id({})
-        yield from W.poll_until(child, child_id, Suspended)
-        yield from W.poll_until(parent, parent_id, Suspended)
-        token = gate.token_from_execution_id(workflow=child, execution_id=child_id)
-        yield from gate.succeed(token=token, value="done")
-        result = yield from W.poll_until(parent, parent_id, Complete)
-        assert result == Complete(fx.Success("done"))
-
-    yield from program.pipe(fx.provide(layer)).pipe(fx.provide(snowflake.layer_generator))

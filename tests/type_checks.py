@@ -10101,6 +10101,8 @@ def cluster_storage_types() -> None:
     )
     from pyfect.cluster.cluster_error import PersistenceError
     from pyfect.cluster.entity import Entity
+    from pyfect.cluster.entity_address import EntityAddress
+    from pyfect.cluster.envelope import PartialRequestEncoded
     from pyfect.cluster.runner_storage import RunnerStorage, RunnerStorageService
     from pyfect.cluster.sharding import Sharding
     from pyfect.cluster.sharding_config import ShardingConfig
@@ -10133,8 +10135,17 @@ def cluster_storage_types() -> None:
     )
     message_storage.NOOP.delete_processed("t", 0, 1)  # pyright: ignore[reportCallIssue]
 
-    # Every storage implements delete_processed, as Effect 4.1.4 requires of MessageStorage.
-    def _custom(encoded: message_storage.EncodedStorage, base: message_storage.StorageBase) -> None:
+    # Every storage implements delete_processed and requests_for_address, as Effect's do.
+    def _custom(
+        encoded: message_storage.EncodedStorage,
+        base: message_storage.StorageBase,
+        address: EntityAddress,
+    ) -> None:
+        for listing in (encoded, base):
+            assert_type(
+                listing.requests_for_address(address=address, tag="t"),
+                fx.Effect[list[PartialRequestEncoded], PersistenceError],
+            )
         assert_type(
             encoded.delete_processed(entity_type="t", completed_before=0, limit=1),
             fx.Effect[int, PersistenceError],
