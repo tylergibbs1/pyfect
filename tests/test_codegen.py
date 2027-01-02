@@ -1,20 +1,19 @@
-"""``codegen.Module``, the replacement for ``representation.to_code_document``
-(deprecated since Effect 4.1.5 moved it to ``Codegen``)."""
+"""``codegen.Module``, which replaced ``representation.to_code_document`` (Effect 4.1.5
+moved it to ``Codegen``; 0.8.0 removed it)."""
 
 from __future__ import annotations
 
 import enum
 import re
-import warnings
 from typing import Any, NotRequired, TypedDict
 
 import pytest
 
 from pyfect import codegen
 from pyfect import schema as S
-from pyfect.codegen import DeclarationBinding, import_named
+from pyfect.codegen import import_named
 from pyfect.schema import representation as R
-from pyfect.schema.representation._code_document import code_document
+from pyfect.schema.representation._code_document import code_document, code_module
 
 
 class _Point(TypedDict):
@@ -66,29 +65,20 @@ def test_refuses_to_print_an_empty_module() -> None:
         codegen.Module().print()
 
 
-def test_the_deprecated_functions_warn_and_still_work() -> None:
-    document = R.to_representations((S.String,))
-    with pytest.warns(DeprecationWarning, match="removed in 0.8.0: use codegen.Module"):
-        old = R.to_code_document(document)  # pyright: ignore[reportDeprecated]
-    assert old == code_document(document)
-    with pytest.warns(DeprecationWarning, match=r"removed in 0.8.0: use Code\(runtime, type\)"):
-        made = R.make_code("S.String", "str")  # pyright: ignore[reportDeprecated]
-    assert made == R.Code("S.String", "str")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        module = codegen.Module()
-        module.add_schemas({"A": document.representations[0]})
-        module.print()
+def test_to_code_module_warns_and_still_works() -> None:
+    document = code_document(R.to_representations((S.String,)))
+    with pytest.warns(DeprecationWarning, match=r"removed in 0.9.0: use codegen.Module"):
+        source = R.to_code_module(document)  # pyright: ignore[reportDeprecated]
+    assert source == code_module(document)
 
 
-def test_the_deprecated_bindings_argument_warns_and_still_fills() -> None:
-    bindings: dict[str, DeclarationBinding] = {}
-    module = codegen.Module()
+def test_what_0_7_deprecated_is_gone() -> None:
+    assert not hasattr(R, "to_code_document")
+    assert not hasattr(R, "make_code")
+    add_schemas: Any = codegen.Module().add_schemas
     string = R.to_representation(S.String).representation
-    with pytest.warns(DeprecationWarning, match=r"removed in 0.8.0: use the mapping add_schemas"):
-        returned = module.add_schemas({"A": string}, bindings=bindings)  # pyright: ignore[reportDeprecated]
-    assert bindings == returned
-    assert bindings["A"].name == "A"
+    with pytest.raises(TypeError, match="bindings"):
+        add_schemas({"A": string}, bindings={})
 
 
 code = codegen.code

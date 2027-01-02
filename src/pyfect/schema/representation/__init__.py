@@ -109,11 +109,9 @@ from pyfect.schema.representation._code import (
     ImportArtifact,
     NamedCode,
     TypedDictArtifact,
-    make_code,  # pyright: ignore[reportDeprecated]
 )
 from pyfect.schema.representation._code_document import (
-    to_code_document,  # pyright: ignore[reportDeprecated]
-    to_code_module,
+    to_code_module,  # pyright: ignore[reportDeprecated]
 )
 from pyfect.schema.representation._from import (
     RepresentationError,
@@ -408,7 +406,6 @@ __all__ = [
     "is_uppercased_reviver",
     "is_uuid_reviver",
     "json_reviver",
-    "make_code",
     "make_reviver_declaration",
     "make_reviver_filter",
     "make_reviver_filter_group",
@@ -424,7 +421,6 @@ __all__ = [
     "time_zone_named_reviver",
     "time_zone_offset_reviver",
     "time_zone_reviver",
-    "to_code_document",
     "to_code_module",
     "to_json",
     "to_json_multi_document",

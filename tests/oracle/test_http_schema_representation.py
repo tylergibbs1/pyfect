@@ -2,7 +2,7 @@
 
 from pyfect.http import schema as HS
 from pyfect.schema import representation as R
-from pyfect.schema.representation._code_document import code_document
+from pyfect.schema.representation._code_document import code_document, code_module
 
 
 def test_generates_code_for_declaration_schemas() -> None:
@@ -30,5 +30,5 @@ def test_generates_code_for_declaration_schemas() -> None:
         R.ImportArtifact("from pyfect.http import url_params"),
     )
     namespace: dict[str, object] = {"__name__": "generated"}
-    exec(R.to_code_module(output), namespace)
+    exec(code_module(output), namespace)
     assert namespace["Schema0"] is not None

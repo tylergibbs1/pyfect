@@ -13,7 +13,7 @@ import pytest
 from pyfect import json_schema as JS
 from pyfect import schema as S
 from pyfect.schema import representation as R
-from pyfect.schema.representation._code_document import code_document
+from pyfect.schema.representation._code_document import code_document, code_module
 
 from ._code_document_cases import CASES, Point, sample_document, sample_document_representations
 
@@ -21,7 +21,7 @@ _SAMPLE = Path(__file__).with_name("_generated_code_sample.py")
 
 
 def _module(schema: Any) -> dict[str, Any]:
-    source = R.to_code_module(code_document(R.to_representations((schema,))))
+    source = code_module(code_document(R.to_representations((schema,))))
     namespace: dict[str, Any] = {"__name__": "generated"}
     exec(source, namespace)
     return namespace
@@ -45,7 +45,7 @@ def test_generated_code_runs_and_round_trips(name: str) -> None:
 
 def test_the_checked_in_sample_is_what_the_generator_writes() -> None:
     """Pyright checks the sample with the rest of the project."""
-    assert _SAMPLE.read_text() == R.to_code_module(sample_document())
+    assert _SAMPLE.read_text() == code_module(sample_document())
 
 
 def test_every_builtin_reviver_has_a_case() -> None:
@@ -269,7 +269,7 @@ def test_a_root_name_that_would_break_the_module_is_refused(names: tuple[str, ..
         R.to_representations((S.Array(S.String.annotate(identifier="A")), S.Number))
     )
     with pytest.raises(ValueError, match="root name"):
-        R.to_code_module(document, names=names)
+        code_module(document, names=names)
 
 
 def test_a_module_imports_only_the_typing_names_it_uses() -> None:
@@ -278,5 +278,5 @@ def test_a_module_imports_only_the_typing_names_it_uses() -> None:
     schema = S.StructWithRest(
         S.Struct(Point), S.Record(S.String, S.Union([S.Never, S.Literal("a")]))
     )
-    source = R.to_code_module(code_document(R.to_representations((schema,))))
+    source = code_module(code_document(R.to_representations((schema,))))
     assert "from typing import NotRequired, TypedDict\n" in source

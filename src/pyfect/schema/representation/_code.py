@@ -1,11 +1,10 @@
-"""Generated source (Effect's ``Code``, ``makeCode``, ``Artifact`` and
-``CodeDocument``), and what ``to_code_document`` emits and ``to_code_module`` lays out."""
+"""Generated source (Effect's ``Code``, ``Artifact`` and
+``CodeDocument``), and what ``code_document`` emits and ``code_module`` lays out."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from warnings import deprecated
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,13 +14,6 @@ class Code:
 
     runtime: str
     type: str
-
-
-@deprecated("make_code is deprecated and removed in 0.8.0: use Code(runtime, type)")
-def make_code(runtime: str, type: str, /) -> Code:
-    """Deprecated since 0.6.36 (Effect 4.1.5 removed ``makeCode``); removed
-    in 0.8.0. ``Code(runtime, type)``."""
-    return Code(runtime, type)
 
 
 @dataclass(frozen=True, slots=True)

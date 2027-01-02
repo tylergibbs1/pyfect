@@ -21,7 +21,7 @@ import pytest
 
 from pyfect import schema as S
 from pyfect.schema import representation as R
-from pyfect.schema.representation._code_document import code_document
+from pyfect.schema.representation._code_document import code_document, code_module
 
 
 def _document(*roots: Any, references: dict[str, Any] | None = None) -> R.CodeDocument:
@@ -62,7 +62,7 @@ def test_preserves_top_level_and_nested_proto_annotations_in_generated_code() ->
     annotations: dict[str, object] = {**value, "examples": [value]}
     schema = S.Unknown.annotate(**annotations)
     namespace: dict[str, Any] = {"__name__": "generated"}
-    exec(R.to_code_module(code_document(R.to_representations((schema,)))), namespace)
+    exec(code_module(code_document(R.to_representations((schema,)))), namespace)
     assert S.resolve_annotations(namespace["Schema0"]) == annotations
 
 
@@ -446,7 +446,7 @@ def test_reports_a_missing_reference_from_a_definition() -> None:
 
 
 def test_a_module_defines_a_reference_after_the_recursive_one_it_uses() -> None:
-    """Python's ``to_code_module``: a definition runs at import, so a non-recursive reference to a
+    """Python's ``code_module``: a definition runs at import, so a non-recursive reference to a
     recursive one comes after it, and that one after what it uses without suspending."""
     document = _document(
         R.Reference("Wrapper"),
@@ -464,6 +464,6 @@ def test_a_module_defines_a_reference_after_the_recursive_one_it_uses() -> None:
         },
     )
     namespace: dict[str, Any] = {"__name__": "generated"}
-    exec(R.to_code_module(document), namespace)
+    exec(code_module(document), namespace)
     assert S.is_(namespace["Schema0"])({"tree": {"value": "a", "next": {"value": "b"}}})
     assert not S.is_(namespace["Schema0"])({"tree": {"value": 1}})

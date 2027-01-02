@@ -19,11 +19,9 @@ which are compacted by the registered compactors, then replayed.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, Never, Protocol, TypeVar, cast, overload
-from warnings import deprecated
 
 from pyfect import _json_text
 from pyfect._concurrency import for_each
@@ -785,13 +783,6 @@ class EventLogDestroyedError(TaggedError):
     so it can never be in sync."""
 
 
-def _replay_unsupported(
-    groups: Sequence[EventGroup[AnyEvent]] | None,
-) -> Effect[None, EventJournalError]:
-    del groups
-    return die(NotImplementedError("This EventLogService was built without replay"))
-
-
 type _WriteEventsFn = Callable[[Sequence[tuple[str, object]]], Effect[list[object], object]]
 type _SyncedEffect = Effect[None, EventJournalError | EventLogRemoteError | EventLogDestroyedError]
 type _CompactFn = Callable[
@@ -799,16 +790,10 @@ type _CompactFn = Callable[
 ]
 type _ReplayFn = Callable[[Sequence[EventGroup[AnyEvent]] | None], Effect[None, EventJournalError]]
 
-_REPLAY_DEPRECATED = (
-    "EventLogService without replay= is deprecated: replay becomes required in 0.8.0, "
-    "and until then the service's replay() dies"
-)
-
 
 class EventLogService:
     """What an event log does (Effect's ``EventLog`` service)."""
 
-    @overload
     def __init__(
         self,
         write_events: _WriteEventsFn,
@@ -818,31 +803,9 @@ class EventLogService:
         compact: _CompactFn,
         *,
         replay: _ReplayFn,
-    ) -> None: ...
-    @overload
-    @deprecated(_REPLAY_DEPRECATED)
-    def __init__(
-        self,
-        write_events: _WriteEventsFn,
-        entries: Effect[list[Entry], EventJournalError],
-        destroy: Effect[None, EventJournalError],
-        synced: _SyncedEffect,
-        compact: _CompactFn,
-    ) -> None: ...
-    def __init__(
-        self,
-        write_events: _WriteEventsFn,
-        entries: Effect[list[Entry], EventJournalError],
-        destroy: Effect[None, EventJournalError],
-        synced: _SyncedEffect,
-        compact: _CompactFn,
-        *,
-        replay: _ReplayFn | None = None,
     ) -> None:
-        if replay is None:
-            warnings.warn(_REPLAY_DEPRECATED, DeprecationWarning, stacklevel=2)
         self._write_events = write_events
-        self._replay = replay or _replay_unsupported
+        self._replay = replay
         self._compact = compact
         self.entries = entries
         self.destroy = destroy

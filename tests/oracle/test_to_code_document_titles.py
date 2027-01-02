@@ -26,7 +26,7 @@ from pyfect import json_schema as JS
 from pyfect import schema as S
 from pyfect.brand import Brand
 from pyfect.schema import representation as R
-from pyfect.schema.representation._code_document import code_document
+from pyfect.schema.representation._code_document import code_document, code_module
 
 _EXPECTED = r'expected="(?:\\.|[^"\\])*"(?:, )?'
 
@@ -722,7 +722,7 @@ def test_tuple_with_rest() -> None:
 
 def _run(document: R.CodeDocument) -> dict[str, Any]:
     namespace: dict[str, Any] = {"__name__": "generated"}
-    exec(R.to_code_module(document), namespace)
+    exec(code_module(document), namespace)
     return namespace
 
 

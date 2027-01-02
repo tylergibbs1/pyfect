@@ -9783,7 +9783,7 @@ def eventlog_sql_checks() -> None:
 
 
 def eventlog_service_replay_checks(log: ev_log.EventLogService) -> None:
-    """Building the service without ``replay=`` is deprecated (required in 0.8.0)."""
+    """``replay=`` is required."""
     from pyfect.eventlog import event_journal as ev_journal
 
     def write(_: object) -> fx.Effect[list[object]]:
@@ -9797,7 +9797,7 @@ def eventlog_service_replay_checks(log: ev_log.EventLogService) -> None:
     ]:
         return log.compact(remote_id=remote_id)
 
-    ev_log.EventLogService(write, log.entries, log.destroy, log.synced, compact)  # pyright: ignore[reportDeprecated]
+    ev_log.EventLogService(write, log.entries, log.destroy, log.synced, compact)  # pyright: ignore[reportCallIssue]
     ev_log.EventLogService(
         write, log.entries, log.destroy, log.synced, compact, replay=lambda _: fx.void
     )
@@ -11304,15 +11304,12 @@ def schema_representation_types() -> None:
     code = code_document(R.to_multi_document(document))
     assert_type(code, R.CodeDocument)
     assert_type(code.codes[0], R.Code)
-    assert_type(R.to_code_module(code), str)
-    R.to_code_document(R.to_multi_document(document))  # pyright: ignore[reportDeprecated]
-    R.make_code("S.String", "str")  # pyright: ignore[reportDeprecated]
-    # ``add_schemas`` returns each schema's DeclarationBinding, which ``define`` reads;
-    # ``bindings=`` is deprecated.
+    assert_type(R.to_code_module(code), str)  # pyright: ignore[reportDeprecated]
+    # ``add_schemas`` returns each schema's DeclarationBinding, which ``define`` reads.
     mixed = codegen.Module()
     added = mixed.add_schemas({"A": document.representation}, type_only=True)
     assert_type(added, Mapping[str, codegen.DeclarationBinding])
-    mixed.add_schemas({"B": document.representation}, bindings={})  # pyright: ignore[reportDeprecated]
+    mixed.add_schemas({"B": document.representation})
     mixed.add_schemas({"C": document.representation}).print()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
     # The builder: declarations give DeclarationBindings, imports plain Bindings, which
     # ``define`` refuses.

@@ -1,6 +1,6 @@
-"""``to_code_document``: Python source for a document's schemas (Effect's
+"""``code_document``: Python source for a document's schemas (Effect's
 ``toCodeDocument``, which writes TypeScript; a Python struct needs a
-``TypedDict``, so it comes out as an artifact). ``to_code_module`` lays a
+``TypedDict``, so it comes out as an artifact). ``code_module`` lays a
 ``CodeDocument`` out as one module that runs and type-checks."""
 
 from __future__ import annotations
@@ -416,16 +416,6 @@ class _Generator:
         )
 
 
-@deprecated(
-    "to_code_document is deprecated and removed in 0.8.0: use "
-    "codegen.Module: add_schemas(...), then print()"
-)
-def to_code_document(document: R.MultiDocument, /) -> CodeDocument:
-    """Deprecated since 0.6.36 (Effect 4.1.5 replaced ``toCodeDocument`` with
-    ``Codegen``); removed in 0.8.0. Use ``codegen.Module``."""
-    return code_document(document)
-
-
 def code_document(document: R.MultiDocument, /) -> CodeDocument:
     """Python source for ``document``'s schemas: an expression and a type for each
     root and each reference, and the artifacts they use. A check or declaration
@@ -602,7 +592,17 @@ def _visit_definition(
     lines.append(line)
 
 
+@deprecated(
+    "to_code_module is deprecated and removed in 0.9.0: use "
+    "codegen.Module: add_schemas(...), then print()"
+)
 def to_code_module(document: CodeDocument, /, *, names: Sequence[str] = ()) -> str:
+    """Deprecated since 0.8.0, which removed the ``to_code_document`` that made its
+    input; removed in 0.9.0. Use ``codegen.Module``."""
+    return code_module(document, names=names)
+
+
+def code_module(document: CodeDocument, /, *, names: Sequence[str] = ()) -> str:
     """``document`` as one module: imports, type aliases (they may refer to each
     other), artifacts, references in order, then a variable for each root, named by
     ``names`` (``Schema0``, ... by default). Run it, or check it with pyright."""
