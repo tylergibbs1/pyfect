@@ -168,7 +168,7 @@ def test_statements_after_one_that_had_to_be_cut_short_fail_as_an_ended_transact
     server = _Server("BEGIN stalled", unanswered="SELECT SLEEP(60)")
     monkeypatch.setattr(asyncmy, "connect", server.connect)
     monkeypatch.setattr(_session, "_KILL_TIMEOUT", 0.05)
-    outcomes: list[object] = []
+    outcomes: list[fx.Exit[Any, Any]] = []
 
     def body() -> Generator[Any, Any]:
         sql = yield from mysql.MysqlClient()
