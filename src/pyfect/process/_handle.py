@@ -81,8 +81,10 @@ class ChildProcessHandle:
       them.
     - ``get_input_fd`` / ``get_output_fd``: an additional descriptor's sink
       or stream (a draining sink and an empty stream for one not set up).
-    - ``unref``: stop the scope from killing the process when it closes;
-      the ``Reref`` it gives back undoes that.
+    - ``unref``: leave the process, its process group and its output alone when
+      the scope closes or the process exits; the ``Reref`` it gives back undoes
+      that. ``kill`` still works. Without it, reading the output after the scope
+      has closed fails.
     """
 
     pid: ProcessId

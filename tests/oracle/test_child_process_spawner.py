@@ -1253,21 +1253,34 @@ def test_should_resolve_exit_code_after_closing_the_original_scope_of_an_unrefed
 
 
 @testing.live
-def test_should_cleanup_descendants_after_an_unrefed_parent_exits_non_zero(
-    live_services: Services[Platform], tmp: str
+def test_should_not_cleanup_descendants_after_an_unrefed_parent_exits_non_zero(
+    live_services: Services[Platform],
 ):
-    """should cleanup descendants after an unrefed parent exits non-zero
-
-    Effect #10931 (4.1.7) reversed this title: the group of an unref'ed child is left alone.
-    That waits for 0.8.0, so this pins what 0.7.x does."""
-    name = _fixture(tmp, "parent-exits-early", "parent-exits-early-")
+    """should not cleanup descendants after an unrefed parent exits non-zero"""
     scope = CloseableScope()
-    handle = yield from _in_scope(scope, make(f"./{name}.sh", cwd=tmp))
-    yield from _in_scope(scope, handle.unref)
-    yield from scope.close(fx.exit.succeed(None))
-    assert (yield from handle.exit_code) == ExitCode(1)
-    yield from fx.sleep("100 millis")
-    assert (yield from fx.scoped(_count_matching(f"{name}-"))) == 0
+    # The parent leaves a descendant behind and exits once stdin receives a line
+    handle = yield from _in_scope(scope, make("sh", ["-c", "sleep 30 & read -r _; exit 1"]))
+
+    @fx.fn
+    def count_live_group_members():
+        """Live (non-zombie) members of the parent's process group."""
+        members = f"ps -A -o pgid= -o stat= | awk '$1 == {handle.pid} && $2 !~ /^Z/' | wc -l"
+        counted = yield from make("sh", ["-c", members])
+        return int((yield from decode(counted.stdout)))
+
+    @fx.fn
+    def check():
+        yield from _in_scope(scope, handle.unref)
+        yield from stream.make(b"\n").run(handle.stdin)
+        assert (yield from handle.exit_code) == ExitCode(1)
+        yield from fx.sleep("100 millis")
+        assert (yield from fx.scoped(count_live_group_members())) > 0
+        yield from scope.close(fx.exit.succeed(None))
+        assert (yield from fx.scoped(count_live_group_members())) > 0
+
+    yield from check().ensuring(handle.kill(kill_signal=signal.SIGKILL).ignore())
+    # `handle.kill` still signals the unref'ed group
+    assert (yield from fx.scoped(count_live_group_members())) == 0
 
 
 @testing.live
@@ -1421,26 +1434,48 @@ def test_does_not_signal_the_process_group_of_a_child_during_exit_kill_or_scope_
 
 
 @testing.live
-def test_does_not_poll_or_force_kill_the_process_group_of_a_child_that_exits_during_scope_release(
+def test_does_not_signal_or_poll_the_process_group_when_terminating_a_running_child(
     live_services: Services[Platform], monkeypatch: pytest.MonkeyPatch
 ):
-    """does not poll or force kill the process group of a child that exits during scope release"""
+    """does not signal or poll the process group when terminating a running child"""
     spy = KillSpy(monkeypatch)
     pids: list[int] = []
+    script = (
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "print('READY', flush=True); time.sleep(30)"
+    )
 
     @fx.fn
     def run():
         handle = yield from make(
-            sys.executable,
-            ["-c", "import time; time.sleep(30)"],
-            detached=False,
-            force_kill_after="1 second",
+            sys.executable, ["-c", script], detached=False, force_kill_after="100 millis"
         )
         pids.append(handle.pid)
+        yield from handle.stdout.run_head()
 
     yield from fx.scoped(run())
-    calls = [sig for pgid, sig in spy.calls if pgid == pids[0]]
-    assert [sig for sig in calls if sig != signal.SIGTERM] == []
+    assert [call for call in spy.calls if call[0] == pids[0]] == []
+
+
+@testing.live
+def test_closes_buffered_unread_output_when_the_scope_closes(live_services: Services[Platform]):
+    """closes buffered unread output when the scope closes (%s)"""
+
+    @fx.fn
+    def run():
+        handle = yield from make(
+            "sh",
+            ["-c", "for fd in 1 2 3; do printf unread >&$fd; done"],
+            stdin="ignore",
+            additional_fds={3: OutputFd()},
+        )
+        assert (yield from handle.exit_code) == 0
+        return handle
+
+    handle = yield from fx.scoped(run())
+    for output in (handle.stdout, handle.stderr, handle.get_output_fd(3)):
+        error = yield from output.run_drain().timeout("2 seconds").flip()
+        assert isinstance(error, PlatformError)
 
 
 class ZombieGroup:

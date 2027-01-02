@@ -2,7 +2,9 @@
 (the process-group handling of Effect's ``NodeChildProcessSpawner``).
 
 A detached child (the default on POSIX) leads a process group of its own,
-and killing it signals the whole group. Without ``force_kill_after``, a kill
+and killing it signals the whole group; killing any other signals only the
+child. An ``unref``-ed child and its group are left alone, by its exit as by
+its scope. Without ``force_kill_after``, a kill
 waits for the leader to exit with no time limit, then gives the rest of the
 group up to a second; with it, ``SIGKILL`` follows after that long and the
 group gets a final second. Waits poll the group on the scheduler's
@@ -122,7 +124,7 @@ class Child:
                 on_exit()
         return value
 
-    def _leads_group(self) -> bool:
+    def leads_group(self) -> bool:
         """The child was started in a process group of its own."""
         return os.name != "nt" and self.command.options.detached is not False
 
@@ -130,17 +132,12 @@ class Child:
         """The leader's id is no longer its own, maybe before its exit is seen."""
         return self._group_empty or self.popen.returncode is not None
 
-    def owns_group(self) -> bool:
-        """A non-detached leader shares its parent's group, so once it has
-        exited there is no group of its own left."""
-        return self._leads_group() or (os.name != "nt" and not self._reaped())
-
     def alive(self) -> bool:
         """The leader has not exited, or a member of its group still
         exists."""
         if not self.exited():
             return True
-        if not self.owns_group():
+        if not self.leads_group():
             return False
         try:
             return self._kill_group(0)
@@ -157,12 +154,12 @@ class Child:
 
     def _watch(self, scheduler: Scheduler) -> None:
         code = self.popen.wait()
-        if self._leads_group():
+        if self.leads_group():
             # Best effort, as Node's exit listener: a failed leader takes its
             # group with it, and any other only finds out whether it is empty.
             stop = self.command.options.kill_signal or signal.SIGTERM
             with contextlib.suppress(OSError):
-                self._kill_group(stop if code > 0 else 0)
+                self._kill_group(stop if code > 0 and self.referenced else 0)
         self._handed_over.wait()
         self._exit.set(code)
         # A run that has ended leaves ``on_exit`` to the first call that sees the exit.
@@ -179,8 +176,7 @@ class Child:
         try:
             os.killpg(self.pid, sig)
         except ProcessLookupError:
-            # A child that is not detached never led one, and may be alive.
-            self._group_empty = self._leads_group()
+            self._group_empty = True
             return False
         return True
 
@@ -190,7 +186,7 @@ class Child:
         os.kill(self.pid, sig)
 
     def _signal_group(self, sig: signal.Signals) -> None:
-        if self.owns_group():
+        if self.leads_group():
             try:
                 if self._kill_group(sig):
                     return
@@ -243,21 +239,15 @@ class Child:
     def release(self) -> Effect[None]:
         """What the scope does when it closes (Effect's release of the
         spawn): kill a referenced process, and the group of an exited one
-        unless a successful non-detached leader left none."""
+        unless it ended well and led none."""
         options = self.command.options
-
-        def kill() -> Effect[None]:
-            return self.terminate(options.kill_signal, options.force_kill_after).ignore()
 
         def decide() -> Effect[None]:
             code = self.returncode()
-            if code is None:
-                return kill() if self.referenced else succeed(None)
-            if code > 0:
-                return kill()
-            if self.referenced and os.name != "nt" and options.detached is not False:
-                return kill()
-            return succeed(None)
+            ended_well = code is not None and code <= 0
+            if not self.referenced or (ended_well and not self.leads_group()):
+                return succeed(None)
+            return self.terminate(options.kill_signal, options.force_kill_after).ignore()
 
         return suspend(decide)
 

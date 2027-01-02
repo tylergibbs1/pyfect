@@ -38,7 +38,6 @@ from pyfect.layer import effect as layer_effect
 from pyfect.path import Path, PathService
 from pyfect.platform_error import (
     PlatformError,
-    StreamError,
     bad_argument,
     from_exception,
     system_error,
@@ -224,15 +223,13 @@ class _Pipes:
         self.inputs: dict[int, Writer] = {}
         self.outputs: dict[int, Reader] = {}
 
-    def _error(
-        self, fd: int, method: str, syscall: str
-    ) -> Callable[[OSError | StreamError], PlatformError]:
+    def _error(self, fd: int, method: str, syscall: str) -> Callable[[Exception], PlatformError]:
         """A pipe's error as Effect's Node platform reports it (``handleErrnoException``):
         tagged by its ``errno``, with the system call that failed and no description."""
         name = _STDIO_NAMES.get(fd, f"fd{fd}")
         line = self.line
 
-        def error(cause: OSError | StreamError) -> PlatformError:
+        def error(cause: Exception) -> PlatformError:
             system = isinstance(cause, OSError)
             return system_error(
                 tag_of(cause) if system else "Unknown",
@@ -315,12 +312,15 @@ class _Pipes:
             stdin.destroy()
 
     def release(self) -> None:
-        """Close the pipes once the child is gone: one the scope leaves
-        running (unref-ed) keeps them until it exits."""
-        if self.child is None:
-            self.close()
-        else:
+        """Close the pipes, so unread output can no longer be read. An
+        ``unref``-ed child keeps them until it exits, and its output after."""
+        if self.child is not None and not self.child.referenced:
             self.child.after_exit(self.close)
+            return
+        closed = RuntimeError("The scope of the command was closed before its output was read")
+        for reader in self.outputs.values():
+            reader.destroy(closed)
+        self.close()
 
     def close(self) -> None:
         self.started()

@@ -528,6 +528,44 @@ def test_an_unrefed_process_keeps_its_output_after_its_scope_closes(
     assert (yield from _text(handle.stdout)) == "late\nmore\n"
 
 
+@pytest.mark.parametrize("read", ["nothing", "the first chunk", "everything"])
+@testing.live
+def test_output_cannot_be_read_once_its_scope_has_closed(
+    process_services: Services[Platform], read: str
+):
+    """However much was read before: a read of a closed scope's output never ends as if the
+    child had written no more."""
+
+    @fx.fn
+    def run():
+        handle = yield from make("sh", ["-c", "echo one; read _; echo two"])
+        if read != "nothing":
+            yield from handle.stdout.run_head()
+        yield from stream.make(b"\n").run(handle.stdin)
+        if read == "everything":
+            yield from handle.stdout.run_drain()
+        return handle
+
+    handle = yield from fx.scoped(run())
+    error = yield from handle.stdout.run_drain().timeout("2 seconds").flip()
+    assert isinstance(error, PlatformError)
+    assert isinstance(error.reason, Unknown)
+    assert error.reason.method == "from_readable(stdout)"
+
+
+@testing.live
+def test_a_read_waiting_for_output_ends_when_the_scope_closes(
+    process_services: Services[Platform],
+):
+    """Whether it sees the end of the killed child's output or the closed pipe is a race, as in
+    Effect; either way it does not wait for ever."""
+    scope = CloseableScope()
+    handle = yield from make("sleep", ["30"]).pipe(fx.provide_service(Scope, scope))
+    reading = yield from handle.stdout.run_drain().fork(start_immediately=True)
+    yield from scope.close(fx.exit.succeed(None))
+    yield from reading.await_exit().timeout("2 seconds")
+
+
 _MANY = 2 * ((os.cpu_count() or 1) + 4) + 8
 """More concurrent OS waits than a default thread pool has workers."""
 

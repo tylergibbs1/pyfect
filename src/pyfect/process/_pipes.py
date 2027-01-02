@@ -42,7 +42,7 @@ _POLL = 0.05
 """Seconds a pipe thread waits for its descriptor before checking whether
 it was closed."""
 
-type OnError = Callable[[OSError | StreamError], PlatformError]
+type OnError = Callable[[Exception], PlatformError]
 type _Pull = Effect[tuple[bytes, ...], PlatformError | Done]
 
 
@@ -109,7 +109,7 @@ class Reader:
         self._ended = False
         self._closing = False
         self._discarding = False
-        self._error: OSError | None = None
+        self._error: Exception | None = None
         self._waiters: list[Resume[tuple[bytes, ...], PlatformError | Done]] = []
         threading.Thread(target=self._run, name="pyfect-process-reader", daemon=True).start()
 
@@ -138,14 +138,23 @@ class Reader:
         reader pulls, so it neither goes unseen nor leaves the reader
         waiting."""
         with self._cond:
-            if self._ended:
-                return
-            self._chunks.clear()
-            self._error = error
-            self._ended = True
-            waiters, self._waiters = self._waiters, []
-            self._cond.notify()
+            waiters = [] if self._ended else self._stop(error)
         self._wake(waiters)
+
+    def destroy(self, error: Exception) -> None:
+        """Fail every read from now on with ``error``, and drop what was read before."""
+        with self._cond:
+            waiters = self._stop(error)
+        self._wake(waiters)
+
+    def _stop(self, error: Exception) -> list[Resume[tuple[bytes, ...], PlatformError | Done]]:
+        """The pulls to wake."""
+        self._chunks.clear()
+        self._error = error
+        self._ended = True
+        waiters, self._waiters = self._waiters, []
+        self._cond.notify()
+        return waiters
 
     def _pull(self) -> _Pull:
         def register(resume: Resume[tuple[bytes, ...], PlatformError | Done]) -> Cancel | None:
