@@ -26,7 +26,8 @@ value is written as JSON, which YAML reads back unchanged, so a description such
 
 `skill.from_files(files)` goes the other way, for skills you did not write, such as a
 directory read from disk. It takes text or bytes, and fails with `IllegalArgumentError`
-when `SKILL.md` is missing, is not UTF-8, does not begin with YAML frontmatter, or the
+when `SKILL.md` is missing, is not UTF-8, does not begin with YAML frontmatter of at
+most 100,000 values (YAML aliases can multiply a few lines into more), or the
 skill is not valid. Frontmatter that is not YAML fails with the reason and the line:
 `description: > Use when refunding` needs quotes, since `>` starts a block of text in YAML. A
 hand-written `SKILL.md` with a BOM or Windows line endings reads fine.
