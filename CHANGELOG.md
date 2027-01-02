@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.7.14 (2027-01-02)
+
+### Fixed
+
+- `Logger.batched`: a flush that closes the scope owning the logger no longer hangs. The close
+  interrupted the flush and waited for it, while the flush waited for the close. Nor does a cluster
+  entity that closes its runner's scope while it is being built.
+- CLI `prompt.date`: typing a year that starts with `0`, or stepping below year 1 or above 9999, no
+  longer crashes the prompt; an edit that leaves those years does nothing. Dates within a day of
+  either limit can be submitted.
+- Atoms, `http.multipart` and `PersistedQueue`: a stream that ends while one of its finalizers dies is
+  a failure holding that defect. `atom.make` and `atom.pull` of a stream showed it as a success, a
+  multipart body cut off by it failed with a parse error alone, and a retry schedule that died as it
+  ended counted as ended.
+- `Pool`: closing the pool's scope waits for items that are being released at that moment, after
+  `invalidate` or an expired time to live, before it closes what they depend on. An item that expired
+  just as the pool closed is released, where it could be left open. When the release of an item dies,
+  and the logger that reports it dies too, the pool still releases its other items and its close
+  still ends
+  ([Effect-TS/effect#12346](https://github.com/Effect-TS/effect/pull/12346)).
+- PostgreSQL: the documentation says that URL parameters the client does not read are ignored, and
+  that `channel_binding=require` by itself does not turn TLS on
+  ([Effect-TS/effect#12742](https://github.com/Effect-TS/effect/pull/12742)).
+- `PubSub.end`: every message published before the end is delivered before the final one, also when
+  several takes wait on one subscription. A take that was waiting could get the final message while
+  another one's messages were still being handed out, and the message it should have had went to a
+  later take
+  ([Effect-TS/effect#12336](https://github.com/Effect-TS/effect/pull/12336)).
+- `PersistedQueue`: an offer with a very long `delay` is stored, or fails with `PersistedQueueError`
+  when the database can't hold the time the delay ends. MySQL reported such an offer as stored and
+  dropped it, SQL Server refused delays over 68 years, and SQLite stored a row it never delivered. A
+  repeated offer of a known `id` is still ignored whatever its delay
+  ([Effect-TS/effect#12413](https://github.com/Effect-TS/effect/pull/12413)).
+- HTTP router: a case-insensitive route gives the right path parameters for a path that holds `İ`
+  (U+0130). Its lower case is two characters long, so what followed it in the path, the rest of that
+  parameter included, was cut one character off
+  ([Effect-TS/effect#12323](https://github.com/Effect-TS/effect/pull/12323)).
+
 ## 0.7.13 (2027-01-01)
 
 ### Fixed
