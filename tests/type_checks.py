@@ -8803,7 +8803,7 @@ def check_mcp() -> None:
         "Weather", parameters=S.Struct(AiWeatherParams), success=S.Struct(AiWeather)
     )
     kit = ai_toolkit.make(weather)
-    assert_type(mcp_m.make(), fx.Effect[mcp_m.McpServerService])
+    assert_type(mcp_m.make(), fx.Effect[mcp_m.McpServerService, Never, McpScope])
     assert_type(
         mcp_m.register_toolkit(kit),
         fx.Effect[None, Never, mcp_m.McpServer | ai_toolkit.Handlers[Literal["Weather"]]],

@@ -38,7 +38,7 @@ def program():
         user["name"] = name
         tools = yield from client.list_tools()
         called: Any = yield from client.call_tool({"name": "who_am_i"}).match(
-            on_failure=lambda error: error.message,
+            on_failure=str,
             on_success=lambda result: result["content"][0],
         )
         print(name, [t["name"] for t in tools["tools"]], called)

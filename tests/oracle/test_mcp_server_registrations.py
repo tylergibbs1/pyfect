@@ -1033,7 +1033,7 @@ def _invalid_params_of(fields: _InvalidParamsFields) -> MS.InvalidParams:
 
 
 def _fields_of(error: MS.InvalidParams) -> _InvalidParamsFields:
-    return {"_tag": error._tag, "code": error.code, "message": error.message}
+    return {"_tag": "InvalidParams", "code": error.code, "message": error.message}
 
 
 _INVALID_PARAMS: S.Codec[Any, Any, Any, Any] = S.instance_of(MS.InvalidParams)
