@@ -19,7 +19,7 @@ from pyfect.cli._parser import parse_args
 from pyfect.cli.param import ParsedArgs
 from pyfect.cli.terminal_capabilities import Capabilities, TerminalCapabilities
 from pyfect.config_provider import CurrentConfigProvider
-from pyfect.result import Err
+from pyfect.result import Err, Ok, Result
 from pyfect.testing import Services, input_key, input_text, terminal_output
 
 from ._cli_env import base_layer, capabilities_layer
@@ -95,6 +95,35 @@ def test_registers_and_parses_the_alternate_flag_declared_by_or_else_result(env:
     assert [single.name for single in flag.param.singles()] == ["config", "config-url"]
     _, result = yield from flag.parse(flags(config_url=["https://example.com"]))
     assert result == Err("https://example.com")
+
+
+@testing.effect
+def test_or_else_and_or_else_result_keep_the_primary_error_when_the_alternate_is_absent(
+    env: Services[Any],
+):
+    """orElse and orElseResult keep the primary error when the alternate is absent"""
+    port = Flag.integer("port")
+
+    def listen_port() -> Flag[int]:
+        return Flag.integer("listen-port")
+
+    def merged(result: Result[int, int]) -> int:
+        return result.value if isinstance(result, Ok) else result.error
+
+    for flag in (
+        port.or_else(listen_port).with_default(8080),
+        port.or_else_result(listen_port).map(merged).with_default(8080),
+    ):
+        invalid = yield from flag.parse(flags(port=["wrong"])).flip()
+        assert isinstance(invalid, CliError.InvalidValue)
+        assert invalid.option == "port"
+
+        both_invalid = yield from flag.parse(flags(port=["wrong"], listen_port=["bad"])).flip()
+        assert isinstance(both_invalid, CliError.InvalidValue)
+        assert both_invalid.option == "listen-port"
+
+        assert (yield from flag.parse(EMPTY))[1] == 8080
+        assert (yield from flag.parse(flags(port=["wrong"], listen_port=["13"])))[1] == 13
 
 
 @testing.effect

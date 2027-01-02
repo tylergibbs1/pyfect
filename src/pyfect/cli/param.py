@@ -560,7 +560,7 @@ def _on_missing[A](
     def make(parse: Parse[A], _: object) -> Parse[Any]:
         def run(args: ParsedArgs) -> Parsed[Any]:
             return parse(args).catch_if(
-                lambda error: isinstance(error, (MissingOption, MissingArgument)),
+                _is_missing,
                 lambda error: recover(cast("MissingOption | MissingArgument", error), args),
             )
 
@@ -649,10 +649,23 @@ def at_least[A](param: Param[A], min: int) -> Param[tuple[A, ...]]:
     return variadic(param, min=min)
 
 
+def _is_missing(error: CliError) -> bool:
+    return isinstance(error, (MissingOption, MissingArgument))
+
+
+def _parse_alternative(parse: Parse[Any], args: ParsedArgs, error: CliError) -> Parsed[Any]:
+    """An absent alternate leaves an invalid primary's error, which no default then hides."""
+    if _is_missing(error):
+        return parse(args)
+    return parse(args).catch_if(_is_missing, lambda _: fail(error))
+
+
 def or_else[A, B](param: Param[A], alternative: Callable[[], Param[B]]) -> Param[A | B]:
     def make(parse: Parse[A], alternatives: tuple[Callable[[], Parse[Any]], ...]) -> Parse[A | B]:
         def run(args: ParsedArgs) -> Parsed[A | B]:
-            return parse(args).catch_all(lambda _: alternatives[0]()(args))
+            return parse(args).catch_all(
+                lambda error: _parse_alternative(alternatives[0](), args, error)
+            )
 
         return run
 
@@ -670,7 +683,7 @@ def or_else_result[A, B](
                 parse(args)
                 .map(lambda parsed: (parsed[0], cast("Result[A, B]", Ok(parsed[1]))))
                 .catch_all(
-                    lambda _: alternatives[0]()(args).map(
+                    lambda error: _parse_alternative(alternatives[0](), args, error).map(
                         lambda parsed: (parsed[0], cast("Result[A, B]", Err(parsed[1])))
                     )
                 )
