@@ -552,9 +552,8 @@ def test_should_skip_blank_nd_json_rpc_stdio_lines_and_reject_values_that_are_no
     handlers = HelloStruct.to_layer(
         HelloStruct.handlers().handle(HelloStruct.hello)(lambda _: effect.succeed("world"))
     )
-    lines = ' \t\n42\n{"id":5}\n[]\n' + json.dumps(
-        {"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {}}
-    )
+    hello = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {}})
+    lines = f' \t\n42\n{{"id":5}}\n[]\n[1,{hello}]\n[1,2]'
     stdio = layer_test(stdin=stream.make((lines + "\n").encode()), stdout=_output_into(output))
     server = yield from (
         rpc_server.layer(HelloStruct)
@@ -575,5 +574,6 @@ def test_should_skip_blank_nd_json_rpc_stdio_lines_and_reject_values_that_are_no
         invalid,
         invalid,
         invalid,
-        {"jsonrpc": "2.0", "id": 1, "result": "world"},
+        [invalid, invalid],
+        [{"jsonrpc": "2.0", "id": 1, "result": "world"}, invalid],
     ]

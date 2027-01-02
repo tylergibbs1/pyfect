@@ -151,7 +151,7 @@ class FrameParser[T]:
             length, header_length = header
             if self.max_frame_size is not None and length > self.max_frame_size:
                 if self.names is None:
-                    raise self._error("frame within maxFrameSize", length)
+                    raise SchemaError(W.frame_too_large(length, self.options))
                 self.passing = Passing(self.layout, self.mode, self.names, length)
                 pos += header_length
                 continue
@@ -183,7 +183,7 @@ class FrameParser[T]:
         try:
             pos, found = passing.feed(buf, pos)
         except Unnamed:
-            raise self._error("frame within maxFrameSize") from None
+            raise SchemaError(W.frame_too_large(W.NO_INPUT, self.options)) from None
         if found is not None:
             out.append(found)  # pyright: ignore[reportArgumentType]
         return pos

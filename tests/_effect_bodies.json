@@ -7786,11 +7786,13 @@
   "accepts RFC 6265 token names and legitimate domains and paths": "c889e5c34158",
   "accepts matching Domain cookies but rejects foreign, single-label and IP domains": "081b3808b14c",
   "deletes cookies with Max-Age=0 and does not send expired cookies": "7fe92444d89b",
+  "deletes every scope of a cookie cleared in one response": "45f9d2efdd51",
   "expireCookie returns a Result with an expired Set-Cookie value": "b59882898eea",
   "expireCookieUnsafe adds an expired Set-Cookie value": "2a185670a455",
   "get and getValue return Option": "8f205f35d593",
   "ignores invalid Max-Age attributes": "920035d6f8ba",
   "isolates host-only cookies without overwriting another host's session": "ccf711dfea10",
+  "keeps same-name cookies with a different domain or path, in the order they were last set": "9eea5009ccdf",
   "normalizes leading dots and case in seeded cookie domains": "b8e5bab3b3b2",
   "rejects cookie attribute delimiters in names, domains, and paths": "9d2fad43dd94",
   "rejects invalid cookies supplied through fromIterable": "ebf81a35e068",
@@ -7798,7 +7800,10 @@
   "replaces a Domain cookie with a host-only cookie of the same name and path": "b237048c222b",
   "resolves default paths before replacing cookies in last-set order": "361932b46297",
   "sends Secure cookies only over HTTPS": "37b9ae2223fe",
+  "serializerIso round trips an ordered array of scoped cookies": "cfda95d9f3e1",
   "serializes same-name cookies longest path first": "26f626fd5d80",
+  "set, expireCookie and merge replace only the cookie with the same domain and path": "f177f30e8080",
+  "toCodecJson": "a8987e133ee7",
   "trims cookie pairs and ignores invalid cookie names": "b2bba54e6532",
   "unquotes values surrounded by whitespace": "6728b931e529",
   "uses the response's default path and matches explicit paths on segment boundaries": "5e9cd39b52bc"
@@ -8011,7 +8016,8 @@
   "uses a custom Retry-After header": "1f3388ee56ec",
   "uses custom header overrides without falling back to built-in names": "6ba63682667b",
   "waits until a Retry-After HTTP date": "f6d00969933d",
-  "withBaggage forwards non-empty CurrentBaggage unless the request sets baggage": "27914f88364f"
+  "withBaggage forwards non-empty CurrentBaggage unless the request sets baggage": "27914f88364f",
+  "withCookiesRef stores same-name cookies set for different paths in one response": "45352de21d08"
  },
  "effect/test/http/HttpClientRequest.test.ts": {
   "applies the byte threshold at $options with $text.length characters": "f4d4ec516e26",
@@ -8117,6 +8123,7 @@
   "propagates a handler failure through middleware to request and forked scopes": "8056b0578066",
   "provides a parent span with a configured tracer": "f3b4e2d5b9c0",
   "ready and early requests wait for an asynchronous layer build": "883d432ca3d8",
+  "reports a failed cause without the built-in client errors": "79b326cef4d1",
   "restores the request Scope context identity": "21aadc3cbc35",
   "round-trip with toWebHandler": "ea569b97d0ce",
   "runs a failing pre-response handler once and sends a 500 when the %s": "a171a7929aee",
@@ -8171,6 +8178,7 @@
   "describes route misses caused by maxParamLength": "a2135181e73c",
   "dispatches static and wildcard routes with \u0000 registered first": "89473411f00f",
   "handles prefixed routes with toWebHandler": "cc327ca73023",
+  "mounts a sub-app at one of its own routes": "d06819a8301a",
   "nests a prefixRoute prefix beneath a prefixed parent router": "782206d541e8",
   "nests a prefixed sub-router beneath a prefixed parent router": "60261deb0294",
   "normalizes the prefix stored by prefixRoute": "a02cf47c3454",
@@ -8181,6 +8189,7 @@
   "removes a matched prefix containing ; when useSemicolonDelimiter is false": "99142d085b81",
   "removes the matched \u0000 prefix from \u0000": "cf385501ad38",
   "routes a query-only URL to the root of a router mounted under a prefix": "9d909e8a8db2",
+  "serve does not reuse an HttpRouter.layer memoized outside it": "7595e4c1f37a",
   "toWebHandler shares in-progress disposal": "bef173d924a0"
  },
  "effect/test/http/HttpServer.test.ts": {
@@ -8477,6 +8486,7 @@
   "omits optional path parameters when executing requests": "211a75dcec4f",
   "preserves a base URL pathname": "ad71482c0b30",
   "preserves response-only raw response stream access": "aac7e7341d35",
+  "records the declared path template only on the endpoint request": "fb6064c85e0a",
   "redacts Redacted params, query, headers and GET payload fields without listing them": "ab70eb03f20a",
   "redacts Redacted path params in client error messages and JSON while keeping plain params visible": "88ede74fe0cd",
   "redacts declared query and header names in client spans, including nested keys": "481cf226150e",
@@ -8538,6 +8548,7 @@
   "rejects two WithHeaders successes sharing a status across content types": "50e1b736fc91",
   "rejects two encodeToWithHeaders errors sharing a status": "a225ee1d671e",
   "rejects two streaming payloads": "1e2996ab3e7f",
+  "rejects undeclared segment-leading parameters on explicit closed params": "8043f0ae5ca1",
   "rejects wrapped and bare streams at distinct statuses": "ead5fbeab1ce",
   "statically detectable SSE reserved failure event name throws": "34f494895cc9",
   "stores the supplied identifier": "36f9dd539e12",
@@ -8550,7 +8561,9 @@
   "streaming success mixed with a buffered success at the same status is allowed for distinct content types": "99da588716ce",
   "two streaming successes for distinct statuses throw": "1315fccf11d9",
   "two streaming successes for the same status throw": "72c76e25f785",
-  "validates a wrapped stream like a bare stream": "654405b7088e"
+  "validates a wrapped stream like a bare stream": "654405b7088e",
+  "validates against encoded wire keys in both codec modes": "6a17f8b80e47",
+  "validates prefixed paths across endpoint, group, and api prefixing": "a3ca3204fecd"
  },
  "effect/test/httpapi/HttpApiError.test.ts": {
   "reports \u0000 encoding failures": "7ca0605a9201",
@@ -9631,6 +9644,7 @@
   "keeps a batch in flight when one of its callers is interrupted": "6d66bfddca5b",
   "keeps a slow unary request alive when default ping ticks run slightly late": "c23493665f80",
   "keeps in-flight streams alive on non-pong frames without any pongs": "af02ae19903c",
+  "links a batched HTTP request to every caller RPC span in a root batch span": "f74ce39e21e4",
   "preserves cancellation and the server Interrupt during chunk failure cleanup": "fb0648421cdb",
   "reads other socket responses while a stream chunk waits for buffer space": "10b1cccd8800",
   "records RPC span defaults for streaming calls": "ed7390cc3bd8",
@@ -9650,11 +9664,14 @@
   "uses spanPrefix and spanAttributes for unary calls": "65905a738cec"
  },
  "effect/test/rpc/RpcSerialization.test.ts": {
+  "\u0000 encodes plain JSON-RPC 2.0 messages and drops control frames": "5d1b2ca66912",
+  "\u0000 ignores Effect-only protocol extensions when decoding": "4be254017f84",
   "%s decodes control methods as notifications when controlMessages is false": "220b1ac296d2",
   "builds each server's codecs when that server is created": "ae5da77eeda4",
   "decodes a success response with a clean prototype": "2bc53fe86e15",
   "defaults maxFrameSize to 16 MiB": "a6f4871253dd",
   "does not fingerprint payloads by default": "e12f722756de",
+  "encodes a protocol defect as an internal error without a request id": "66d3bcf9eabd",
   "fills the defect hole with the serialization's codec": "5bfd19ffee1f",
   "fills the exit hole with the serialization's codec": "94c7ea80b35c",
   "fills the request payload hole with the serialization's codec": "1552359762bb",

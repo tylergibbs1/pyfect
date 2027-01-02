@@ -4,9 +4,9 @@ it, and the response body holds the responses."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Never
+from typing import Any, Never, cast
 
 from pyfect import exit as Exit
 from pyfect._core import Effect
@@ -19,6 +19,7 @@ from pyfect.http.client import HttpClientService
 from pyfect.http.error import HttpClientError, HttpClientErrorSchema
 from pyfect.http.response import filter_status_ok
 from pyfect.latch import Latch
+from pyfect.rpc._defects import refusal_for
 from pyfect.rpc._received import TooLarge, Undecodable
 from pyfect.rpc._receiver import Receiver
 from pyfect.rpc.client._protocol import (
@@ -34,8 +35,14 @@ from pyfect.rpc.client._protocol import (
 )
 from pyfect.rpc.client_error import RpcClientDefect, RpcClientError
 from pyfect.rpc.message import ServerMessage
-from pyfect.rpc.serialization import Frame, RpcSerialization, RpcSerializationService
+from pyfect.rpc.serialization import (
+    Frame,
+    MaxBufferSizeExceeded,
+    RpcSerialization,
+    RpcSerializationService,
+)
 from pyfect.scope import CloseableScope, fork_in, scoped
+from pyfect.tracer import DisablePropagation, ExternalSpan, SpanLink
 
 _VOID: Effect[None] = succeed(None)
 
@@ -69,7 +76,7 @@ class _HttpExchange:
     """Sends requests in one HTTP request, writing each response as it is
     decoded."""
 
-    __slots__ = ("_client", "_serialization", "_write")
+    __slots__ = ("_client", "_refusal", "_serialization", "_write")
 
     def __init__(
         self,
@@ -78,6 +85,7 @@ class _HttpExchange:
         write: WriteTo,
     ) -> None:
         self._client = client
+        self._refusal = refusal_for(serialization.codec_for)
         self._serialization = serialization
         self._write = write
 
@@ -112,6 +120,10 @@ class _HttpExchange:
                 pending.clear()
             return self._write(client_id, response)
 
+        def on_refused(answer: Message) -> Effect[None]:
+            """This side's own limit answers a request, as the server's would."""
+            return on_response(cast("ServerMessage", answer))
+
         def on_too_large(response: TooLarge) -> Effect[None]:
             """Only the call it answers fails."""
             seen.append(True)
@@ -141,14 +153,18 @@ class _HttpExchange:
 
         @gen
         def exchange():
-            encoded = parser.encode(requests[0] if len(requests) == 1 else requests)
+            sent, encoded, refused = _encode(parser, requests)
+            for request in refused:
+                yield from self._refusal(request).flat_map(on_refused)
+            if not sent:
+                return pending
             content_type = serialization.content_type
             body = (
                 http_body.text(encoded, content_type)
                 if isinstance(encoded, str)
                 else http_body.bytes_(encoded or b"", content_type)
             )
-            if all(self.is_notification(request) for request in requests):
+            if all(self.is_notification(request) for request in sent):
                 # Finish on the status; closing the scope releases the unread body.
                 yield from scoped(
                     self._client.with_scope().post("", body=body).flat_map(filter_status_ok)
@@ -166,6 +182,54 @@ class _HttpExchange:
             return pending if seen else None
 
         return exchange
+
+
+def _encode(
+    parser: Receiver, requests: list[Message]
+) -> tuple[list[Message], Frame | None, list[TooLarge]]:
+    """The requests to send, their encoding, and the ones too large to send: only those fail."""
+    try:
+        return requests, _encode_all(parser, requests), []
+    except MaxBufferSizeExceeded:
+        sent: list[Message] = []
+        refused: list[TooLarge] = []
+        for request in requests:
+            try:
+                parser.encode(request)
+            except MaxBufferSizeExceeded as error:
+                refused.append(TooLarge("Request", request["id"], error))
+            else:
+                sent.append(request)
+        return sent, _encode_all(parser, sent) if sent else None, refused
+
+
+def _encode_all(parser: Receiver, requests: list[Message]) -> Frame | None:
+    return parser.encode(requests[0] if len(requests) == 1 else requests)
+
+
+def _in_batch_span[A, E, R](sent: Effect[A, E, R], requests: Sequence[Message]) -> Effect[A, E, R]:
+    """In a root span with a link to the span of each call, as none of them is its parent."""
+    callers: dict[str, ExternalSpan] = {}
+    for request in requests:
+        trace_id, span_id = request.get("traceId"), request.get("spanId")
+        if trace_id is not None and span_id is not None and span_id not in callers:
+            callers[span_id] = ExternalSpan(span_id, trace_id, request.get("sampled") is not False)
+    if not callers:
+        return sent
+    return (
+        sent.with_span(
+            "RpcClient.batch",
+            root=True,
+            sampled=any(span.sampled for span in callers.values()),
+            links=[SpanLink(span) for span in callers.values()],
+            attributes={"batchSize": len(requests)},
+            capture_stack_trace=False,
+        )
+        # The batch runs in the context of the call that opened it, which has no say over the
+        # tracing of the others.
+        .update_service(DisablePropagation, lambda _: False)
+        .with_tracer_enabled(True)
+    )
 
 
 def _request_exit(request: Message, pending: _Pending) -> Effect[None, RpcClientError]:
@@ -222,7 +286,8 @@ class _Batcher:
     def _run(self, client_id: int, batch: _Batch) -> Effect[None]:
         def send() -> Effect[_Pending, RpcClientError]:
             self._close_batch(client_id, batch)
-            return self._exchange.send(client_id, batch.requests, batch.accepted)
+            sent = self._exchange.send(client_id, batch.requests, batch.accepted)
+            return _in_batch_span(sent, batch.requests)
 
         def settle(exit: Exit.Exit[_Pending, RpcClientError]) -> Effect[None]:
             self._close_batch(client_id, batch)

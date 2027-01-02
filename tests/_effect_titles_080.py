@@ -55,11 +55,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "layerMemory resumes a waiting parent when a child's compensation defects",
         ),
     },
-    10820: {
-        "effect/test/rpc/RpcClient.test.ts": (
-            "links a batched HTTP request to every caller RPC span in a root batch span",
-        ),
-    },
     # Today a running non-detached child that leads its own group can have that whole group
     # signalled. Effect signals only the child, so its children could keep running.
     10846: {

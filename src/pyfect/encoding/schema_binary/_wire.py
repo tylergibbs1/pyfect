@@ -107,6 +107,21 @@ def invalid_value(expected: str, input: object, options: ParseOptions) -> Invali
     return InvalidValue({"expected": expected}, shown)
 
 
+_FRAME_SIZE_EXPECTED = "frame within maxFrameSize"
+
+
+def frame_too_large(size: object, options: ParseOptions) -> InvalidValue:
+    """The issue of a frame over ``max_frame_size``, read or written."""
+    return invalid_value(_FRAME_SIZE_EXPECTED, size, options)
+
+
+def is_frame_too_large(issue: Issue) -> bool:
+    """Whether ``issue`` is a ``frame_too_large``."""
+    return isinstance(issue, InvalidValue) and issue.annotations == {
+        "expected": _FRAME_SIZE_EXPECTED
+    }
+
+
 def at_path(path: list[object], issue: Issue) -> IssueError:
     """``issue`` at ``path``: the pass's position, made into an issue only
     when it fails."""
@@ -250,8 +265,11 @@ class Writer:
         self.buf.append(0)
         return len(self.buf) - 1
 
-    def end_sized(self, mark: int) -> None:
-        self._fill(mark, len(self.buf) - mark - 1)
+    def end_sized(self, mark: int) -> int:
+        """Returns the length of the region."""
+        size = len(self.buf) - mark - 1
+        self._fill(mark, size)
+        return size
 
     def end_sized_run(self, mark: int) -> None:
         """A row-run region prefixes ``length * 2``; odd codes are

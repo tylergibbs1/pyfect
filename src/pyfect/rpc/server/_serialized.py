@@ -15,6 +15,7 @@ from pyfect.cause import Cause
 from pyfect.context import Context
 from pyfect.effect import (
     context,
+    die,
     fail_cause,
     gen,
     provide_context,
@@ -26,7 +27,7 @@ from pyfect.error_reporter import report
 from pyfect.http.headers import Headers
 from pyfect.layer import Layer, effect_discard
 from pyfect.logger import log_debug
-from pyfect.rpc._received import TooLarge
+from pyfect.rpc._defects import encode_defect_for, encode_died_for
 from pyfect.rpc._rpc import AnyRpc, exit_schema, handler_tag, parse_options
 from pyfect.rpc.group import HandlersFor, RpcGroup
 from pyfect.rpc.message import (
@@ -45,7 +46,7 @@ from pyfect.rpc.message import (
     response_defect_encoded,
 )
 from pyfect.rpc.schema import get_stream_schemas
-from pyfect.rpc.serialization import CodecFor
+from pyfect.rpc.serialization import CodecFor, MaxBufferSizeExceeded
 from pyfect.rpc.server._core import (
     InvalidRequest,
     InvalidRequestReason,
@@ -60,9 +61,6 @@ from pyfect.scope import Scope, fork_scoped, scoped
 from pyfect.workers.transferable import Collector, CollectorService, make_collector_unsafe
 
 _VOID: Effect[None] = succeed(None)
-
-
-type _Encode = Callable[[object], Effect[Any, S.SchemaError, Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,31 +108,6 @@ def _rpc_codecs(codec_for: CodecFor, rpc: AnyRpc, context: Context[Any]) -> _Cod
         S.encode_unknown_effect(codec_for(exit_schema(rpc)), **options),
         context,
     )
-
-
-def _defect_codecs(codec_for: CodecFor) -> tuple[Callable[[object], object], _Encode]:
-    encode_defect = S.encode_sync(codec_for(S.Defect()))
-    unknown_exit = S.encode_unknown_effect(codec_for(S.Exit(S.Never, S.Never, S.Defect())))
-    return encode_defect, unknown_exit
-
-
-def encode_defect_for(codec_for: CodecFor) -> Callable[[object], object]:
-    """How a protocol writes a defect it hit itself."""
-    return _defect_codecs(codec_for)[0]
-
-
-def refusal_for(codec_for: CodecFor) -> Callable[[TooLarge], Effect[Message]]:
-    """How a protocol answers a request too large to read, which the server never sees: with a
-    defect, as for a payload that does not decode."""
-    encode_exit = _defect_codecs(codec_for)[1]
-
-    def refusal(request: TooLarge) -> Effect[Message]:
-        encoded: Effect[Any, S.SchemaError] = encode_exit(Exit.die(request.error))
-        return encoded.or_die().map(
-            lambda exit: {"_tag": "Exit", "requestId": request.request_id, "exit": exit}
-        )
-
-    return refusal
 
 
 def _headers(encoded: object) -> Headers | None:
@@ -194,7 +167,8 @@ class _Serialized:
         self._codec_cache: dict[str, _Codecs] = {}
         self._discard_cache: dict[str, _Codecs] = {}
         self._notification_count = 0
-        self._encode_defect, self._unknown_exit = _defect_codecs(protocol.codec_for)
+        self._encode_defect = encode_defect_for(protocol.codec_for)
+        self._unknown_exit = encode_died_for(protocol.codec_for)
         self.server: RpcServer | None = None
         self.wrap_request: OnRequest | None = None
         self.on_invalid_request: Callable[[InvalidRequest], Effect[None]] | None = None
@@ -269,10 +243,8 @@ class _Serialized:
             return {"_tag": "Exit", "requestId": request_id, "exit": value}
 
         def encode_failed(error: S.SchemaError) -> Effect[Never]:
-            defect = f'Failed to encode response for RPC "{codecs.tag}": {error}'
             failed_encode.append(True)
-            cause: Cause[Never] = Exit.die(defect).cause
-            return report(cause).flat_map(lambda _: fail_cause(cause))
+            return die(f'Failed to encode response for RPC "{codecs.tag}": {error}')
 
         collector = codecs.collector
         if collector is not None:
@@ -288,14 +260,13 @@ class _Serialized:
 
         def recover(cause: Cause[Any]) -> Effect[None]:
             client.codecs.pop(request_id, None)
-            then: Effect[None] = (
-                fail_cause(cause)
-                if failed_encode
-                else self._server().write(client.id, Interrupt(request_id))
-            )
-            return self._send_request_defect(
-                client, request_id, codecs.encode_exit, cause.squash()
-            ).flat_map(lambda _: then)
+            defect = cause.squash()
+            answered = self._send_request_defect(client, request_id, codecs.encode_exit, defect)
+            # A response that cannot be sent ends the request with the defect, so that the
+            # request's span records it. Other failures stop the request as a cancellation.
+            if failed_encode or isinstance(defect, MaxBufferSizeExceeded):
+                return report(cause).and_then(answered).and_then(fail_cause(cause))
+            return answered.and_then(self._server().write(client.id, Interrupt(request_id)))
 
         return write.catch_cause(recover)
 
@@ -496,4 +467,4 @@ def layer[G: RpcGroup](
     return effect_discard(fork_scoped(scoped(make(group, options))))
 
 
-__all__ = ["encode_defect_for", "layer", "make", "refusal_for"]
+__all__ = ["layer", "make"]

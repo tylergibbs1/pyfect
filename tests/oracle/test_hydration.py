@@ -345,10 +345,7 @@ def test_ignores_a_streamed_result_older_than_the_client_value_at_resolution(
 def test_with_server_value_can_check_registry_has_without_evaluating_missing_atoms(
     timers: FakeTimers,
 ) -> None:
-    """withServerValue can check registry.has without evaluating missing atoms
-
-    Effect's callback also gets ``self``, the atom read; pyfect's takes ``get`` alone until
-    0.8.0, so the callback closes over its atom."""
+    """withServerValue can check registry.has without evaluating missing atoms"""
     schema = async_result.Schema(success=S.String)
     runs = 0
 
@@ -358,13 +355,17 @@ def test_with_server_value_can_check_registry_has_without_evaluating_missing_ato
             runs += 1
             return key
 
-        def server_value(get: atom.ServerValueContext) -> AsyncResult[str]:
+        def server_value(
+            get: atom.ServerValueContext, this: atom.Atom[AsyncResult[str]]
+        ) -> AsyncResult[str]:
             if not get.registry.has(this):
                 raise RuntimeError(f"Not hydrated: {key}")
             return get(this)
 
-        this = atom.make(fx.sync(run)).serializable(key=key, schema=schema, skip_initial_run=True)
-        return this.with_server_value(server_value)
+        run_once = atom.make(fx.sync(run))
+        return run_once.serializable(
+            key=key, schema=schema, skip_initial_run=True
+        ).with_server_value(server_value)
 
     server = timers.registry()
     render = timers.registry()

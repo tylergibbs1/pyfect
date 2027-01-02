@@ -68,11 +68,16 @@ notifications. For a peer that speaks only JSON-RPC 2.0, pass `strict=True` to
 `layer_json_rpc` or `layer_nd_json_rpc`: requests carry only `jsonrpc`, `id`, `method` and
 `params`, a discarded call is a notification, a failure is sent as its typed error's `code`
 and `message` (else `-32603 Internal error`), and no control messages or stream chunks are
-written, so stream procedures are not supported. Over it, socket clients send no pings and
+written, so stream procedures are not supported. It refuses a message without
+`"jsonrpc": "2.0"` or with an `id` that is not a string or an integer. Over it, socket clients send no pings and
 HTTP clients finish a discarded call on a 2xx status without reading the body; the
-serialization's `supports_control_messages` says which a format is. A stdio server over
-`layer_nd_json_rpc()` skips lines of only spaces or tabs and answers a JSON value that is not
-a JSON-RPC message (`42`, `{"id": 5}`) with `-32600 Invalid Request`.
+serialization's `supports_control_messages` says which a format is. A strict server, and any
+stdio server over `layer_nd_json_rpc()`, answers a JSON value that is not a JSON-RPC message
+(`42`, `{"id": 5}`) with `-32600 Invalid Request`, and answers such an entry of a batch along
+with the batch's requests. Lines of only spaces or tabs are skipped.
+
+A server over stdio answers a line of `layer_ndjson` or `layer_nd_json_rpc()` that is not JSON,
+not UTF-8 or too long, and reads on.
 
 `ServerOptions(on_disconnect=...)` is called with each client id the transport reports
 disconnected, after its requests were interrupted. `ServerOptions(on_invalid_request=...)`
@@ -162,13 +167,14 @@ request's trace headers instead, where the HTTP server's tracing reads it. WebSo
   `serialization.layer_ndjson`, a frame with `layer_schema_binary()`. A larger one fails the
   call it belongs to with `MaxBufferSizeExceeded` (a defect of the call when the request was too
   large, the cause of its `RpcClientError` when the reply or a stream's chunk was) and is
-  dropped as it arrives, and the other calls of the connection go on. A larger message that names
+  dropped as it arrives, and the other calls of the connection go on. With
+  `layer_schema_binary()` neither side sends a larger message either: it is a defect of its
+  call. A larger message that names
   no call closes the connection, and so does any larger line with `layer_nd_json_rpc()`; a client
-  then reconnects. A server over stdio answers such a line with an error and reads on.
-  `layer_ndjson_with(max_buffer_size=...)`, in characters, and
-  `layer_schema_binary(max_frame_size=...)`, in bytes, set another limit, and `"unbounded"`
-  removes it. The limit is on what a side reads, so to receive larger replies raise the
-  client's. A line trickled in small frames costs time linear in its length.
+  then reconnects. `layer_ndjson_with(max_buffer_size=...)` and
+  `layer_schema_binary(max_frame_size=...)` set another limit in bytes (in characters for
+  ndjson that arrives as text, as over a WebSocket), and `"unbounded"` removes it. To receive larger replies raise the client's limit, and with
+  `layer_schema_binary` the server's too. A line trickled in small frames costs time linear in its length.
 
 ## Testing handlers
 

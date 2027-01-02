@@ -26,12 +26,15 @@ type Message = dict[str, Any]
 @dataclass(slots=True, eq=False)
 class _Batch:
     size: int = 0
+    invalid_entries: int = 0
     responses: dict[object, Mapping[str, Any]] = field(
         default_factory=dict[object, Mapping[str, Any]]
     )
 
 
 type Batches = dict[object, _Batch]
+type JsonRpcFrame = Message | list[Message]
+"""A message, or the response to a batch."""
 
 
 def _key(request_id: RequestId) -> object:
@@ -53,26 +56,28 @@ def decode_json_rpc(
     *,
     control_messages: bool = True,
     strict: bool = False,
-    on_invalid: Callable[[], None] | None = None,
+    refuse: Callable[[int], None] | None = None,
 ) -> list[object]:
     """The messages of a parsed JSON-RPC value. Without ``control_messages``, an
     ``@effect/rpc/*`` method is an ordinary notification, for plain JSON-RPC peers; ``strict``
     also ignores Effect's extensions (headers, trace fields, discard, chunks, causes).
 
-    With ``on_invalid``, a value that is not a message (an object with none of ``method``,
-    ``result`` or ``error``, a non-object, an empty batch) is reported to it and skipped;
-    without, every object is read as a message and other values are skipped."""
-    is_message = _is_object if on_invalid is None else _is_json_rpc_message
+    With ``refuse``, a value that is not a message (a non-object, an object with none of
+    ``method``, ``result`` or ``error``, an empty batch) is refused; without, every object is
+    read as a message and other values are skipped. ``strict`` also takes only ``"jsonrpc":
+    "2.0"`` and ids that are strings or numbers. Invalid entries of a batch are answered with
+    its requests; ``refuse`` is told how many there are when it has none."""
+    is_message = (
+        _is_strict_message if strict else _is_object if refuse is None else _is_json_rpc_message
+    )
     if isinstance(decoded, list):
         items = cast("list[object]", decoded)
-        if not items and on_invalid is not None:
-            on_invalid()
         batch = _Batch()
         messages: list[object] = []
         for item in items:
             if not is_message(item):
-                if on_invalid is not None:
-                    on_invalid()
+                if refuse is not None:
+                    batch.invalid_entries += 1
                 continue
             message = _decode_message(cast("Mapping[str, Any]", item), control_messages, strict)
             messages.append(message)
@@ -85,11 +90,13 @@ def decode_json_rpc(
             ):
                 batch.size += 1
                 batches[_key(request_id)] = batch
+        if refuse is not None and (not items or (batch.invalid_entries and not batch.size)):
+            refuse(batch.invalid_entries)
         return messages
     if is_message(decoded):
         return [_decode_message(cast("Mapping[str, Any]", decoded), control_messages, strict)]
-    if on_invalid is not None:
-        on_invalid()
+    if refuse is not None:
+        refuse(0)
     return []
 
 
@@ -99,6 +106,14 @@ def _is_object(value: object) -> bool:
 
 def _is_json_rpc_message(value: object) -> bool:
     return isinstance(value, Mapping) and any(key in value for key in ("method", "result", "error"))
+
+
+def _is_strict_message(value: object) -> bool:
+    if not _is_json_rpc_message(value):
+        return False
+    message = cast("Mapping[str, object]", value)
+    request_id = message.get("id")
+    return message.get("jsonrpc") == "2.0" and (request_id is None or is_request_id(request_id))
 
 
 def _decode_message(decoded: Mapping[str, Any], control_messages: bool, strict: bool) -> Message:
@@ -166,36 +181,29 @@ def _decode_response(response: Mapping[str, Any], strict: bool) -> Message:
 
 def encode_json_rpc(
     response: object, batches: Batches, *, strict: bool = False
-) -> Message | list[Message] | None:
-    """The JSON-RPC value of a message or a list of them; ``None`` while a batch waits for more
+) -> list[JsonRpcFrame]:
+    """The JSON-RPC values of a message or a list of them; none while a batch waits for more
     of its exits, or when nothing is written. ``strict`` writes plain JSON-RPC 2.0 (Effect's
     ``strict``): requests without Effect's extensions, a discarded call as a notification, a
     failure as its first typed error with an integer ``code`` and a string ``message`` (else
     ``-32603 Internal error``), and no control messages or stream chunks."""
-    if not isinstance(response, list):
-        return _encode_raw(cast("Mapping[str, Any]", response), batches, strict)
-    encoded = [
-        e
-        for r in cast("list[Mapping[str, Any]]", response)
-        if (e := _encode_raw(r, batches, strict)) is not None
-    ]
-    if not encoded:
-        return None
-    if len(encoded) == 1:
-        return encoded[0]
-    messages: list[Message] = []
-    for current in encoded:
-        if isinstance(current, list):
-            messages.extend(current)
-        else:
-            messages.append(current)
-    return messages
+    responses = cast(
+        "list[Mapping[str, Any]]", response if isinstance(response, list) else [response]
+    )
+    encoded = (_encode_raw(each, batches, strict) for each in responses)
+    return [frame for frame in encoded if frame is not None]
 
 
-def _encode_raw(
-    response: Mapping[str, Any], batches: Batches, strict: bool
-) -> Message | list[Message] | None:
+def in_one_array(frames: Sequence[JsonRpcFrame]) -> list[Message]:
+    return [m for frame in frames for m in (frame if isinstance(frame, list) else [frame])]
+
+
+def _encode_raw(response: Mapping[str, Any], batches: Batches, strict: bool) -> JsonRpcFrame | None:
     # Only exits complete a batch: chunks and control messages go out at once.
+    if response["_tag"] == "Defect":
+        invalid_entries = _invalid_entries(response.get("defect"))
+        if invalid_entries:
+            return _invalid_requests(invalid_entries)
     if response["_tag"] != "Exit":
         return _encode_message(response, strict)
     request_id = response.get("requestId")
@@ -207,18 +215,34 @@ def _encode_raw(
         return _encode_exit(response, strict)
     batch.responses[key] = response
     if batch.size == len(batch.responses):
-        return [_encode_exit(r, strict) for r in batch.responses.values()]
+        answers = [_encode_exit(r, strict) for r in batch.responses.values()]
+        return answers + _invalid_requests(batch.invalid_entries)
     return None
 
 
 _INTERNAL_ERROR: Message = {"code": JSON_RPC_INTERNAL_ERROR, "message": "Internal error"}
 _PARSE_ERROR: Message = {"code": -32700, "message": "Parse error"}
+_INVALID_REQUEST: Message = {"code": -32600, "message": "Invalid Request"}
 _DECODE_ERRORS: dict[object, Message] = {
     "NdjsonDecodeError": _PARSE_ERROR,
-    "JsonRpcDecodeError": {"code": -32600, "message": "Invalid Request"},
+    "JsonRpcDecodeError": _INVALID_REQUEST,
 }
 # Effect's own clients are sent the defect of a line over the limit.
 _STRICT_DECODE_ERRORS = {**_DECODE_ERRORS, "MaxBufferSizeExceeded": _PARSE_ERROR}
+
+
+def _invalid_requests(count: int) -> list[Message]:
+    return [{"jsonrpc": "2.0", "id": None, "error": dict(_INVALID_REQUEST)} for _ in range(count)]
+
+
+def _invalid_entries(defect: object) -> int:
+    """The count an encoded ``JsonRpcDecodeError`` holds."""
+    encoded = _mapping(defect)
+    if encoded is None or encoded.get("name") != "JsonRpcDecodeError":
+        return 0
+    cause = _mapping(encoded.get("cause"))
+    count = None if cause is None else cause.get("invalidEntries")
+    return count if isinstance(count, int) else 0
 
 
 def _encode_message(response: Mapping[str, Any], strict: bool) -> Message | None:
@@ -249,19 +273,12 @@ def _encode_defect(encoded: object, strict: bool) -> Message:
     decode_errors = _STRICT_DECODE_ERRORS if strict else _DECODE_ERRORS
     decode_error = None if defect is None else decode_errors.get(defect.get("name"))
     if decode_error is not None:
-        return {"jsonrpc": "2.0", "id": None, "error": dict(decode_error)}
-    if strict:
-        return {"jsonrpc": "2.0", "id": None, "error": dict(_INTERNAL_ERROR)}
-    return {
-        "jsonrpc": "2.0",
-        "id": JSON_RPC_INTERNAL_ERROR,
-        "error": {
-            "_tag": "Defect",
-            "code": 1,
-            "message": "A defect occurred",
-            "data": encoded,
-        },
-    }
+        error = dict(decode_error)
+    elif strict:
+        error = dict(_INTERNAL_ERROR)
+    else:
+        error = {"_tag": "Defect", **_INTERNAL_ERROR, "data": encoded}
+    return {"jsonrpc": "2.0", "id": None, "error": error}
 
 
 def _encode_request(request: Mapping[str, Any], strict: bool) -> Message:
@@ -361,6 +378,8 @@ __all__ = [
     "EFFECT_METHOD",
     "JSON_RPC_INTERNAL_ERROR",
     "Batches",
+    "JsonRpcFrame",
     "decode_json_rpc",
     "encode_json_rpc",
+    "in_one_array",
 ]

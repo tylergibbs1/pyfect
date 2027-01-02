@@ -20,6 +20,7 @@ from pyfect.layer import Layer
 from pyfect.layer import effect as layer_effect
 from pyfect.logger import LogToStderr, log_error
 from pyfect.queue import Queue
+from pyfect.rpc._defects import encode_defect_for, refusal_for
 from pyfect.rpc._received import TooLarge, Undecodable
 from pyfect.rpc._receiver import Receiver
 from pyfect.rpc.message import EofEncoded, response_defect_encoded
@@ -32,7 +33,6 @@ from pyfect.rpc.server._protocol import (
     WriteRequest,
     with_run,
 )
-from pyfect.rpc.server._serialized import encode_defect_for, refusal_for
 from pyfect.run import InterruptExitCode
 from pyfect.schedule import spaced
 from pyfect.scope import Scope, fork_scoped

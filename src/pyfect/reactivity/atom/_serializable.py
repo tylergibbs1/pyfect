@@ -40,7 +40,7 @@ def is_serializable(atom: Atom[Any]) -> bool:
     return atom.serializable_info is not None
 
 
-def _initial_waiting(_get: Callable[[Atom[Any]], Any]) -> Any:
+def _initial_waiting(_get: ServerValueContext, _atom: Atom[Any]) -> Any:
     return async_result.initial(waiting=True)
 
 
@@ -65,7 +65,7 @@ class ServerValueContext:
 def get_server_value[A](atom: Atom[A], registry: AtomRegistryService) -> A:
     """The atom's server value if it has one, else its value."""
     if atom.server_value is not None:
-        return cast("A", atom.server_value(ServerValueContext(registry)))
+        return cast("A", atom.server_value(ServerValueContext(registry), atom))
     return registry.get(atom)
 
 

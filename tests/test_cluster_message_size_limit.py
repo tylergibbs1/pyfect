@@ -2,7 +2,7 @@
 "runner unavailable", which the sender answers by sending again, never ended (part of
 Effect-TS/effect#11685).
 
-``test_a_message_the_other_end_refuses...`` ports "a frame the other end of the runner link rejects
+``test_a_message_an_end_refuses...`` ports "a frame the other end of the runner link rejects
 fails the call" of ``node/test/cluster/SocketRunner.test.ts``."""
 
 from __future__ import annotations
@@ -132,15 +132,18 @@ _CALLS: dict[str, Callable[[Any], fx.Effect[Any, Any, Any]]] = {
 }
 
 
+@pytest.mark.parametrize("writer_limit", ["unbounded", _LIMIT])
 @pytest.mark.parametrize("wire", [_binary, _ndjson], ids=["binary", "ndjson"])
 @pytest.mark.parametrize("too_large", _CALLS)
 @testing.live
-def test_a_message_the_other_end_refuses_as_too_large_fails_the_call(wire: Any, too_large: str):
+def test_a_message_an_end_refuses_as_too_large_fails_the_call(
+    wire: Any, too_large: str, writer_limit: MaxFrameSize
+):
     runs: list[str] = []
     is_request = too_large == "request"
 
     def body() -> Generator[fx.Effect[Any, Any, Any], Any]:
-        port = yield from _start_runner(wire(_LIMIT if is_request else "unbounded"), runs)
+        port = yield from _start_runner(wire(_LIMIT if is_request else writer_limit), runs)
 
         @fx.gen
         def call():
@@ -151,17 +154,20 @@ def test_a_message_the_other_end_refuses_as_too_large_fails_the_call(wire: Any, 
             assert f"{_LIMIT}" in str(exit.cause.squash()), "the caller learns of the limit"
             assert (yield from client.echo({"text": "small"})) == "small"
 
-        sender = _sender(port, wire("unbounded" if is_request else _LIMIT))
+        sender = _sender(port, wire(writer_limit if is_request else _LIMIT))
         yield from fx.scoped(call.pipe(fx.provide(sender)))
         assert len(runs) == (0 if is_request else 1), "the handler ran again"
 
     yield from fx.gen(body).pipe(fx.provide(_storage))
 
 
+@pytest.mark.parametrize("sender_limit", ["unbounded", _LIMIT])
 @pytest.mark.parametrize("discard", [False, True], ids=["waiting", "discarded"])
 @pytest.mark.parametrize("wire", [_binary, _ndjson], ids=["binary", "ndjson"])
 @testing.live
-def test_a_stored_request_too_large_to_send_is_read_from_storage(wire: Any, discard: bool):
+def test_a_stored_request_too_large_to_send_is_read_from_storage(
+    wire: Any, discard: bool, sender_limit: MaxFrameSize
+):
     """Its runner is only told that it is there."""
 
     def body() -> Generator[fx.Effect[Any, Any, Any], Any]:
@@ -178,7 +184,7 @@ def test_a_stored_request_too_large_to_send_is_read_from_storage(wire: Any, disc
             else:
                 assert (yield from stored({"text": _BIG}).timeout("3 seconds")) == _BIG
 
-        yield from fx.scoped(call.pipe(fx.provide(_sender(port, wire("unbounded")))))
+        yield from fx.scoped(call.pipe(fx.provide(_sender(port, wire(sender_limit)))))
 
     yield from fx.gen(body).pipe(fx.provide(_storage))
 

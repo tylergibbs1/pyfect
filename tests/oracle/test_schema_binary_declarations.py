@@ -139,6 +139,28 @@ def test_enforces_max_frame_size() -> None:
     exact.end_sync()
 
 
+def test_encoders_reject_a_frame_the_parser_would_reject() -> None:
+    """encoders reject a frame the parser would reject"""
+    data = encode(S.String, "too large")
+    limit = data[0]
+    for schema in (S.String, S.String.check(S.is_min_length(1))):
+        assert B.encode_unknown_sync(schema, max_frame_size=limit)("too large") == data
+        one = B.encode_unknown_sync(schema, max_frame_size=limit - 1)
+        assert "frame within maxFrameSize" in message_of(lambda one=one: one("too large"))
+        many = B.encode_many_unknown_sync(schema, max_frame_size=limit - 1)
+        refused = message_of(lambda many=many: many(["ok", "too large"]))
+        assert "frame within maxFrameSize" in refused
+
+
+def test_a_refused_frame_leaves_the_dictionary_as_it_was() -> None:
+    """(pyfect) The reader never sees the strings of a frame that was not sent."""
+    encoder = B.encoder(S.String, dictionary=True, max_frame_size=12)
+    parser = B.parser(S.String, dictionary=True)
+    assert "frame within maxFrameSize" in message_of(lambda: encoder.encode("x" * 20))
+    sent = encoder.encode("once more") + encoder.encode("once more")
+    assert parser.feed_sync(sent) == ["once more", "once more"]
+
+
 def test_fails_a_ten_byte_unterminated_length_immediately() -> None:
     """fails a ten-byte unterminated length immediately"""
     parser = B.parser(S.String, report_input=True)

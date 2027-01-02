@@ -40,8 +40,8 @@ def _pieces[T: (str, bytes)](data: T, size: int = _CHUNK) -> list[T]:
     return [data[i : i + size] for i in range(0, len(data), size)]
 
 
-def _rpc_ndjson(line: str) -> Callable[[], None]:
-    chunks = _pieces(line + "\n")
+def _rpc_ndjson(line: str | bytes) -> Callable[[], None]:
+    chunks = _pieces(line + "\n") if isinstance(line, str) else _pieces(line + b"\n")
 
     def work() -> None:
         parser = make_ndjson(max_buffer_size="unbounded").make_unsafe()
@@ -115,6 +115,7 @@ def _schema_binary(size: int) -> Callable[[], None]:
 
 _CASES: dict[str, Run] = {
     "rpc ndjson, one long line": lambda n: _rpc_ndjson('"' + "x" * n + '"'),
+    "rpc ndjson, one long line of bytes": lambda n: _rpc_ndjson(b'"' + b"x" * n + b'"'),
     "rpc ndjson, many lines": lambda n: _rpc_ndjson("\n".join(["1"] * (n // 2))),
     "clickhouse rows, one long row": lambda n: _rows(b"x" * n),
     "split_lines, one long line": lambda n: _lines(_pieces("x" * n + "\n")),

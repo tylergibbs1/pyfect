@@ -916,14 +916,24 @@ def encode_value(ctx: _Context, layout: L.Layout, value: object, w: W.Writer) ->
 # --- frames ---------------------------------------------------------------------------
 
 
-def _write_frame(ctx: _Context, layout: L.Layout, value: object, mode: Mode, w: W.Writer) -> None:
+def _write_frame(
+    ctx: _Context,
+    layout: L.Layout,
+    value: object,
+    mode: Mode,
+    w: W.Writer,
+    *,
+    max_frame_size: int | None,
+) -> None:
     ctx.path.clear()
     mark = w.begin_sized()
     w.byte(mode.envelope)
     if mode.positional:
         w.bytes(mode.fingerprint)
     encode_value(ctx, layout, value, w)
-    w.end_sized(mark)
+    size = w.end_sized(mark)
+    if max_frame_size is not None and size > max_frame_size:
+        raise W.IssueError(W.frame_too_large(size, ctx.options))
 
 
 def encode_frames(
@@ -932,6 +942,8 @@ def encode_frames(
     options: ParseOptions,
     mode: Mode,
     dict_: D.DictWrite | None = None,
+    *,
+    max_frame_size: int | None = None,
 ) -> bytes:
     """``values`` as concatenated frames. A batch is one output: a failure
     discards every frame, so a dictionary commits or rolls back once."""
@@ -940,7 +952,7 @@ def encode_frames(
     sent = False
     try:
         for value in values:
-            _write_frame(ctx, layout, value, mode, w)
+            _write_frame(ctx, layout, value, mode, w, max_frame_size=max_frame_size)
         sent = True
     finally:
         if dict_ is not None:
@@ -957,5 +969,7 @@ def encode_frame(
     options: ParseOptions,
     mode: Mode,
     dict_: D.DictWrite | None = None,
+    *,
+    max_frame_size: int | None = None,
 ) -> bytes:
-    return encode_frames(layout, (value,), options, mode, dict_)
+    return encode_frames(layout, (value,), options, mode, dict_, max_frame_size=max_frame_size)

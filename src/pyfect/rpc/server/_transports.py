@@ -9,7 +9,7 @@ from typing import Any, Literal, Never, cast
 
 from pyfect._core import Effect
 from pyfect.cause import Cause
-from pyfect.effect import fail, gen, succeed, suspend, sync
+from pyfect.effect import die, fail, gen, succeed, suspend, sync
 from pyfect.errors import Done
 from pyfect.http.origin import origin_allowed
 from pyfect.http.server_request import HttpServerRequest
@@ -18,11 +18,13 @@ from pyfect.http.server_response import bytes_ as bytes_response
 from pyfect.http.server_response import stream as stream_response
 from pyfect.logger import log_error
 from pyfect.queue import Queue
+from pyfect.rpc._defects import encode_defect_for, refusal_for
 from pyfect.rpc._received import TooLarge, Undecodable
 from pyfect.rpc._receiver import Receiver
 from pyfect.rpc.message import RequestId, is_request_id, response_defect_encoded
 from pyfect.rpc.serialization import (
     Frame,
+    JsonRpcDecodeError,
     MaxBufferSizeExceeded,
     RpcSerialization,
     RpcSerializationService,
@@ -36,7 +38,6 @@ from pyfect.rpc.server._protocol import (
     WriteRequest,
     with_run,
 )
-from pyfect.rpc.server._serialized import encode_defect_for, refusal_for
 from pyfect.scope import Scope, fork_scoped, scoped
 from pyfect.socket import CloseEvent, SocketCloseError, SocketError, SocketService, Writer
 from pyfect.socket.server import SocketServer
@@ -106,7 +107,7 @@ def make_socket_protocol() -> Effect[SocketProtocol, Never, RpcSerialization]:
                 writer = yield from socket.writer
 
                 def respond(response: Message) -> Effect[None]:
-                    return _socket_write(writer, parser, encode_defect, response)
+                    return _socket_write(writer, parser, response)
 
                 clients[client_id] = respond
 
@@ -117,8 +118,8 @@ def make_socket_protocol() -> Effect[SocketProtocol, Never, RpcSerialization]:
                     if data.is_last and isinstance(error, MaxBufferSizeExceeded):
                         close = writer.write(CloseEvent(1009, str(error))).ignore()
                         return _log_unread(error).and_then(close).and_then(_stop_reading())
-                    defect = parser.encode(response_defect_encoded(encode_defect(error)))
-                    answered = _VOID if defect is None else writer.write(defect)
+                    defect = cast("Message", response_defect_encoded(encode_defect(error)))
+                    answered = respond(defect).ignore_cause()
                     if not data.is_last:
                         return answered
                     return _log_unread(error).and_then(answered).and_then(_stop_reading())
@@ -188,13 +189,12 @@ def _log_unread(error: Exception) -> Effect[None]:
     return log_error("Error decoding RPC message", error).annotate_logs({"module": "RpcServer"})
 
 
-def _socket_write(
-    writer: Writer, parser: Receiver, encode_defect: Callable[[object], object], response: Message
-) -> Effect[None]:
+def _socket_write(writer: Writer, parser: Receiver, response: Message) -> Effect[None]:
+    """A response that cannot be encoded is a defect of the request it belongs to."""
     try:
         encoded = parser.encode(response)
-    except Exception as cause:
-        encoded = parser.encode(response_defect_encoded(encode_defect(cause)))
+    except Exception as defect:
+        return die(defect)
     if encoded is None:
         return _VOID
     return writer.write(encoded).or_die()
@@ -436,8 +436,9 @@ class _HttpHandler:
                         yield from self._refusal(item).flat_map(client.write)
                     case Undecodable(error=error):
                         # A defect would fail every call of the client, those of its other HTTP
-                        # requests too. The end of the response fails the ones left here.
-                        if len(received) == 1:
+                        # requests too. The end of the response fails the ones left here. An
+                        # invalid JSON-RPC request is answered with an error of its own.
+                        if len(received) == 1 or isinstance(error, JsonRpcDecodeError):
                             defect = self._encode_defect(error)
                             yield from client.write(response_defect_encoded(defect))
                     case _:
@@ -464,10 +465,8 @@ class _HttpHandler:
 
         def framed(response: Message) -> Effect[None]:
             def body() -> Effect[None]:
-                try:
-                    encoded = parser.encode(response)
-                except Exception as cause:
-                    encoded = parser.encode(response_defect_encoded(self._encode_defect(cause)))
+                # One that cannot be encoded is a defect of the request it belongs to.
+                encoded = parser.encode(response)
                 return _VOID if encoded is None else queue.offer(encoded).as_void()
 
             return suspend(body)

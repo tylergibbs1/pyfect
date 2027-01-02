@@ -1,11 +1,11 @@
 --- a/src/pyfect/rpc/serialization.py
 +++ b/src/pyfect/rpc/serialization.py
-@@ -311,7 +311,7 @@ class _NdjsonParser:
-             position = newline + 1
-             newline = text.find("\n", position)
-         if position < len(text):
--            self._pending.append(text[position:])
-+            self._pending[:] = ["".join(self._pending) + text[position:]]
-             self._pending_length += len(text) - position
-             if self._exceeded(self._pending_length):
-                 self._too_large(items)
+@@ -276,7 +276,7 @@
+             return
+         if not complete:
+             if text:
+-                self._pending.append(text)
++                self._pending[:] = ["".join(self._pending) + text]
+             return
+         line = "".join((*self._pending, text)) if self._pending else text
+         self._pending = []

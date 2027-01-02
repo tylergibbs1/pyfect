@@ -45,7 +45,7 @@ from pyfect.encoding.schema_binary._target import (
     make_direct_codec,
     make_strict_codec,
 )
-from pyfect.encoding.schema_binary._wire import IssueError
+from pyfect.encoding.schema_binary._wire import IssueError, frame_too_large, uvarint_bytes
 from pyfect.schema import ParseOptions, SchemaError, ast
 
 _MAX_FIELD_ID = 0xFFFFFFFF
@@ -106,20 +106,36 @@ def encode_unknown_sync(
     /,
     *,
     fingerprint: bool = False,
+    max_frame_size: int | None = None,
     **options: Unpack[ParseOptions],
 ) -> Callable[[object], bytes]:
     """Encodes one frame without the schema pass ``to_codec`` wraps around it
     when the binary layer validates the schema on its own; any other schema
-    falls back to the codec, so checks and transformations still run."""
+    falls back to the codec, so checks and transformations still run. A frame
+    that a ``parser`` with this ``max_frame_size`` would reject raises a
+    ``SchemaError``."""
     compiled = compile_target(schema)
     mode = compile_mode(compiled.layout, fingerprint)
 
     def direct(value: object) -> bytes:
-        return _rethrown(lambda: _encode.encode_frame(compiled.layout, value, options, mode))
+        return _rethrown(
+            lambda: _encode.encode_frame(
+                compiled.layout, value, options, mode, max_frame_size=max_frame_size
+            )
+        )
 
     if compiled.exact and not excess_is_error(options):
         return direct
-    fallback = S.encode_unknown_sync(to_codec(schema, fingerprint=fingerprint), **options)
+    encode_codec = S.encode_unknown_sync(to_codec(schema, fingerprint=fingerprint), **options)
+
+    def fallback(value: object) -> bytes:
+        frame = encode_codec(value)
+        if max_frame_size is not None and len(frame) > max_frame_size + len(
+            uvarint_bytes(max_frame_size)
+        ):
+            raise SchemaError(frame_too_large(len(frame), options))
+        return frame
+
     # The binary layer drops excess keys instead of reporting them.
     if not compiled.exit_success or excess_is_error(options):
         return fallback
@@ -135,18 +151,25 @@ def encode_many_unknown_sync(
     /,
     *,
     fingerprint: bool = False,
+    max_frame_size: int | None = None,
     **options: Unpack[ParseOptions],
 ) -> Callable[[Sequence[object]], bytes]:
     """Encodes concatenated frames in one writer pass, with
     ``encode_unknown_sync``'s direct path and fallback."""
     compiled = compile_target(schema)
     if not compiled.exact or excess_is_error(options):
-        encode_one = encode_unknown_sync(schema, fingerprint=fingerprint, **options)
+        encode_one = encode_unknown_sync(
+            schema, fingerprint=fingerprint, max_frame_size=max_frame_size, **options
+        )
         return lambda values: b"".join(map(encode_one, values))
     mode = compile_mode(compiled.layout, fingerprint)
 
     def many(values: Sequence[object]) -> bytes:
-        return _rethrown(lambda: _encode.encode_frames(compiled.layout, values, options, mode))
+        return _rethrown(
+            lambda: _encode.encode_frames(
+                compiled.layout, values, options, mode, max_frame_size=max_frame_size
+            )
+        )
 
     return many
 
@@ -207,16 +230,23 @@ def encoder(
     *,
     fingerprint: bool = False,
     dictionary: bool = False,
+    max_frame_size: int | None = None,
     **options: Unpack[ParseOptions],
 ) -> Encoder:
     """A writer for one connection. With ``dictionary``, every frame shares
     the string dictionary its matching ``parser`` rebuilds as it reads them,
-    so both must come from one schema and the same options."""
+    so both must come from one schema and the same options. With
+    ``max_frame_size``, a frame that the parser would reject raises a
+    ``SchemaError``, and an ``encode_many`` with one in it writes nothing."""
     compiled = compile_target(schema)
     if not _require_dictionary(compiled.exact, dictionary):
         return Encoder(
-            encode_unknown_sync(schema, fingerprint=fingerprint, **options),
-            encode_many_unknown_sync(schema, fingerprint=fingerprint, **options),
+            encode_unknown_sync(
+                schema, fingerprint=fingerprint, max_frame_size=max_frame_size, **options
+            ),
+            encode_many_unknown_sync(
+                schema, fingerprint=fingerprint, max_frame_size=max_frame_size, **options
+            ),
         )
     mode = compile_mode(compiled.layout, fingerprint)
     validate: Callable[[object], object] = (
@@ -228,13 +258,25 @@ def encoder(
 
     def encode_one(value: object) -> bytes:
         return _rethrown(
-            lambda: _encode.encode_frame(compiled.layout, validate(value), options, mode, dict_)
+            lambda: _encode.encode_frame(
+                compiled.layout,
+                validate(value),
+                options,
+                mode,
+                dict_,
+                max_frame_size=max_frame_size,
+            )
         )
 
     def encode_many(values: Sequence[object]) -> bytes:
         return _rethrown(
             lambda: _encode.encode_frames(
-                compiled.layout, [validate(v) for v in values], options, mode, dict_
+                compiled.layout,
+                [validate(v) for v in values],
+                options,
+                mode,
+                dict_,
+                max_frame_size=max_frame_size,
             )
         )
 

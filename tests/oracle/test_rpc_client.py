@@ -1239,6 +1239,65 @@ def test_keeps_a_batch_in_flight_when_one_of_its_callers_is_interrupted() -> Non
     _batching(rs.layer_json, rpc_client.Batch(window="10 millis"), body, release.wait())
 
 
+@testing.effect
+def test_links_a_batched_http_request_to_every_caller_rpc_span_in_a_root_batch_span():
+    """RpcClient / HTTP batching / links a batched HTTP request to every caller RPC span in a root batch span"""  # noqa: E501
+    spans: list[NativeSpan] = []
+    requests: list[Any] = []
+
+    def record(request: SpanRequest) -> NativeSpan:
+        spans.append(NativeSpan(request))
+        return spans[-1]
+
+    def echo(request: Any, *_: object) -> Effect[Any]:
+        requests.append(request)
+        replies = [
+            {
+                "_tag": "Exit",
+                "requestId": call["id"],
+                "exit": {"_tag": "Success", "value": call["payload"]["value"]},
+            }
+            for call in json.loads(request.body.body)
+        ]
+        body = stream.make(json.dumps(replies).encode())
+        return effect.succeed(http_response.make(request, body, status=200))
+
+    protocol = (
+        rpc_client.layer_protocol_http(
+            "http://localhost/rpc", batch=rpc_client.Batch(window="5 millis")
+        )
+        .pipe(layer.provide_merge(rs.layer_json))
+        .pipe(layer.provide_merge(layer.succeed(HttpClient, http_client.make(echo))))
+    )
+    client = yield from rpc_client.make(EchoGroup, layer=protocol)
+    calls = [
+        client.echo({"value": value}).with_span(f"caller of {value}", root=True)
+        for value in ("first", "second", "third")
+    ]
+    results = yield from (
+        fx.all(calls, concurrency="unbounded").with_tracer(Tracer.make(record)).fork()
+    )
+    yield from testing.adjust("5 millis")
+    assert list((yield from results.join())) == ["first", "second", "third"]
+    assert len(requests) == 1
+
+    rpc_spans = [span for span in spans if span.name == "Echo" and span.kind == "client"]
+    assert len(rpc_spans) == 3
+    [batch] = [span for span in spans if span.name == "RpcClient.batch"]
+    assert batch.parent is None
+    assert batch.attributes["batchSize"] == 3
+    assert batch.trace_id not in [span.trace_id for span in rpc_spans]
+
+    def key(span: Any) -> tuple[str, str, bool]:
+        return (span.trace_id, span.span_id, span.sampled)
+
+    assert sorted(key(link.span) for link in batch.links) == sorted(map(key, rpc_spans))
+    [http] = [span for span in spans if span.attributes.get("http.request.method") == "POST"]
+    assert http.parent is batch
+    traceparent = f"00-{batch.trace_id}-{http.span_id}-01"
+    assert requests[0].headers["traceparent"] == traceparent
+
+
 class EchoEncodeGate(Reference[Effect[None]], key="RpcClientTest/EchoEncodeGate"):
     """Runs while the client encodes an Echo payload, so a test can hold it."""
 

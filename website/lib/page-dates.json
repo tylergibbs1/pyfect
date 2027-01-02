@@ -36,8 +36,8 @@
     "sha256": "ebec4c0842bb18a377860e7d08882d231e5af7c490b009907c96b34327e6c4f7"
   },
   "atoms": {
-    "date": "2027-01-01",
-    "sha256": "ce7905e644c83367c912d6f46c58ac5a27c8f720740ace9dc2b309ca0d48181c"
+    "date": "2027-01-02",
+    "sha256": "240aaf6237b53b7b932c6b324d0ec144623bc22dd8f224d61d9a0fc6e01c3cb1"
   },
   "batching": {
     "date": "2026-11-25",
@@ -192,8 +192,8 @@
     "sha256": "67d917fec3f13123c594232a4e534e14b694d3e7cafa51b6070e17d0b16b693a"
   },
   "rpc": {
-    "date": "2027-01-01",
-    "sha256": "aabb57aeb4411c6216df5946ddd4b1cee4448f5e4b08622d60bceaad71456d9c"
+    "date": "2027-01-02",
+    "sha256": "0507dafe24088e0891e804f7567f777a99d47290c39a30f07f3eb41e659f6aee"
   },
   "schedules": {
     "date": "2027-01-01",

@@ -1,9 +1,9 @@
 """A message over a serialization's size limit fails the call it belongs to, and the other calls
 of its connection go on (Effect-TS/effect#11685).
 
-Effect refuses such a message where it is written, by the writer's own limit. That would break a
-program that raised only its reader's limit, which is all a large message needs, so pyfect's
-reader passes the message over and fails the call it names; the bytes on the wire are the same.
+As in Effect, SchemaBinary refuses such a message where it is written. A peer with another limit
+may still send one: Effect then ends the connection, while pyfect's reader passes the message over
+and fails the call it names.
 """
 
 # pyright: reportUnknownLambdaType=false, reportUnknownMemberType=false
@@ -139,6 +139,11 @@ def _ws(server: Layer[Any, Any, Any]) -> tuple[Layer[Any, Any, Any], Layer[Any, 
 TRANSPORTS = {"tcp": _tcp, "ws": _ws, "http": _http}
 
 
+def _refused_by_its_writer(name: str, writer: Limit) -> bool:
+    """SchemaBinary limits what a side writes too, ndjson only what it reads."""
+    return name == "SchemaBinary" and writer == LIMIT
+
+
 def _connected(
     transport: Transport,
     server: Layer[Any],
@@ -202,14 +207,15 @@ def test_a_frame_over_the_limit_fails_only_its_own_call(
             lambda: effect.succeed(None) if len(ticks) >= 2 else effect.fail("not yet")
         )
         yield from ticked.retry(schedule=schedule.spaced("10 millis"), times=400)
-        if client == LIMIT:
+        never_sent = _refused_by_its_writer(name, server)
+        if client == LIMIT or never_sent:
             replied = yield from _too_large(rpc.big())
-            assert isinstance(replied, RpcClientError)
+            assert isinstance(replied, RpcClientError) != never_sent
             streamed = yield from _too_large(rpc.big_stream().run_drain())
-            assert isinstance(streamed, RpcClientError)
-            # The server is told, so the stream it was sending ends too.
+            assert isinstance(streamed, RpcClientError) != never_sent
+            # The stream that was sending it ends too.
             yield from stream_ended.wait().timeout("5 seconds")
-        if server == LIMIT:
+        if server == LIMIT or _refused_by_its_writer(name, client):
             yield from _too_large(rpc.echo({"text": BIG}))
         assert (yield from rpc.echo({"text": "ok"})) == "ok"
         ticks.clear()
@@ -222,10 +228,9 @@ def test_a_frame_over_the_limit_fails_only_its_own_call(
     )
 
 
-@pytest.mark.parametrize("name", list(FORMATS))
-def test_a_side_may_send_more_than_it_reads(name: str) -> None:
-    """0.7.10 limits only what a side reads, so a server with a small limit answers a client that
-    raised its own with more than the server would read, and the other way round."""
+def test_a_side_may_send_longer_ndjson_lines_than_it_reads() -> None:
+    """A server with a small limit answers a client that raised its own with more than the server
+    would read, and the other way round."""
 
     def big_reply(rpc: Group):
         assert (yield from rpc.big()) == BIG
@@ -234,20 +239,29 @@ def test_a_side_may_send_more_than_it_reads(name: str) -> None:
     def big_request(rpc: Group):
         yield from rpc.echo.discard({"text": BIG})
 
-    format_ = FORMATS[name]
-    _connected("tcp", format_(LIMIT), format_("unbounded"), big_reply)
-    _connected("tcp", format_("unbounded"), format_(LIMIT), big_request)
+    _connected("tcp", _ndjson(LIMIT), _ndjson("unbounded"), big_reply)
+    _connected("tcp", _ndjson("unbounded"), _ndjson(LIMIT), big_request)
 
 
-@pytest.mark.parametrize("name", list(FORMATS))
-@pytest.mark.parametrize("limited", ["server", "client"])
+@pytest.mark.parametrize(
+    ("name", "limited", "too_large"),
+    [
+        ("ndjson", "server", "request"),
+        ("ndjson", "client", "reply"),
+        ("SchemaBinary", "server", "request"),
+        ("SchemaBinary", "client", "reply"),
+        # Refused by the side that writes it.
+        ("SchemaBinary", "client", "request"),
+        ("SchemaBinary", "server", "reply"),
+    ],
+)
 def test_a_message_over_the_limit_fails_only_its_own_call_of_an_http_batch(
-    limited: str, name: str
+    name: str, limited: str, too_large: str
 ) -> None:
     """One POST holds the calls of a batch, and its response their replies."""
 
     def body(rpc: Group):
-        big = rpc.echo({"text": BIG}) if limited == "server" else rpc.big()
+        big = rpc.echo({"text": BIG}) if too_large == "request" else rpc.big()
         around = [rpc.echo({"text": "before"}), big.exit(), rpc.echo({"text": "after"})]
         before, _, after = yield from fx.all(around, concurrency="unbounded")
         assert (before, after) == ("before", "after")
@@ -259,9 +273,16 @@ def test_a_message_over_the_limit_fails_only_its_own_call_of_an_http_batch(
     _connected("http", format_("server"), format_("client"), body)
 
 
-@pytest.mark.parametrize("name", list(FORMATS))
-def test_a_stream_chunk_over_the_limit_of_an_http_client_ends_the_stream_on_the_server(
-    name: str,
+@pytest.mark.parametrize(
+    ("name", "server", "client"),
+    [
+        ("ndjson", "unbounded", LIMIT),
+        ("SchemaBinary", "unbounded", LIMIT),
+        ("SchemaBinary", LIMIT, "unbounded"),
+    ],
+)
+def test_a_stream_chunk_over_the_limit_over_http_ends_the_stream_on_the_server(
+    name: str, server: Limit, client: Limit
 ) -> None:
     stream_ended = fx.Deferred[None]()
 
@@ -270,13 +291,13 @@ def test_a_stream_chunk_over_the_limit_of_an_http_client_ends_the_stream_on_the_
         yield from stream_ended.wait().timeout("5 seconds")
 
     ended = stream_ended.succeed(None).as_void()
-    _connected("http", FORMATS[name]("unbounded"), FORMATS[name](LIMIT), body, ended)
+    _connected("http", FORMATS[name](server), FORMATS[name](client), body, ended)
 
 
 @pytest.mark.parametrize("name", list(FORMATS))
 def test_a_request_over_the_limit_of_a_stdio_server_is_answered_on_its_own(name: str) -> None:
     """A defect, as was sent, would have failed every call of the client."""
-    serialization = SERIALIZATIONS[name]()
+    serialization = SERIALIZATIONS[name]("unbounded")
     output: list[bytes] = []
 
     def write(data: str | bytes) -> Effect[None]:
@@ -308,9 +329,9 @@ def test_a_request_over_the_limit_of_a_stdio_server_is_answered_on_its_own(name:
 
 # --- one receiver ----------------------------------------------------------------------
 
-SERIALIZATIONS: dict[str, Callable[[], rs.RpcSerializationService]] = {
-    "SchemaBinary": lambda: rs.make_schema_binary(max_frame_size=LIMIT),
-    "ndjson": lambda: rs.make_ndjson(max_buffer_size=LIMIT),
+SERIALIZATIONS: dict[str, Callable[[Limit], rs.RpcSerializationService]] = {
+    "SchemaBinary": lambda limit: rs.make_schema_binary(max_frame_size=limit),
+    "ndjson": lambda limit: rs.make_ndjson(max_buffer_size=limit),
 }
 
 
@@ -329,7 +350,7 @@ def _text(serialization: rs.RpcSerializationService, text: str) -> Any:
 def test_what_is_too_large_is_named_in_its_place_however_the_data_is_split(
     step: int, name: str
 ) -> None:
-    serialization = SERIALIZATIONS[name]()
+    serialization = SERIALIZATIONS[name]("unbounded")
     big = _text(serialization, BIG)
     small = _text(serialization, "ok")
     data = _encoded(
@@ -341,7 +362,7 @@ def test_what_is_too_large_is_named_in_its_place_however_the_data_is_split(
         {"_tag": "Exit", "requestId": "10", "exit": big},
         {"_tag": "Ping"},
     )
-    receiver = Receiver(serialization)
+    receiver = Receiver(SERIALIZATIONS[name](LIMIT))
     received = [
         item for at in range(0, len(data), step) for item in receiver.receive(data[at : at + step])
     ]
@@ -360,9 +381,8 @@ def test_what_is_too_large_is_named_in_its_place_however_the_data_is_split(
 def test_a_frame_over_the_limit_that_names_no_request_is_reported_with_the_frame_before_it() -> (
     None
 ):
-    """rejects an oversized frame header read together with a complete frame"""
-    serialization = rs.make_schema_binary(max_frame_size=32)
-    receiver = Receiver(serialization)
+    serialization = rs.make_schema_binary()
+    receiver = Receiver(rs.make_schema_binary(max_frame_size=32))
     defect = {"_tag": "Defect", "defect": _text(serialization, BIG)}
     ping, lost = receiver.receive(_encoded(serialization, {"_tag": "Ping"}, defect))
     # The peer may send nothing more, so this cannot wait for the next read.
@@ -443,7 +463,7 @@ def test_the_server_ends_a_connection_whose_frames_it_can_no_longer_read() -> No
 
 @pytest.mark.parametrize("name", list(SERIALIZATIONS))
 def test_a_client_reconnects_after_a_frame_over_the_limit_that_names_no_request(name: str) -> None:
-    serialization = SERIALIZATIONS[name]()
+    serialization = SERIALIZATIONS[name](LIMIT)
     defect = {"_tag": "Defect", "defect": _text(serialization, BIG)}
     opened: list[Queue[bytes]] = []
 
@@ -481,7 +501,7 @@ def test_a_client_reconnects_after_a_frame_over_the_limit_that_names_no_request(
         )
         lost = yield from client.echo({"text": "lost"}).fork()
         yield from requested.take()
-        yield from opened[0].offer(_encoded(serialization, defect))
+        yield from opened[0].offer(_encoded(SERIALIZATIONS[name]("unbounded"), defect))
         yield from _too_large(lost.join())
         assert closes == [1009]
         yield from clock.sleep("50 millis")

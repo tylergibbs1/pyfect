@@ -27,11 +27,18 @@ from pyfect.context import Tag
 from pyfect.encoding import schema_binary
 from pyfect.encoding.schema_binary._parser import envelope_parser
 from pyfect.encoding.schema_binary._passed_over import PassedOver
+from pyfect.encoding.schema_binary._wire import is_frame_too_large
 from pyfect.errors import TaggedError
 from pyfect.layer import Layer
 from pyfect.layer import succeed as layer_succeed
 from pyfect.rpc._encoded_schema import EncodedSchema
-from pyfect.rpc._json_rpc import Batches, decode_json_rpc, encode_json_rpc
+from pyfect.rpc._json_rpc import (
+    Batches,
+    JsonRpcFrame,
+    decode_json_rpc,
+    encode_json_rpc,
+    in_one_array,
+)
 from pyfect.rpc._received import TooLarge, Undecodable
 from pyfect.rpc.message import RequestId, is_request_id
 
@@ -49,21 +56,19 @@ class Parser(Protocol):
     def encode(self, response: object, /) -> Frame | None: ...
 
 
-type OnDecodeError = Callable[[NdjsonDecodeError], None]
-"""Receives each malformed NDJSON line instead of ``decode`` raising."""
+type OnDecodeError = Callable[[NdjsonDecodeError | MaxBufferSizeExceeded], None]
+"""Receives what is wrong with each line or message a parser refuses, instead of ``decode``
+raising."""
 
 
 @dataclass(frozen=True, slots=True)
 class _ParserOptions:
     on_decode_error: OnDecodeError | None = None
-    """Receives malformed lines and invalid JSON-RPC messages, instead of raising or skipping
+    """Receives refused lines and invalid JSON-RPC messages, instead of raising or skipping
     them."""
     in_place: bool = False
     """What a parser cannot read is a ``TooLarge`` or an ``Undecodable`` in its place among the
     messages where the format allows it, instead of raising."""
-    on_too_large: Callable[[MaxBufferSizeExceeded], None] | None = None
-    """Receives the error of an NDJSON line over the limit that names no request. The rest of the
-    line is passed over and the lines around it still decode, instead of raising."""
 
 
 class _Framed:
@@ -123,10 +128,10 @@ class RpcSerializationService:
     def make_unsafe(self, *, on_decode_error: OnDecodeError | None = None) -> Parser:
         """A new parser, holding the state of one connection (a partly
         received frame, say). Its ``decode`` raises on malformed data, or
-        ``MaxBufferSizeExceeded`` when a framed format holds more than its
-        buffer limit of an unfinished message. With ``on_decode_error``, the
-        NDJSON formats hand it each malformed line instead, so the lines
-        around it still decode, and the JSON-RPC formats each value that is not a
+        ``MaxBufferSizeExceeded`` when a message is over a framed format's
+        limit. With ``on_decode_error``, the NDJSON formats hand it each line
+        that is not JSON, not UTF-8 or too long instead, so the lines around
+        it still decode, and the JSON-RPC formats each value that is not a
         message (``JsonRpcDecodeError``); other formats and failures still raise."""
         return self._parser(_ParserOptions(on_decode_error))
 
@@ -149,9 +154,9 @@ class RpcSerialization(Tag[RpcSerializationService], key="effect/rpc/RpcSerializ
 
 @dataclass(eq=False)
 class MaxBufferSizeExceeded(TaggedError):
-    """A message is larger than its reader's limit: an ndjson line of more than
-    ``max_buffer_size`` characters, or a SchemaBinary frame of more than ``max_frame_size``
-    bytes."""
+    """A message is over a size limit: an ndjson line read of more than ``max_buffer_size``
+    bytes (characters, when it arrives as text), or a SchemaBinary frame read or written of more
+    than ``max_frame_size`` bytes."""
 
     max_buffer_size: int
 
@@ -162,7 +167,7 @@ class MaxBufferSizeExceeded(TaggedError):
 
 @dataclass(eq=False)
 class NdjsonDecodeError(TaggedError):
-    """A line of an ndjson stream is not JSON."""
+    """A line of an ndjson stream is not JSON, or not UTF-8."""
 
     cause: object
 
@@ -174,12 +179,9 @@ class JsonRpcDecodeError(NdjsonDecodeError):
     kind of ``NdjsonDecodeError`` so that an ``OnDecodeError`` receives it."""
 
     cause: object = None
-
-
-def _report_invalid(on_decode_error: OnDecodeError | None) -> Callable[[], None] | None:
-    if on_decode_error is None:
-        return None
-    return lambda: on_decode_error(JsonRpcDecodeError())
+    invalid_entries: int = 0
+    """How many entries of a batch without requests are no messages: each is answered. In a batch
+    with requests they are answered along with those, and are no error."""
 
 
 type MaxBufferSize = int | Literal["unbounded"]
@@ -215,58 +217,80 @@ json = RpcSerializationService(
 """One JSON value per frame; a list of messages is one array."""
 
 
+_BYTE_ORDER_MARK = "\ufeff"
+
+
 class _NdjsonParser:
-    """Lines of JSON across frames. The unfinished line is kept as pieces with its length,
-    and each arriving frame is searched once, so a line trickled in small frames costs linear
-    time (Effect's parser searches its whole buffer again for every frame)."""
+    """Lines of JSON across frames. The unfinished line is kept as pieces with its size, and each
+    arriving frame is searched once, so a line trickled in small frames costs linear time
+    (Effect's parser copies the line for every frame). Frames are split before they are decoded,
+    as no multibyte character holds a newline byte, so invalid UTF-8 costs only its own line."""
 
     __slots__ = (
         "_decoder",
         "_in_place",
         "_max",
         "_on_decode_error",
-        "_on_too_large",
         "_passing",
         "_pending",
-        "_pending_length",
+        "_size",
     )
 
     def __init__(self, max_buffer_size: MaxBufferSize, options: _ParserOptions) -> None:
         self._max = max_buffer_size
         self._on_decode_error = options.on_decode_error
-        self._on_too_large = options.on_too_large
         self._in_place = options.in_place
         self._passing = False
         self._pending: list[str] = []
-        self._pending_length = 0
-        self._decoder = text_decoder()
+        self._size = 0
+        self._decoder = text_decoder(fatal=True, ignore_bom=True)
 
-    def _exceeded(self, size: int) -> bool:
-        return isinstance(self._max, int) and size > self._max
+    def decode(self, data: Frame, /) -> list[object]:
+        return self._read(data, "\n") if isinstance(data, str) else self._read(data, b"\n")
 
-    def _drop_pending(self) -> None:
+    def _read[F: (bytes, str)](self, data: F, newline: F) -> list[object]:
+        items: list[object] = []
+        start = 0
+        while start < len(data):
+            end = data.find(newline, start)
+            complete = end != -1
+            if not complete:
+                end = len(data)
+            if self._passing:
+                self._passing = not complete
+            else:
+                self._take(data[start:end], items, complete=complete)
+            start = end + 1
+        return items
+
+    def _take(self, piece: Frame, items: list[object], *, complete: bool) -> None:
+        self._size += len(piece)
+        if isinstance(self._max, int) and self._size > self._max:
+            self._too_large(piece, items, MaxBufferSizeExceeded(self._max), complete=complete)
+            return
+        try:
+            text = self._text(piece, complete=complete)
+        except UnicodeDecodeError as cause:
+            self._give_up(complete=complete)
+            self._report(NdjsonDecodeError(cause), cause)
+            return
+        if not complete:
+            if text:
+                self._pending.append(text)
+            return
+        line = "".join((*self._pending, text)) if self._pending else text
         self._pending = []
-        self._pending_length = 0
+        self._size = 0
+        self._parse(line, items)
 
-    def _reset(self) -> None:
-        """Forgets the connection's partial input, including a character split across frames,
-        so the data after a failed decode starts clean."""
-        self._drop_pending()
-        self._decoder.reset()
-
-    def _too_large(self, items: list[object]) -> None:
-        """Adds what the line over the limit is for. When its start does not say, the line is
-        reported, or else fails the decode."""
-        error = MaxBufferSizeExceeded(cast("int", self._max))
-        named = _named("".join(self._pending), error) if self._in_place else None
-        if named is not None:
-            items.append(named)
-        elif self._on_too_large is not None:
-            self._on_too_large(error)
-        else:
-            self._reset()
-            raise error
-        self._drop_pending()
+    def _text(self, piece: Frame, *, complete: bool) -> str:
+        if isinstance(piece, str):
+            # Text cannot complete a character split across byte frames.
+            return piece if self._size == len(piece) else self._decoder.decode(b"", True) + piece
+        if complete and self._size == len(piece):
+            return piece.decode().removeprefix(_BYTE_ORDER_MARK)
+        text = self._decoder.decode(piece, complete)
+        return text if self._pending else text.removeprefix(_BYTE_ORDER_MARK)
 
     def _parse(self, line: str, items: list[object]) -> None:
         line = line.removesuffix("\r")
@@ -275,48 +299,39 @@ class _NdjsonParser:
         try:
             items.append(parse(line))
         except ValueError as cause:
-            if not line.strip(" \t"):
-                return
-            error = NdjsonDecodeError(cause)
-            if self._on_decode_error is None:
-                self._reset()
-                raise error from cause
-            self._on_decode_error(error)
+            if line.strip(" \t"):
+                self._report(NdjsonDecodeError(cause), cause)
 
-    def decode(self, data: Frame, /) -> list[object]:
-        text = data if isinstance(data, str) else self._decoder.decode(data)
-        items: list[object] = []
-        position = 0
-        newline = text.find("\n")
-        if self._passing:
-            if newline == -1:
-                return items
-            self._passing = False
-            position = newline + 1
-            newline = text.find("\n", position)
-        while newline != -1:
-            if self._exceeded(self._pending_length + newline - position):
-                self._pending.append(text[position:newline])
-                self._too_large(items)
-                position = newline + 1
-                newline = text.find("\n", position)
-                continue
-            if self._pending:
-                self._pending.append(text[position:newline])
-                line = "".join(self._pending)
-                self._drop_pending()
-            else:
-                line = text[position:newline]
-            self._parse(line, items)
-            position = newline + 1
-            newline = text.find("\n", position)
-        if position < len(text):
-            self._pending.append(text[position:])
-            self._pending_length += len(text) - position
-            if self._exceeded(self._pending_length):
-                self._too_large(items)
-                self._passing = True
-        return items
+    def _too_large(
+        self, piece: Frame, items: list[object], error: MaxBufferSizeExceeded, *, complete: bool
+    ) -> None:
+        """Only the request the line is for fails, when its start says which."""
+        named = _named(self._start_of_line(piece), error) if self._in_place else None
+        self._give_up(complete=complete)
+        if named is None:
+            self._report(error, None)
+        else:
+            items.append(named)
+
+    def _start_of_line(self, piece: Frame) -> str:
+        if not isinstance(piece, str):
+            undecoded, _ = self._decoder.getstate()
+            piece = (undecoded + piece).decode("utf-8", "replace")
+        return "".join((*self._pending, piece))
+
+    def _give_up(self, *, complete: bool) -> None:
+        """Forgets the current line, and passes over the rest of it."""
+        self._passing = not complete
+        self._pending = []
+        self._size = 0
+        self._decoder.reset()
+
+    def _report(
+        self, error: NdjsonDecodeError | MaxBufferSizeExceeded, cause: Exception | None
+    ) -> None:
+        if self._on_decode_error is None:
+            raise error from cause
+        self._on_decode_error(error)
 
     def encode(self, response: object, /) -> Frame | None:
         if isinstance(response, list):
@@ -344,10 +359,12 @@ def make_ndjson(
     *, max_buffer_size: MaxBufferSize = DEFAULT_MAX_BUFFER_SIZE
 ) -> RpcSerializationService:
     """One JSON value per line. A line longer than ``max_buffer_size``
-    characters (16 MiB by default; ``"unbounded"`` for no limit) fails the
-    decode with ``MaxBufferSizeExceeded`` (a client or server fails only the
-    call the line is for, and reads on); a line that is not JSON with
-    ``NdjsonDecodeError``. Blank lines are skipped."""
+    bytes, or characters when it arrives as text (16 MiB by default;
+    ``"unbounded"`` for no limit) fails the decode with
+    ``MaxBufferSizeExceeded`` (a client or server fails only the call the
+    line is for, and reads on); a line that is not JSON or not UTF-8 with
+    ``NdjsonDecodeError``. Either way the next line decodes. Blank lines
+    are skipped."""
     return RpcSerializationService(
         make_unsafe=_Framed(lambda options: _NdjsonParser(max_buffer_size, options)),
         content_type="application/x-ndjson",
@@ -359,29 +376,60 @@ def make_ndjson(
 ndjson = make_ndjson()
 
 
-class _JsonRpcParser:
-    __slots__ = ("_batches", "_control_messages", "_on_invalid", "_strict")
+class _JsonRpcMessages:
+    """The messages in the JSON values of one connection, and the other way round."""
 
-    def __init__(
-        self, control_messages: bool, strict: bool, on_decode_error: OnDecodeError | None
-    ) -> None:
+    __slots__ = ("_batches", "_control_messages", "_in_place", "_on_decode_error", "_strict")
+
+    def __init__(self, control_messages: bool, strict: bool, options: _ParserOptions) -> None:
         self._batches: Batches = {}
         self._control_messages = control_messages
         self._strict = strict
-        self._on_invalid = _report_invalid(on_decode_error)
+        self._on_decode_error = options.on_decode_error
+        self._in_place = options.in_place
 
-    def decode(self, data: Frame, /) -> list[object]:
-        return decode_json_rpc(
-            parse(_text(data)),
+    def read(self, value: object) -> list[object]:
+        """Without a handler, a strict reader refuses what is no message, and another one skips
+        what is no object."""
+        refused: list[object] = []
+
+        def refuse(invalid_entries: int) -> None:
+            error = JsonRpcDecodeError(invalid_entries=invalid_entries)
+            if self._on_decode_error is not None:
+                self._on_decode_error(error)
+            elif self._in_place:
+                refused.append(Undecodable(error, is_last=False))
+            else:
+                raise error
+
+        refuses = self._strict or self._on_decode_error is not None
+        messages = decode_json_rpc(
+            value,
             self._batches,
             control_messages=self._control_messages,
             strict=self._strict,
-            on_invalid=self._on_invalid,
+            refuse=refuse if refuses else None,
         )
+        return refused + messages
+
+    def write(self, response: object) -> list[JsonRpcFrame]:
+        return encode_json_rpc(response, self._batches, strict=self._strict)
+
+
+class _JsonRpcParser:
+    __slots__ = ("_messages",)
+
+    def __init__(self, messages: _JsonRpcMessages) -> None:
+        self._messages = messages
+
+    def decode(self, data: Frame, /) -> list[object]:
+        return self._messages.read(parse(_text(data)))
 
     def encode(self, response: object, /) -> Frame | None:
-        encoded = encode_json_rpc(response, self._batches, strict=self._strict)
-        return None if encoded is None else stringify(encoded)
+        frames = self._messages.write(response)
+        if not frames:
+            return None
+        return stringify(frames[0] if len(frames) == 1 else in_one_array(frames))
 
 
 def json_rpc(
@@ -398,10 +446,11 @@ def json_rpc(
     with an integer ``code`` and a string ``message`` (plus ``data``), else ``-32603 Internal
     error``, and control messages and stream chunks are not written (stream RPCs are not
     supported). Decoding ignores Effect's extensions: headers, trace fields, discard flags,
-    chunks and encoded causes."""
+    chunks and encoded causes. It refuses a message without ``"jsonrpc": "2.0"`` or whose
+    ``id`` is not a string or a number with ``JsonRpcDecodeError``."""
     return RpcSerializationService(
         make_unsafe=_Framed(
-            lambda options: _JsonRpcParser(control_messages, strict, options.on_decode_error)
+            lambda options: _JsonRpcParser(_JsonRpcMessages(control_messages, strict, options))
         ),
         content_type=content_type,
         includes_framing=False,
@@ -411,40 +460,20 @@ def json_rpc(
 
 
 class _NdJsonRpcParser:
-    __slots__ = ("_batches", "_control_messages", "_on_invalid", "_parser", "_strict")
+    __slots__ = ("_lines", "_messages")
 
-    def __init__(
-        self,
-        max_buffer_size: MaxBufferSize,
-        control_messages: bool,
-        strict: bool,
-        options: _ParserOptions,
-    ) -> None:
-        # Not in place: a JSON-RPC line over the limit does not start with its request's id.
-        self._parser = _NdjsonParser(max_buffer_size, replace(options, in_place=False))
-        self._batches: Batches = {}
-        self._control_messages = control_messages
-        self._strict = strict
-        self._on_invalid = _report_invalid(options.on_decode_error)
+    def __init__(self, lines: _NdjsonParser, messages: _JsonRpcMessages) -> None:
+        self._lines = lines
+        self._messages = messages
 
     def decode(self, data: Frame, /) -> list[object]:
-        frames = self._parser.decode(data)
-        messages: list[object] = []
-        for frame in frames:
-            messages.extend(
-                decode_json_rpc(
-                    frame,
-                    self._batches,
-                    control_messages=self._control_messages,
-                    strict=self._strict,
-                    on_invalid=self._on_invalid,
-                )
-            )
-        return messages
+        return [
+            message for value in self._lines.decode(data) for message in self._messages.read(value)
+        ]
 
     def encode(self, response: object, /) -> Frame | None:
-        encoded = encode_json_rpc(response, self._batches, strict=self._strict)
-        return None if encoded is None else self._parser.encode(encoded)
+        """Each batch response keeps to one line."""
+        return self._lines.encode(self._messages.write(response))
 
 
 def nd_json_rpc(
@@ -458,7 +487,11 @@ def nd_json_rpc(
     ``json_rpc``)."""
     return RpcSerializationService(
         make_unsafe=_Framed(
-            lambda options: _NdJsonRpcParser(max_buffer_size, control_messages, strict, options)
+            lambda options: _NdJsonRpcParser(
+                # Not in place: a JSON-RPC line over the limit does not start with its request's id.
+                _NdjsonParser(max_buffer_size, replace(options, in_place=False)),
+                _JsonRpcMessages(control_messages, strict, options),
+            )
         ),
         content_type=content_type,
         includes_framing=True,
@@ -485,11 +518,28 @@ class _SchemaBinaryParser:
         self._reader = envelope_parser(
             EncodedSchema, max_frame_size, _REQUEST_ID_FIELDS if options.in_place else None
         )
-        self._writer = schema_binary.encoder(EncodedSchema, fingerprint=True)
+        self._writer = schema_binary.encoder(
+            EncodedSchema, fingerprint=True, max_frame_size=max_frame_size
+        )
 
     def decode(self, data: Frame, /) -> list[object]:
         chunk = text_encode(data) if isinstance(data, str) else data
-        return self._received(chunk) if self._in_place else self._reader.feed_sync(chunk)
+        if self._in_place:
+            return self._received(chunk)
+        items = self._limited(lambda: self._reader.feed_sync(chunk))
+        if self._reader.stashed is not None:
+            # Raised now: the peer may send nothing more.
+            self._limited(lambda: self._reader.feed_sync(b""))
+        return items
+
+    def _limited[A](self, run: Callable[[], A]) -> A:
+        """A frame over the limit raises NDJSON's error, so that transports handle both alike."""
+        try:
+            return run()
+        except S.SchemaError as error:
+            if is_frame_too_large(error.issue):
+                raise self._exceeded() from None
+            raise
 
     def _received(self, chunk: bytes) -> list[object]:
         reader = self._reader
@@ -523,9 +573,9 @@ class _SchemaBinaryParser:
 
     def encode(self, response: object, /) -> Frame | None:
         if not isinstance(response, list):
-            return self._writer.encode(response)
+            return self._limited(lambda: self._writer.encode(response))
         messages = cast("list[object]", response)
-        return self._writer.encode_many(messages) if messages else None
+        return self._limited(lambda: self._writer.encode_many(messages)) if messages else None
 
 
 def make_schema_binary(
@@ -535,9 +585,10 @@ def make_schema_binary(
     max_expanded_size: int | None = schema_binary.DEFAULT_MAX_EXPANDED_SIZE,
 ) -> RpcSerializationService:
     """``encoding.schema_binary`` over RPC, with Effect's wire format.
-    ``max_frame_size`` limits a frame a parser buffers (a client or server fails the call a
-    larger one is for, and reads on), and ``max_expanded_size`` the values one payload's
-    back-references name when its schema has checks (``schema_binary.to_codec``).
+    ``max_frame_size`` limits a frame read or written: a larger one fails the call it is for with
+    ``MaxBufferSizeExceeded``, and the connection goes on. ``max_expanded_size`` limits the
+    values one payload's back-references name when its schema has checks
+    (``schema_binary.to_codec``).
     Values are written in the default mode, whose schemas can evolve compatibly; with
     ``fingerprint_payloads`` they also carry their layout hash, and a peer with
     a different layout fails."""

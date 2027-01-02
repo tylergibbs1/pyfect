@@ -40,7 +40,7 @@ def _request(id: object, tag: object, **rest: object) -> dict[str, Any]:
     return {"_tag": "Request", "id": id, "tag": tag, "payload": None, "headers": [], **rest}
 
 
-def _assert_max_buffer(parser: rs.Parser, data: str, size: int) -> None:
+def _assert_max_buffer(parser: rs.Parser, data: rs.Frame, size: int) -> None:
     with pytest.raises(rs.MaxBufferSizeExceeded) as raised:
         parser.decode(data)
     assert raised.value.max_buffer_size == size
@@ -65,11 +65,23 @@ def test_cause_roundtrips(serialization: rs.RpcSerializationService, cause: list
 @pytest.mark.parametrize(
     "serialization", [rs.json_rpc(), rs.nd_json_rpc()], ids=["jsonRpc", "ndJsonRpc"]
 )
-def test_preserves_a_protocol_defect(serialization: rs.RpcSerializationService) -> None:
-    """RpcSerialization / {name} cause roundtrips / preserves a protocol defect"""
+def test_encodes_a_protocol_defect_as_an_internal_error_without_a_request_id(
+    serialization: rs.RpcSerializationService,
+) -> None:
+    """RpcSerialization / {name} cause roundtrips / encodes a protocol defect as an internal error without a request id"""  # noqa: E501
     response = {"_tag": "Defect", "defect": {"message": "protocol failed"}}
     encoded = serialization.make_unsafe().encode(response)
-    assert encoded is not None
+    assert isinstance(encoded, str)
+    assert json.loads(encoded) == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {
+            "_tag": "Defect",
+            "code": -32603,
+            "message": "Internal error",
+            "data": {"message": "protocol failed"},
+        },
+    }
     assert serialization.make_unsafe().decode(encoded) == [response]
 
 
@@ -508,16 +520,23 @@ def test_schema_binary_defaults_max_frame_size_to_16_mib() -> None:
     """RpcSerialization / SchemaBinary / defaults maxFrameSize to 16 MiB"""
     service = rs.make_schema_binary()
     assert service.make_unsafe().decode(_uvarint(16 * 1024 * 1024)) == []
-    with pytest.raises(S.SchemaError, match="frame within maxFrameSize"):
-        service.make_unsafe().decode(_uvarint(16 * 1024 * 1024 + 1))
+    _assert_max_buffer(service.make_unsafe(), _uvarint(16 * 1024 * 1024 + 1), 16 * 1024 * 1024)
 
 
 def test_layer_schema_binary_overrides_max_frame_size() -> None:
     """RpcSerialization / SchemaBinary / layerSchemaBinary overrides maxFrameSize"""
     service = rs.make_schema_binary(max_frame_size=4)
     assert service.make_unsafe().decode(_uvarint(4)) == []
-    with pytest.raises(S.SchemaError, match="frame within maxFrameSize"):
-        service.make_unsafe().decode(_uvarint(5))
+    _assert_max_buffer(service.make_unsafe(), _uvarint(5), 4)
+
+
+def test_schema_binary_rejects_an_oversized_frame_header_read_with_a_complete_frame() -> None:
+    """RpcSerialization / SchemaBinary / rejects an oversized frame header read together with a complete frame"""  # noqa: E501
+    parser = rs.make_schema_binary(max_frame_size=32).make_unsafe()
+    ping = parser.encode({"_tag": "Ping"})
+    assert isinstance(ping, bytes)
+    # The peer may send nothing more, so this cannot wait for the next read.
+    _assert_max_buffer(parser, ping + _uvarint(33), 32)
 
 
 def test_layer_schema_binary_allows_an_unbounded_max_frame_size() -> None:
@@ -711,7 +730,7 @@ def test_ndjson_reports_a_malformed_frame_and_decodes_the_frames_around_it() -> 
     """With ``on_decode_error``, a malformed line goes to the handler and the lines before and
     after it in the same data still decode (Effect #10579's ``onDecodeError``)."""
     for serialization in (rs.ndjson, rs.nd_json_rpc(control_messages=False)):
-        errors: list[rs.NdjsonDecodeError] = []
+        errors: list[Exception] = []
         parser = serialization.make_unsafe(on_decode_error=errors.append)
         decoded = parser.decode(
             '{"jsonrpc":"2.0","id":1,"method":"a"}\n{\n{"jsonrpc":"2.0","id":2,'
@@ -725,3 +744,221 @@ def test_ndjson_reports_a_malformed_frame_and_decodes_the_frames_around_it() -> 
     )
     with pytest.raises(ValueError):
         custom.make_unsafe(on_decode_error=errors.append).decode("{")
+
+
+def test_ndjson_rejects_invalid_utf_8_across_chunk_boundaries() -> None:
+    """RpcSerialization / ndjson rejects invalid UTF-8 across chunk boundaries and recovers at the next newline"""  # noqa: E501
+    errors: list[Exception] = []
+    parser = rs.make_ndjson().make_unsafe(on_decode_error=errors.append)
+    # An invalid two-byte sequence, split between the chunks.
+    first = parser.decode(b'{"text":"\xc3')
+    second = parser.decode(b'\x28"}\n{"ok":2}\n')
+    assert first + second == [{"ok": 2}]
+    assert [type(error) for error in errors] == [rs.NdjsonDecodeError]
+
+    # Text cannot complete a character that was split across byte chunks.
+    parser.decode(b"\xc3")
+    assert parser.decode('\n{"ok":3}\n') == [{"ok": 3}]
+    assert len(errors) == 2
+
+
+def test_ndjson_reports_a_line_over_max_buffer_size_once() -> None:
+    """RpcSerialization / ndjson reports a line over maxBufferSize once and decodes the next line"""
+    errors: list[Exception] = []
+    parser = rs.make_ndjson(max_buffer_size=32).make_unsafe(on_decode_error=errors.append)
+    assert parser.decode(b'{"a":"' + b"x" * 40) == []
+    assert parser.decode(b"y" * 40) == []
+    assert parser.decode(b'z"}\n{"ok":1}\n') == [{"ok": 1}]
+    assert len(errors) == 1
+
+    mixed = b'{"ok":2}\n{"a":"' + b"z" * 40 + b'"}\n{"ok":3}\n'
+    assert parser.decode(mixed) == [{"ok": 2}, {"ok": 3}]
+    assert [type(error) for error in errors] == [rs.MaxBufferSizeExceeded] * 2
+
+
+def test_ndjson_reads_on_after_raising() -> None:
+    """(pyfect) The rest of a refused line is passed over, not read as a line of its own."""
+    parser = rs.make_ndjson(max_buffer_size=8).make_unsafe()
+    _assert_max_buffer(parser, b"[1,1,1,1,", 8)
+    assert parser.decode(b"2]\n[3]\n") == [[3]]
+    with pytest.raises(rs.NdjsonDecodeError) as raised:
+        parser.decode(b'"\xff')
+    assert isinstance(raised.value.cause, UnicodeDecodeError)
+    assert parser.decode(b'"\n[4]\n') == [[4]]
+
+
+def test_ndjson_counts_the_bytes_of_a_line_received_as_bytes() -> None:
+    """(pyfect) A limit on characters let a line of emoji take four times its bytes."""
+    line = '"€€"'
+    assert rs.make_ndjson(max_buffer_size=8).make_unsafe().decode(f"{line}\n".encode()) == ["€€"]
+    _assert_max_buffer(rs.make_ndjson(max_buffer_size=7).make_unsafe(), line.encode(), 7)
+    assert rs.make_ndjson(max_buffer_size=4).make_unsafe().decode(f"{line}\n") == ["€€"]
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 100])
+def test_ndjson_ignores_a_byte_order_mark_however_it_is_split(size: int) -> None:
+    """(pyfect) As ``TextDecoder`` does."""
+    parser = rs.make_ndjson().make_unsafe()
+    data = b'\xef\xbb\xbf{"ok":1}\n'
+    decoded = [parser.decode(data[i : i + size]) for i in range(0, len(data), size)]
+    assert [value for values in decoded for value in values] == [{"ok": 1}]
+
+
+# --- strict JSON-RPC 2.0 --------------------------------------------------------------
+
+
+_strict = pytest.mark.parametrize(
+    ("serialization", "delimiter"),
+    [(rs.json_rpc(strict=True), ""), (rs.nd_json_rpc(strict=True), "\n")],
+    ids=["jsonRpc", "ndJsonRpc"],
+)
+
+
+@_strict
+def test_strict_encodes_plain_json_rpc_2_0_messages_and_drops_control_frames(
+    serialization: rs.RpcSerializationService, delimiter: str
+) -> None:
+    """RpcSerialization / strict JSON-RPC 2.0 / %s encodes plain JSON-RPC 2.0 messages and drops control frames"""  # noqa: E501
+    parser = serialization.make_unsafe()
+
+    def encoded(message: dict[str, Any]) -> Any:
+        text = parser.encode(message)
+        assert isinstance(text, str)
+        assert text.endswith(delimiter)
+        return json.loads(text)
+
+    trace = {"traceId": "trace", "spanId": "span", "sampled": True}
+    extras = {"headers": [["x-test", "value"]], **trace}
+    get = _request(1, "users.get", **extras) | {"payload": {"id": 1}}
+    assert encoded(get) == {"jsonrpc": "2.0", "id": 1, "method": "users.get", "params": {"id": 1}}
+    assert encoded(_request(2, "ping")) == {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+    log = _request(3, "notifications/log", discard=True, **extras) | {"payload": {"level": "info"}}
+    assert encoded(log) == {
+        "jsonrpc": "2.0",
+        "method": "notifications/log",
+        "params": {"level": "info"},
+    }
+    assert encoded(_exit_success(2, None)) == {"jsonrpc": "2.0", "id": 2, "result": None}
+
+    def failed(*cause: dict[str, Any]) -> Any:
+        exit_ = {"_tag": "Failure", "cause": list(cause)}
+        return encoded({"_tag": "Exit", "requestId": 3, "exit": exit_})["error"]
+
+    not_found = {"code": -32601, "message": "Method not found", "data": {"method": "x"}}
+    assert failed({"_tag": "Fail", "error": {"_tag": "MethodNotFound", **not_found}}) == not_found
+    bad_params = {"code": -32602, "message": "Bad params"}
+    assert failed({"_tag": "Fail", "error": {"_tag": "InvalidParams", **bad_params}}) == bad_params
+    internal = {"code": -32603, "message": "Internal error"}
+    for cause in (
+        [{"_tag": "Fail", "error": {"_tag": "AppError", "reason": "internal detail"}}],
+        [{"_tag": "Fail", "error": {"code": 1.5, "message": "non-integer code"}}],
+        [{"_tag": "Die", "defect": {"message": "boom"}}],
+        [{"_tag": "Interrupt", "fiberId": 1}],
+        [],
+    ):
+        assert failed(*cause) == internal
+    secret = {"_tag": "Defect", "defect": {"message": "secret defect"}}
+    assert encoded(secret) == {"jsonrpc": "2.0", "id": None, "error": internal}
+
+    for control in (
+        {"_tag": "Ping"},
+        {"_tag": "Pong"},
+        {"_tag": "Ack", "requestId": 1},
+        {"_tag": "Eof"},
+        {"_tag": "Interrupt", "requestId": 1},
+        {"_tag": "Chunk", "requestId": 1, "values": ["a"]},
+    ):
+        assert parser.encode(control) is None
+
+    # Batched responses are emitted as one JSON-RPC array frame.
+    batch = [{"jsonrpc": "2.0", "id": id, "method": "a"} for id in (1, 2)]
+    parser.decode(json.dumps(batch) + delimiter)
+    assert parser.encode(_exit_success(1, 1)) is None
+    both = '[{"jsonrpc":"2.0","id":1,"result":1},{"jsonrpc":"2.0","id":2,"result":2}]'
+    assert parser.encode(_exit_success(2, 2)) == both + delimiter
+
+
+@_strict
+def test_strict_ignores_effect_only_protocol_extensions_when_decoding(
+    serialization: rs.RpcSerializationService, delimiter: str
+) -> None:
+    """RpcSerialization / strict JSON-RPC 2.0 / %s ignores Effect-only protocol extensions when decoding"""  # noqa: E501
+    parser = serialization.make_unsafe()
+
+    def decoded(**message: object) -> list[object]:
+        return parser.decode(json.dumps({"jsonrpc": "2.0", **message}) + delimiter)
+
+    eof = _request("", "@effect/rpc/Eof", isNotification=True)
+    assert decoded(method="@effect/rpc/Eof") == [eof]
+    spoofed = decoded(
+        id=1,
+        method="users.get",
+        headers=[["authorization", "spoofed"]],
+        discard=True,
+        traceId="trace",
+        spanId="span",
+        sampled=True,
+    )
+    assert spoofed == [_request(1, "users.get")]
+    assert decoded(id=2, chunk=True, result=["a"]) == [_exit_success(2, ["a"])]
+    for data, tag in (([{"_tag": "Die", "defect": "x"}], "Cause"), ("x", "Defect")):
+        error = {"_tag": tag, "code": -32000, "message": "err", "data": data}
+        cause = [{"_tag": "Fail", "error": error}]
+        exit_ = {"_tag": "Failure", "cause": cause}
+        assert decoded(id=3, error=error) == [{"_tag": "Exit", "requestId": 3, "exit": exit_}]
+
+
+@_strict
+def test_strict_rejects_messages_without_jsonrpc_2_0_or_with_an_invalid_id(
+    serialization: rs.RpcSerializationService, delimiter: str
+) -> None:
+    """RpcSerialization / strict JSON-RPC 2.0 / %s rejects messages without jsonrpc 2.0 or with an invalid id"""  # noqa: E501
+    errors: list[Exception] = []
+    parser = serialization.make_unsafe(on_decode_error=errors.append)
+    for invalid in (
+        '{"jsonrpc":"1.0","id":1,"method":"ping"}',
+        '{"id":1,"method":"ping"}',
+        '{"jsonrpc":"2.0","id":true,"method":"ping"}',
+    ):
+        assert parser.decode(invalid + delimiter) == []
+    assert [type(error) for error in errors] == [rs.JsonRpcDecodeError] * 3
+
+    parse_error = {"code": -32700, "message": "Parse error"}
+    unnamed = json.dumps({"jsonrpc": "2.0", "id": None, "error": parse_error})
+    exit_ = {"_tag": "Failure", "cause": [{"_tag": "Fail", "error": parse_error}]}
+    assert parser.decode(unnamed + delimiter) == [{"_tag": "Exit", "requestId": "", "exit": exit_}]
+
+    # Invalid batch entries are answered in the batch response instead of being reported.
+    batch = (
+        '[{"jsonrpc":"1.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":"a","method":"ping"},'
+        '{"jsonrpc":"2.0","method":"notify"}]'
+    )
+    notification = _request("", "notify", isNotification=True)
+    assert parser.decode(batch + delimiter) == [_request("a", "ping"), notification]
+    assert len(errors) == 3
+    answer = parser.encode(_exit_success("a", "pong"))
+    assert isinstance(answer, str)
+    invalid_request = {"code": -32600, "message": "Invalid Request"}
+    assert json.loads(answer) == [
+        {"jsonrpc": "2.0", "id": "a", "result": "pong"},
+        {"jsonrpc": "2.0", "id": None, "error": invalid_request},
+    ]
+
+
+@_strict
+def test_strict_throws_for_invalid_messages_without_on_decode_error(
+    serialization: rs.RpcSerializationService, delimiter: str
+) -> None:
+    """RpcSerialization / strict JSON-RPC 2.0 / %s throws for invalid messages without onDecodeError"""  # noqa: E501
+    parser = serialization.make_unsafe()
+    for invalid in ('{"jsonrpc":"1.0","id":1,"method":"ping"}', "42", "[]", "[1]"):
+        with pytest.raises(rs.JsonRpcDecodeError):
+            parser.decode(invalid + delimiter)
+
+
+def test_non_strict_json_rpc_keeps_accepting_messages_without_a_jsonrpc_version() -> None:
+    """RpcSerialization / strict JSON-RPC 2.0 / non-strict jsonRpc keeps accepting messages without a jsonrpc version"""  # noqa: E501
+    errors: list[Exception] = []
+    parser = rs.json_rpc().make_unsafe(on_decode_error=errors.append)
+    assert parser.decode('{"id":1,"method":"ping"}') == [_request(1, "ping")]
+    assert errors == []

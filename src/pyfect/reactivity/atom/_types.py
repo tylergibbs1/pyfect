@@ -72,7 +72,7 @@ class Atom(Generic[A_co]):
         # chain: ``AtomRegistry.has`` checks every serializable atom along it.
         self._initial_value_source: Atom[Any] | None = None
         self.serializable_info: SerializableInfo | None = None
-        self.server_value: Callable[[ServerValueContext], Any] | None = None
+        self.server_value: Callable[[ServerValueContext, Any], Any] | None = None
 
     def __repr__(self) -> str:
         name = "Atom" if self.label is None else f"Atom({self.label[0]!r})"
@@ -144,9 +144,10 @@ class Atom(Generic[A_co]):
 
         return serializable(self, key=key, schema=schema, skip_initial_run=skip_initial_run)
 
-    def with_server_value(self, read: Callable[[ServerValueContext], A_co]) -> Self:
+    def with_server_value(self, read: Callable[[ServerValueContext, Self], A_co]) -> Self:
         """The value ``get_server_value`` reports for this atom: ``read`` gets a
-        ``ServerValueContext``, which reads atoms and holds the ``registry``."""
+        ``ServerValueContext``, which reads atoms and holds the ``registry``, and the atom
+        being read."""
         return self._with(server_value=read)
 
     # --- derived atoms ---------------------------------------------------
