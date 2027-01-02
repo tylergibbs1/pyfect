@@ -77,6 +77,27 @@ def test_a_called_function_atom_runs_when_nobody_observes_it(batched: bool, time
     assert runs == [1]
 
 
+def test_an_observed_atoms_finalizer_runs_when_the_batch_rebuilds_it(timers: FakeTimers):
+    registry = timers.registry()
+    count = atom.make(1)
+    log: list[str] = []
+
+    def read(get: atom.AtomContext) -> int:
+        value = get(count)
+        get.add_finalizer(lambda: log.append(f"end {value}"))
+        log.append(f"start {value}")
+        return value
+
+    registry.mount(atom.make(read))
+
+    def body() -> None:
+        registry.set(count, 2)
+        log.append("written")
+
+    atom.batch(body)
+    assert log == ["start 1", "written", "end 1", "start 2"]
+
+
 def test_a_result_of_a_build_the_batch_outdated_does_not_end_its_rebuild(timers: FakeTimers):
     registry = timers.registry()
     count = atom.make(1)

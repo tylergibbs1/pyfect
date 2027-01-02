@@ -1999,7 +1999,7 @@ def test_stream_empty_produces_no_such_element_error(timers: FakeTimers) -> None
 
 def test_stream_rerun_without_items_produces_no_such_element_error(timers: FakeTimers) -> None:
     """stream rerun without items produces NoSuchElementError"""
-    rows = atom.make[tuple[str, ...]](("Alice",))
+    rows = atom.make(cast("tuple[str, ...]", ("Alice",)))
     names = atom.make(lambda get: stream.from_iterable(get(rows)))
     r = timers.registry()
     cancel = r.mount(names)
@@ -2012,7 +2012,9 @@ def test_stream_rerun_without_items_produces_no_such_element_error(timers: FakeT
     timers.advance(0)
     result = r.get(names)
     assert isinstance(result, Failure)
-    assert async_result.error(result) == fx.Some(NoSuchElementException())
+    error = async_result.error(result)
+    assert error is not None
+    assert isinstance(error.value, NoSuchElementException)
     assert async_result.value(result) == fx.Some("Alice")
     cancel()
 

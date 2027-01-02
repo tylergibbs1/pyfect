@@ -130,16 +130,15 @@ def test_matches_in_scope_however_the_input_is_split(path: tuple[str, ...], ids:
 @testing.effect
 def test_attributes_stay_as_written_and_do_not_take_part_in_matching() -> Any:
     [first, _] = yield from _strict(SCOPES, "{urn:d}r", "{urn:d}item")
-    assert first == Element("item", {"id": "1", "xmlns:q": "urn:q", "q:id": "0"}, ())
+    assert _written([first]) == [Element("item", {"id": "1", "xmlns:q": "urn:q", "q:id": "0"}, ())]
     assert (yield from _strict(SCOPES, "{urn:d}r", "{urn:q}item")) == []
 
 
 @testing.effect
 def test_matches_the_xml_prefix_and_names_beyond_ascii() -> Any:
     xml_namespace = "{http://www.w3.org/XML/1998/namespace}"
-    assert (yield from _strict("<r><xml:a/></r>", "r", f"{xml_namespace}a")) == [
-        Element("xml:a", {}, ())
-    ]
+    found = yield from _strict("<r><xml:a/></r>", "r", f"{xml_namespace}a")
+    assert _written(found) == [Element("xml:a", {}, ())]
     document = "<é:😀 xmlns:é='urn:日本😀'/>"
     for chunks in _splits(document):
         found = yield from _collect(chunks, ["{urn:日本😀}😀"], namespaces="strict")
@@ -304,8 +303,8 @@ def test_an_invalid_segment_is_reported_before_an_invalid_limit() -> None:
 def test_matches_hand_written_events_by_their_resolved_name() -> Any:
     no_namespace = StartElement("p:a", local_name="a")
     events: list[Event] = [no_namespace, EndElement("p:a")]
-    expected = [Element("p:a", {}, ())]
-    assert (yield from _from_events(events, "{*}a")) == expected
+    [found] = yield from _from_events(events, "{*}a")
+    assert found == Element("p:a", {}, (), local_name="a")
     # A namespace of None is not "", as Effect's undefined is not
     assert (yield from _from_events(events, "{}a")) == []
     assert (yield from _from_events(events, "{urn:a}a")) == []
@@ -353,7 +352,7 @@ def test_a_later_start_tag_without_a_resolved_name_fails(path: tuple[str, ...]) 
     found = [result.value for result in results if isinstance(result, Ok)]
     errors = [result.error.kind for result in results if isinstance(result, Err)]
     # What was collected before the tag is still written
-    assert found == ([Element("b", {}, ())] if path[1] == "b" else [])
+    assert _written(found) == ([Element("b", {}, ())] if path[1] == "b" else [])
     assert errors == ["InvalidEvent"]
 
 
