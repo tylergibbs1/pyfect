@@ -149,11 +149,11 @@ def test_continues_the_client_trace_from_params_meta_traceparent():
 
 
 @testing.effect
-def test_marks_a_tool_result_with_is_error_as_a_tool_error():
-    """McpServer / tracing / marks a tool result with isError as a tool_error"""
+def test_marks_a_tool_result_with_is_error_as_failed():
+    """McpServer / tracing / marks a tool result with isError as a tool_error: as Effect main has it since #11985, whose ``error.type`` is the failure's tag"""  # noqa: E501
     call_tool, _ = yield from _traced_server()
     span = yield from call_tool({"name": "get_weather", "arguments": {"location": "Atlantis"}})
-    assert span.attributes.get("error.type") == "tool_error"
+    assert span.attributes.get("error.type") == "_OTHER"
 
 
 @testing.effect

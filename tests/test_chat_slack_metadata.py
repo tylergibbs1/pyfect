@@ -1,5 +1,5 @@
 """pyfect's own checks on Slack message metadata and custom-author posts:
-where Python's values differ from JavaScript's, and what waits for 0.8.0."""
+where Python's values differ from JavaScript's, and how every read knows the app's own."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pyfect import testing
 from pyfect._core import Effect
 from pyfect.chat.chat_error import TooLarge
 from pyfect.chat.chat_event import MessageCreated
+from pyfect.chat.chat_message import Author
 from pyfect.chat.slack import slack_chat
 from pyfect.chat.slack._options import SlackPostOptions
 
@@ -58,12 +59,13 @@ def test_find_posts_compares_payloads_as_json_true_is_not_1_and_a_tuple_is_a_lis
 
 
 @testing.effect
-def test_custom_author_posts_are_found_by_find_posts_but_read_back_with_their_bot_id_until_080():
+def test_every_read_knows_a_custom_author_post_as_the_apps_own():
     custom = {
         "ts": "1794509110.000001",
         "subtype": "bot_message",
         "bot_id": BOT_ID,
         "username": "Relay",
+        "bot_profile": {"name": "The app"},
         "text": "Done",
         "metadata": {"event_type": "outbox_post", "event_payload": {"id": "1"}},
     }
@@ -71,6 +73,7 @@ def test_custom_author_posts_are_found_by_find_posts_but_read_back_with_their_bo
         {
             "auth.test": {**AUTH_TEST, "bot_id": BOT_ID},
             "conversations.history": {"ok": True, "messages": [custom]},
+            "conversations.replies": {"ok": True, "messages": [custom]},
         }
     )
 
@@ -81,12 +84,15 @@ def test_custom_author_posts_are_found_by_find_posts_but_read_back_with_their_bo
         (found,) = yield from slack.find_posts(
             CHANNEL_THREAD, slack_chat.SlackMetadata("outbox_post", {"id": "1"})
         )
-        assert (found.author.id, found.author.is_self) == (BOT_USER_ID, True)
+        own = Author(id=BOT_USER_ID, name="Relay", is_bot=True, is_self=True)
+        assert found.author == own
         chat_adapter = yield from adapter
         (read,) = yield from chat_adapter.history(
             CHANNEL_THREAD, direction="backward"
         ).run_collect()
-        assert (read.author.id, read.author.is_self) == (BOT_ID, False)
+        assert read.author == own
+        fetched = yield from chat_adapter.fetch_message(CHANNEL_THREAD, custom["ts"])
+        assert fetched.author == own
 
     return run(fake, program)
 

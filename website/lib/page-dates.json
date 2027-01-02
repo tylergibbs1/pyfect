@@ -4,8 +4,8 @@
     "sha256": "be5d178b2d98159813c0217c99ce1d9c9c6bf1e604f972be46722ef1e41deb68"
   },
   "ai": {
-    "date": "2027-01-01",
-    "sha256": "7c85dff6b42ade45a573230755d466dded5d97c3af418b95e22c0a8bdf8d2dbf"
+    "date": "2027-01-02",
+    "sha256": "474717692d4d4274e9d29646922fee83d6415c131f2babd3bf26c8a980c39cf0"
   },
   "ai-budgets": {
     "date": "2026-11-25",
@@ -52,8 +52,8 @@
     "sha256": "99d8cc3a7e3a5e9b5751c2bf3cf88894e9fa7591827820e4a2cbfe8fd7357b76"
   },
   "chat-slack": {
-    "date": "2026-12-08",
-    "sha256": "8429dc96ee7d1dca05b24a76e69a18e1d6565fd1bd494f4d552b757dd5489eff"
+    "date": "2027-01-02",
+    "sha256": "673fd864f0626f21a52856b0e0a57fd67a33e8a93aa5677be129dce0a52a43da"
   },
   "chat-teams": {
     "date": "2026-11-24",
@@ -140,8 +140,8 @@
     "sha256": "46d9a05b6061b0250c062e9de19b93e3a35aef36b54c04832986e220d5f90469"
   },
   "mcp": {
-    "date": "2027-01-01",
-    "sha256": "60edc24b1070c0aff18e995a4ead268bb6a151489d18839bcfd8a6d7375408f0"
+    "date": "2027-01-02",
+    "sha256": "14cceecb4dc15f3c66a0accb157867c8936716e0608e2095c8ecb57820bec18e"
   },
   "models": {
     "date": "2026-11-14",

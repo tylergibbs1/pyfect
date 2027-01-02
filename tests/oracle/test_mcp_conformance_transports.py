@@ -370,10 +370,9 @@ def test_must_reject_an_unknown_session_identifier_with_not_found(
         "Mcp-Protocol-Version": protocol.protocol_version,
         "Mcp-Session-Id": "unknown-session",
     }
-    # Effect also answers a batch 404, whatever the revision. Here one on a revision
-    # without batches stays 400 until 0.8.0 (``test_mcp_http_batch_sessions.py``).
-    malformed = yield from test.harness.post_text("{", headers)
-    yield from assert_rejection(malformed, 404, "initialize", "MCP-Session-Id")
+    for body in ("{", json.dumps([test.ping_request()])):
+        rejected = yield from test.harness.post_text(body, headers)
+        yield from assert_rejection(rejected, 404, "initialize", "MCP-Session-Id")
 
 
 @pytest.mark.parametrize("protocol", STATEFUL, ids=_id)

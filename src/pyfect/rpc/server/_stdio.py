@@ -119,7 +119,7 @@ def make_protocol_stdio(
                     # Not retried, as the response that failed has left the queue already.
                     # Writers waiting for room are let go, or they would hold up the end.
                     .ensuring(output.shutdown())
-                    .on_exit(lambda exit: _end_server(fiber, exit))
+                    .on_exit(lambda exit: end_server(fiber, exit))
                 )
 
                 return ProtocolParts(
@@ -139,17 +139,17 @@ def make_protocol_stdio(
     return make
 
 
-def _end_server(server: Fiber[Any, Any], output: Exit[Any, Any]) -> Effect[None]:
-    """Ends the server once its output stops: with exit code 0 once the output has drained,
-    as ``end_failed`` after a failed write, and not at all when the output was interrupted,
-    as the server is ending already."""
-    if isinstance(output, Success):
+def end_server(server: Fiber[Any, Any], session: Exit[Any, Any]) -> Effect[None]:
+    """Interrupts the fiber that built a stdio server once its session ends: with exit code 0
+    when it is over, 1 after a failure, and not at all when the session was interrupted, as the
+    server is ending already."""
+    if isinstance(session, Success):
         done = server.interrupt_as(None, Context.make(InterruptExitCode, 0))
         return done.fork_daemon(start_immediately=True).as_void()
-    return void if output.cause.has_interrupts_only else end_failed(server, output.cause)
+    return void if session.cause.has_interrupts_only else _end_failed(server, session.cause)
 
 
-def end_failed(server: Fiber[Any, Any], cause: Cause[object]) -> Effect[None]:
+def _end_failed(server: Fiber[Any, Any], cause: Cause[object]) -> Effect[None]:
     """Interrupts a server that failed, with exit code 1. The interruption would hide why, so
     that is logged first, to standard error."""
     ended = server.interrupt_as(None, Context.make(InterruptExitCode, 1))

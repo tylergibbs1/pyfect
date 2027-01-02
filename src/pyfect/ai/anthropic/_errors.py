@@ -79,6 +79,9 @@ def map_status_code_to_reason(  # noqa: PLR0911
             )
         case 402:
             return QuotaExhaustedError(metadata=meta, http=http)
+        case 429 if metadata.get("errorCode") == "enforced_spend_limit_reached":
+            # The organization's monthly spend limit: a retry fails until it resets.
+            return QuotaExhaustedError(metadata=meta, http=http)
         case 403:
             return AuthenticationError(
                 kind="InsufficientPermissions", description=description, metadata=meta, http=http

@@ -39,6 +39,7 @@ from pyfect.chat.chat_message import Attachment, Author, ChatMessage, utf16_slic
 from pyfect.chat.chat_test import check_event, check_message, same_message
 from pyfect.chat.slack import _webhook, slack_chat
 from pyfect.chat.slack._address import Parts
+from pyfect.chat.slack._normalize import Identity
 from pyfect.crypto.native import layer_mac
 from pyfect.duration import seconds
 from pyfect.http import request as http_request
@@ -379,7 +380,7 @@ def deliver(delivery: dict[str, Any]) -> Effect[list[ChatEvent], Any]:
                 verify=verify,
                 app_id=APP_ID,
                 team_id=TEAM,
-                bot_user_id=fx.succeed(BOT_USER_ID),
+                identity=fx.succeed(Identity(BOT_USER_ID)),
                 handle=lambda event: fx.sync(lambda: events.append(event)),
                 deadline=seconds(2),
                 max_body_size=ByteSize(1024 * 1024),

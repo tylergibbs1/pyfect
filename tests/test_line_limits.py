@@ -110,7 +110,7 @@ def test_mcp_stdio_server_answers_a_line_past_16_mib_before_it_ends():
 
     serving = (
         M.run_stdio(name="test-server", version="1.0.0", protocols=(P.v2025_11_25,))
-        .pipe(fx.provide_service(M.McpServer, fx.run_blocking(M.make())))
+        .pipe(fx.provide_service(M.McpServer, fx.run_blocking(fx.scoped(M.make()))))
         .pipe(fx.provide(stdio.layer_test(stdin=endless, stdout=stdout)))
     )
     exit_ = fx.run_blocking(

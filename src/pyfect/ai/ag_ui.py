@@ -17,7 +17,7 @@ It performs no I/O; ``ag_ui_server`` serves runs over HTTP::
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Never, TypedDict, cast
 
 import pyfect as fx
@@ -180,9 +180,71 @@ _NO_EVENTS: Effect[Sequence[Event]] = fx.succeed(())
 _MODEL_ERROR_MESSAGE = "The model reported an error."
 
 
+class _OpenMessages:
+    """The open messages of one kind, by the id of the part that streams them.
+
+    An AG-UI client rejects content and end events for a message that is not open, so a
+    delta opens its message when needed, and closing an unknown part does nothing."""
+
+    def __init__(
+        self,
+        ids: IdService,
+        opening: Callable[[str], Sequence[Event]],
+        closing: Callable[[str], Sequence[Event]],
+    ) -> None:
+        self._ids = ids
+        self._opening = opening
+        self._closing = closing
+        self._message_ids: dict[str, str] = {}
+
+    def open(self, part_id: str) -> Effect[Sequence[Event]]:
+        def opened(message_id: str) -> Sequence[Event]:
+            self._message_ids[part_id] = message_id
+            return self._opening(message_id)
+
+        return self._ids.generate_id().map(opened)
+
+    def append(self, part_id: str, content: Callable[[str], Event]) -> Effect[Sequence[Event]]:
+        message_id = self._message_ids.get(part_id)
+        if message_id is not None:
+            return fx.succeed((content(message_id),))
+
+        def appended(events: Sequence[Event]) -> Sequence[Event]:
+            return (*events, content(self._message_ids[part_id]))
+
+        return self.open(part_id).map(appended)
+
+    def close(self, part_id: str) -> Sequence[Event]:
+        message_id = self._message_ids.pop(part_id, None)
+        return () if message_id is None else self._closing(message_id)
+
+    def close_all(self) -> Sequence[Event]:
+        events = [event for id in self._message_ids.values() for event in self._closing(id)]
+        self._message_ids.clear()
+        return events
+
+
+def _text_ended(message_id: str) -> Sequence[Event]:
+    return [{"type": "TEXT_MESSAGE_END", "messageId": message_id}]
+
+
+def _reasoning_started(message_id: str) -> Sequence[Event]:
+    return [
+        {"type": "REASONING_START", "messageId": message_id},
+        {"type": "REASONING_MESSAGE_START", "messageId": message_id, "role": "reasoning"},
+    ]
+
+
+def _reasoning_ended(message_id: str) -> Sequence[Event]:
+    return [
+        {"type": "REASONING_MESSAGE_END", "messageId": message_id},
+        {"type": "REASONING_END", "messageId": message_id},
+    ]
+
+
 class _PartsToEvents:
-    """One run's conversion: its step count and the step's latest text message, which
-    names the parent of the step's tool calls."""
+    """One run's conversion: its step count, its open messages and the step's latest text
+    message, which names the parent of the step's tool calls."""
 
     def __init__(self, ids: IdService) -> None:
         self.ids = ids
@@ -190,6 +252,13 @@ class _PartsToEvents:
         self.in_step = False
         self.parent_message_id: str | None = None
         self.streamed_tool_calls: set[str] = set()
+        # Apart, because a provider may use one part id for both.
+        self.text = _OpenMessages(ids, self.text_started, _text_ended)
+        self.reasoning = _OpenMessages(ids, _reasoning_started, _reasoning_ended)
+
+    def text_started(self, message_id: str) -> Sequence[Event]:
+        self.parent_message_id = message_id
+        return [{"type": "TEXT_MESSAGE_START", "messageId": message_id, "role": "assistant"}]
 
     def tool_call_start(self, id: str, name: str) -> ToolCallStartEvent:
         if self.parent_message_id is None:
@@ -212,34 +281,31 @@ class _PartsToEvents:
     def to_events(self, part: R.AnyPart) -> Effect[Sequence[Event]]:  # noqa: PLR0911, PLR0912
         match part:
             case R.TextStartPart(id=id):
-                self.parent_message_id = id
-                return fx.succeed(
-                    [{"type": "TEXT_MESSAGE_START", "messageId": id, "role": "assistant"}]
-                )
+                return self.text.open(id)
             case R.TextDeltaPart(id=id, delta=delta):
-                return fx.succeed(
-                    [{"type": "TEXT_MESSAGE_CONTENT", "messageId": id, "delta": delta}]
+                return self.text.append(
+                    id,
+                    lambda message: {
+                        "type": "TEXT_MESSAGE_CONTENT",
+                        "messageId": message,
+                        "delta": delta,
+                    },
                 )
             case R.TextEndPart(id=id):
-                return fx.succeed([{"type": "TEXT_MESSAGE_END", "messageId": id}])
+                return fx.succeed(self.text.close(id))
             case R.ReasoningStartPart(id=id):
-                return fx.succeed(
-                    [
-                        {"type": "REASONING_START", "messageId": id},
-                        {"type": "REASONING_MESSAGE_START", "messageId": id, "role": "reasoning"},
-                    ]
-                )
+                return self.reasoning.open(id)
             case R.ReasoningDeltaPart(id=id, delta=delta):
-                return fx.succeed(
-                    [{"type": "REASONING_MESSAGE_CONTENT", "messageId": id, "delta": delta}]
+                return self.reasoning.append(
+                    id,
+                    lambda message: {
+                        "type": "REASONING_MESSAGE_CONTENT",
+                        "messageId": message,
+                        "delta": delta,
+                    },
                 )
             case R.ReasoningEndPart(id=id):
-                return fx.succeed(
-                    [
-                        {"type": "REASONING_MESSAGE_END", "messageId": id},
-                        {"type": "REASONING_END", "messageId": id},
-                    ]
-                )
+                return fx.succeed(self.reasoning.close(id))
             case R.ToolParamsStartPart(id=id, name=name):
                 self.streamed_tool_calls.add(id)
                 return fx.succeed([self.tool_call_start(id, name)])
@@ -254,7 +320,13 @@ class _PartsToEvents:
             case R.FinishPart():
                 self.in_step = False
                 self.parent_message_id = None
-                return fx.succeed([{"type": "STEP_FINISHED", "stepName": f"step-{self.step}"}])
+                return fx.succeed(
+                    [
+                        *self.reasoning.close_all(),
+                        *self.text.close_all(),
+                        {"type": "STEP_FINISHED", "stepName": f"step-{self.step}"},
+                    ]
+                )
             case R.ErrorPart(error=error):
                 return fx.log_error(error).as_(
                     [{"type": "RUN_ERROR", "message": _MODEL_ERROR_MESSAGE}]
@@ -312,13 +384,16 @@ def from_stream_parts[E, RR](
       ``finish`` part closes the step.
     - Text parts become ``TEXT_MESSAGE_*`` events from the ``assistant`` role, and
       reasoning parts a reasoning span holding one reasoning message.
+    - Every message gets a fresh id from ``IdGenerator``: a provider may use one part id
+      in several responses, so part ids are not message ids.
+    - A delta without a start part opens its message, and the round's ``finish`` part
+      closes any message still open.
     - Streamed tool parameters become ``TOOL_CALL_START``, ``TOOL_CALL_ARGS`` and
       ``TOOL_CALL_END``. A tool call that arrives without streamed parameters becomes the
       same sequence with its parameters as one JSON fragment. Tool calls name the step's
       latest text message as their parent.
-    - Final tool results become ``TOOL_CALL_RESULT`` events with a fresh message id from
-      ``IdGenerator``; failed ones carry ``{"effect/ai": {"isFailure": True}}`` as
-      metadata.
+    - Final tool results become ``TOOL_CALL_RESULT`` events; failed ones carry
+      ``{"effect/ai": {"isFailure": True}}`` as metadata.
     - An ``error`` part is logged and becomes a ``RUN_ERROR`` with a generic message.
     - Preliminary tool results, approval requests, files, sources and response metadata
       are dropped.

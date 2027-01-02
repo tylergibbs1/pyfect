@@ -77,7 +77,7 @@ SERVER_LAYER: Any = M.layer_http(
     name="test-server",
     version="1.0.0",
     path="/mcp",
-    protocols=(P.v2026_07_28, P.v2025_11_25),
+    protocols=(P.v2026_07_28, P.v2025_11_25, P.v2025_06_18, P.v2025_03_26),
     registrations=layer.merge(
         M.toolkit(TestToolkit),
         M.prompt(
@@ -159,6 +159,21 @@ def test_discovers_and_calls_tools_prompts_and_resources(protocol: C.ClientProto
     [resource] = yield from client.list_resources()
     contents = yield from client.read_resource(resource["uri"])
     assert contents["contents"] == [{"uri": "demo://guide", "text": "Guide"}]
+
+
+@testing.effect
+def test_connects_and_calls_tools_on_2025_03_26_and_2025_06_18():
+    """McpClient / should connect and call tools on 2025-03-26 and 2025-06-18 (Effect main, #10943)"""  # noqa: E501
+    protocols: list[C.ClientProtocol] = [P.v2025_03_26, P.v2025_06_18]
+    for protocol in protocols:
+        client = yield from connect(protocol)
+        assert client.protocol_version == protocol.protocol_version
+        tool = yield from find_tool(client, "add")
+        raw = yield from client.call_tool(tool, {"a": 20, "b": 22})
+        assert raw["content"] == [{"type": "text", "text": '{"total":42}'}]
+        assert raw.get("structuredContent") == (
+            None if client.protocol_version == "2025-03-26" else {"total": 42}
+        )
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS, ids=_protocol_id)

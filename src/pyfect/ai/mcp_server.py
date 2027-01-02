@@ -26,7 +26,7 @@ from typing import Any, Literal, LiteralString, Never
 
 from pyfect import byte_size
 from pyfect._core import Effect
-from pyfect._layer_core import require_layer
+from pyfect._layer_core import fork_or_create, require_layer
 from pyfect._public import publish
 from pyfect.ai import mcp_schema as _schema
 from pyfect.ai._mcp import cache_hints as _cache_hints
@@ -84,22 +84,33 @@ from pyfect.ai.skill import Skill
 from pyfect.ai.toolkit import Handlers, Toolkit
 from pyfect.context import Context
 from pyfect.duration import Input as DurationInput
-from pyfect.effect import current_fiber, fail, gen, succeed
+from pyfect.effect import context as fx_context
+from pyfect.effect import current_fiber, fail, gen, provide_context, provide_service, succeed
 from pyfect.errors import IllegalArgumentError
-from pyfect.exit import Exit, Failure
 from pyfect.http.router import HttpRouter
 from pyfect.layer import Layer, effect_discard, provide, provide_merge
 from pyfect.layer import effect as layer_effect
+from pyfect.layer import succeed as layer_succeed
+from pyfect.logger import LogToStderr
 from pyfect.platform_error import PlatformError
+from pyfect.rpc.serialization import DEFAULT_MAX_BUFFER_SIZE, MaxBufferSize
 from pyfect.rpc.server import OnStdinEnd, ServerProtocol
-from pyfect.rpc.server._stdio import end_failed
+from pyfect.rpc.server._stdio import end_server
 from pyfect.schema import Codec
+from pyfect.scope import Scope
 from pyfect.stdio import Stdio
 
 
-def make() -> Effect[McpServerService]:
-    """A server with nothing registered (Effect's ``McpServer.make``)."""
-    return succeed(None).map(lambda _: McpServerService())
+@gen
+def _make():
+    context = yield from fx_context()
+    return McpServerService(fork_or_create(context, fresh=(layer,)), (yield from Scope()))
+
+
+def make() -> Effect[McpServerService, Never, Scope]:
+    """A server with nothing registered (Effect's ``McpServer.make``). Its scope holds the
+    ``registrations`` that ``run_stdio`` builds into it."""
+    return _make
 
 
 layer: Layer[McpServer] = layer_effect(McpServer, make())
@@ -150,7 +161,26 @@ def _serving[RE, RR](
     return served.pipe(provide_merge(layer))
 
 
-def run_stdio(
+def _registered[RE, RR](
+    session: Effect[None, IllegalArgumentError | PlatformError, McpServer | Stdio],
+    registrations: Layer[Any, RE, RR],
+) -> Effect[None, Any, Any]:
+    """``session`` with ``registrations`` built first. They belong to the server, not to the
+    session: a server builds one layer once, and releases it when its own scope closes."""
+
+    @gen
+    def run():
+        server = yield from McpServer()
+        itself = succeed(Context({McpServer: server}))
+        # Registrations that provide ``layer`` themselves must reach this server.
+        yield from server.memo_map.get_or_else_memoize(layer, server.scope, lambda _, __: itself)
+        built = yield from registrations.build_with_memo_map(server.memo_map, server.scope)
+        yield from session.pipe(provide_context(built))
+
+    return run
+
+
+def run_stdio[RE = Never, RR = Never](
     *,
     name: str,
     version: str,
@@ -162,15 +192,21 @@ def run_stdio(
     instructions: str | None = None,
     extensions: Mapping[str, Any] | None = None,
     cache_hints: CacheHints | None = None,
+    registrations: Layer[Any, RE, RR | McpServer | McpServerClient] | None = None,
     on_stdin_end: OnStdinEnd = "drain",
-) -> Effect[None, IllegalArgumentError | PlatformError, McpServer | Stdio]:
+    max_buffer_size: MaxBufferSize = DEFAULT_MAX_BUFFER_SIZE,
+) -> Effect[None, IllegalArgumentError | PlatformError | RE, McpServer | Stdio | RR]:
     """Serve the client on standard input and output and return once its
     input ends and its requests are answered, so ``run_main`` exits 0.
     ``protocols`` are the revisions spoken, the first the one offered to a
-    client asking for another. With ``on_stdin_end="interrupt"`` the end of
+    client asking for another. ``registrations`` are built before the first
+    request is read, once per ``McpServer``, which keeps them until its own
+    scope closes. With ``on_stdin_end="interrupt"`` the end of
     input writes what is queued, ends the output and interrupts the requests
     still running, answering none of them: with the default ``"drain"``, a
-    handler that never completes keeps the server running."""
+    handler that never completes keeps the server running. An input line of
+    more than ``max_buffer_size`` bytes is answered with a parse error."""
+    _require_registrations(registrations)
     info = _info(
         name,
         version,
@@ -182,11 +218,17 @@ def run_stdio(
         extensions=extensions,
         cache_hints=cache_hints,
     )
-    return info.flat_map(
-        lambda served: make_registry(protocols).flat_map(
-            lambda registry: _stdio.serve(served, registry, on_stdin_end=on_stdin_end)
+
+    @gen
+    def run():
+        served = yield from info
+        registry = yield from make_registry(protocols)
+        session = _stdio.serve(
+            served, registry, on_stdin_end=on_stdin_end, max_buffer_size=max_buffer_size
         )
-    )
+        yield from session if registrations is None else _registered(session, registrations)
+
+    return run.pipe(provide_service(LogToStderr, True))
 
 
 def layer_stdio[RE = Never, RR = Never](
@@ -203,13 +245,15 @@ def layer_stdio[RE = Never, RR = Never](
     cache_hints: CacheHints | None = None,
     registrations: Layer[Any, RE, RR | McpServer | McpServerClient] | None = None,
     on_stdin_end: OnStdinEnd = "drain",
+    max_buffer_size: MaxBufferSize = DEFAULT_MAX_BUFFER_SIZE,
 ) -> Layer[McpServer, IllegalArgumentError | RE, Stdio | RR]:
     """``run_stdio`` in the background of a layer providing the
     ``McpServer``. As in Effect, the fiber that built the layer is interrupted
     when the server ends: ``.launch()`` ends at the end of input, and
-    ``run_main`` exits 130. When standard input or output fails, that is
+    ``run_main`` exits 0. When standard input or output fails, that is
     logged to standard error and the exit code is 1. ``registrations``
-    are built before the server starts. ``on_stdin_end`` is ``run_stdio``'s."""
+    are built before the server starts. ``on_stdin_end`` and
+    ``max_buffer_size`` are ``run_stdio``'s."""
     _require_registrations(registrations)
     running = run_stdio(
         name=name,
@@ -223,6 +267,7 @@ def layer_stdio[RE = Never, RR = Never](
         extensions=extensions,
         cache_hints=cache_hints,
         on_stdin_end=on_stdin_end,
+        max_buffer_size=max_buffer_size,
     )
 
     @gen
@@ -230,15 +275,10 @@ def layer_stdio[RE = Never, RR = Never](
         yield from make_registry(protocols)
         yield from _cache_hints.parse(cache_hints)
         builder = yield from current_fiber()
+        yield from running.on_exit(lambda exit: end_server(builder, exit)).ignore().fork_scoped()
 
-        def ended(session: Exit[None, object]) -> Effect[None]:
-            if isinstance(session, Failure) and not session.cause.has_interrupts_only:
-                return end_failed(builder, session.cause)
-            return builder.interrupt().fork_daemon(start_immediately=True).as_void()
-
-        yield from running.on_exit(ended).ignore().fork_scoped()
-
-    return _serving(started, registrations)
+    # Standard output is the protocol's, also while ``registrations`` build.
+    return _serving(started, registrations).pipe(provide(layer_succeed(LogToStderr, True)))
 
 
 def run(
@@ -334,7 +374,7 @@ def layer_http[RE = Never, RR = Never](
     allowed_origins: Sequence[str] | None = None,
     allow_session_termination: bool = False,
     allow_subscriptions: bool = True,
-    max_sessions: int = _sessions.DEFAULT_MAX_SESSIONS,
+    max_sessions: int | Literal["unbounded"] = _sessions.DEFAULT_MAX_SESSIONS,
     session_idle_timeout: DurationInput = _sessions.DEFAULT_IDLE_TIMEOUT,
     max_message_bytes: byte_size.Input = _sessions.DEFAULT_MAX_MESSAGE_BYTES,
     max_initialize_bytes: byte_size.Input = _sessions.DEFAULT_MAX_INITIALIZE_BYTES,
@@ -346,8 +386,10 @@ def layer_http[RE = Never, RR = Never](
     A request with an ``Origin`` header not in ``allowed_origins`` is
     refused (403); one without an ``Origin`` is served. With
     ``allow_session_termination`` a client ends its session with DELETE.
-    At most ``max_sessions`` sessions are open (an ``initialize`` past
-    that gets 503); a session idle for ``session_idle_timeout`` ends;
+    At ``max_sessions``, an ``initialize`` ends the idle session unused for
+    the longest, whose id then gets 404; one still answering a POST is never
+    ended, so with none idle the limit is exceeded until a later
+    ``initialize``. A session idle for ``session_idle_timeout`` ends too;
     a message larger than ``max_message_bytes``, or an ``initialize``
     larger than ``max_initialize_bytes`` (64 KiB), gets 413. With
     ``allow_subscriptions=False``, 2026-07-28 discovery advertises no list

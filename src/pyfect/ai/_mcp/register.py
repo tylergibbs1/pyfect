@@ -30,6 +30,7 @@ from pyfect.ai._mcp.tool_schema import is_absent_result, tool_json_schema
 from pyfect.ai.ai_error import AiError
 from pyfect.ai.mcp_schema import (
     ELICIT_REQUEST_FORM_PARAMS,
+    TOOL_ANNOTATIONS,
     TOOL_ERROR_META_KEY,
     TOOL_JSON,
     Annotations,
@@ -166,10 +167,14 @@ def _object_schema(tool: Tool.AnyTool, *, strict: bool) -> Effect[JsonObject]:
         )
     else:
         problem = 'its raw JSON Schema must have an object root (type: "object").'
-    decode = cast(
-        "Callable[[object], Effect[JsonObject, S.SchemaError]]", S.decode_unknown_effect(TOOL_JSON)
-    )
-    return decode(schema).catch_all(
+    return _checked(tool, TOOL_JSON, schema, problem)
+
+
+def _checked[A](
+    tool: Tool.AnyTool, schema: S.Codec[A, Any], value: object, problem: str
+) -> Effect[A]:
+    decode = cast("Callable[[object], Effect[A, S.SchemaError]]", S.decode_unknown_effect(schema))
+    return decode(value).catch_all(
         lambda error: fx.die(
             ValueError(
                 f"McpServer cannot register tool '{tool.name}': {problem}\n\n{error.message}"
@@ -228,11 +233,13 @@ def register_toolkit[N: LiteralString, RP, HE, R](
 
     A tool's ``inputSchema`` is its parameters' JSON Schema, which must be
     an object; a success is the call's ``structuredContent`` and its JSON
-    text. Invalid parameters, and an ``InvalidParams`` the tool does not
-    declare, are invalid input, as from ``add_tool``: a JSON-RPC invalid-params
-    error, or an ``isError`` result from 2025-11-25. A declared failure is an
-    ``isError`` result, and anything else is logged, reported and answered
-    with a generic ``isError`` result. A handler that fails with an
+    text. A success whose JSON Schema is ``type: "string"`` is plain text
+    instead, with no ``outputSchema`` or ``structuredContent``: wrap it in a
+    ``Struct`` for a typed result. Invalid parameters, and an ``InvalidParams``
+    a handler fails with, are invalid input, as from ``add_tool``: a JSON-RPC
+    invalid-params error, or an ``isError`` result from 2025-11-25. A failure
+    the tool declares is an ``isError`` result, and anything else is logged,
+    reported and answered with a generic ``isError`` result. A handler that fails with an
     ``InputRequired`` its tool declares (``failure=mcp_schema.INPUT_REQUIRED``)
     asks the client for input, as an ``add_tool`` handler that returns one does.
 
@@ -271,15 +278,22 @@ def register_toolkit[N: LiteralString, RP, HE, R](
                     )
                 )
             input_schema = yield from _object_schema(tool, strict=strict)
+            annotations = yield from _checked(
+                tool,
+                TOOL_ANNOTATIONS,
+                _tool_annotations(tool.annotations),
+                "Schema validation failed for its annotations.",
+            )
             mcp_tool: McpTool = {
                 "name": tool.name,
                 "inputSchema": input_schema,
-                "annotations": _tool_annotations(tool.annotations),
+                "annotations": annotations,
             }
             mapper = mappers.get(tool.name)
-            if mapper is None and not is_absent_result(tool.success_schema):
+            output_schema = None if mapper is not None else _success_json_schema(tool)
+            if output_schema is not None and not _is_text(output_schema):
                 # Revisions before 2026-07-28 list it only for an object (projection).
-                mcp_tool["outputSchema"] = tool_json_schema(tool.success_schema, strict=False)
+                mcp_tool["outputSchema"] = output_schema
             description = Tool.get_description(tool)
             if description is not None:
                 mcp_tool["description"] = description
@@ -323,17 +337,28 @@ def _json_encoder(tool: Tool.AnyTool, schema: S.Top) -> Callable[[object], Effec
     return encoded
 
 
+def _success_json_schema(tool: Tool.AnyTool) -> JsonObject | None:
+    """``None`` for a tool whose success has no value."""
+    if is_absent_result(tool.success_schema):
+        return None
+    return tool_json_schema(tool.success_schema, strict=False)
+
+
+def _is_text(schema: JsonObject | None) -> bool:
+    return schema is not None and schema.get("type") == "string"
+
+
 def _model_output_result(
-    parts: Sequence[ToolModelOutputPart], encoded: object, protocol_version: str, *, absent: bool
+    parts: Sequence[ToolModelOutputPart], encoded: object, protocol_version: str, *, plain: bool
 ) -> CallToolResult:
     """A success whose ``content`` is the tool's ``to_model_output``; ``structuredContent``
-    keeps the encoded result. Revisions before 2026-07-28 drop a string
+    keeps the encoded result, unless it is ``plain``. Revisions before 2026-07-28 drop a string
     ``structuredContent`` and would unquote a text block matching it, so it is left out."""
     out: CallToolResult = {
         "isError": False,
         "content": model_output_content(parts, protocol_version),
     }
-    if not absent and not (isinstance(encoded, str) and protocol_version < "2026-07-28"):
+    if not plain and not (isinstance(encoded, str) and protocol_version < "2026-07-28"):
         out["structuredContent"] = cast("Any", encoded)
     return out
 
@@ -351,6 +376,7 @@ def _tool_handler(
     is_declared_failure = S.is_(tool.failure_schema)
     # Python's None cannot tell Effect's undefined from null: the schema says which it is.
     absent = is_absent_result(tool.success_schema)
+    text_result = _is_text(_success_json_schema(tool))
     strict = tool.annotations.get_unsafe(Tool.Strict) is True
     options: S.ParseOptions = {
         "errors": "all",
@@ -383,13 +409,12 @@ def _tool_handler(
             )
             if origin == "parameters" and _is_parameter_error(error):
                 return fail(InvalidParams(cast("AiError", error).reason.message))
+            if origin == "handler" and isinstance(error, InvalidParams):
+                return fail(error)
             if origin == "handler" and is_declared_failure(error):
                 if isinstance(error, InputRequired):
                     return succeed(error)
                 return declared_failure_result(error).catch_cause(internal_tool_error)
-            # Effect checks this first, so a declared one is invalid input too: that is 0.8.0's.
-            if origin == "handler" and isinstance(error, InvalidParams):
-                return fail(error)
         return internal_tool_error(cause)
 
     def to_result(
@@ -404,22 +429,28 @@ def _tool_handler(
             if parts is not None:
                 return McpRequestContext().map(
                     lambda request: _model_output_result(
-                        parts, result.encoded_result, request.protocol_version, absent=absent
+                        parts,
+                        result.encoded_result,
+                        request.protocol_version,
+                        plain=absent or text_result,
                     )
                 )
             if absent:
                 # An absent result, such as `S.Void`'s, has no structured form.
                 return succeed({"isError": False, "content": []})
             # The toolkit encodes successes and "return"-mode failures with their JSON codec.
-            return succeed(success_result(result.encoded_result))
+            encoded = result.encoded_result
+            if text_result and isinstance(encoded, str):
+                return succeed({"isError": False, "content": _text_content(encoded)})
+            return succeed(success_result(encoded))
         return failed(result)
 
     def failed(result: HandlerResult) -> Effect[CallToolResult | InputRequired, Any]:
-        """A "return"-mode failure, which the toolkit encoded."""
-        if result.failure_origin == "handler":
-            if isinstance(result.result, InputRequired) and is_declared_failure(result.result):
+        """A "return"-mode failure. The toolkit also encodes an ``AiError`` the tool does not
+        declare, which is answered as one in "error" mode is."""
+        if result.failure_origin == "handler" and is_declared_failure(result.result):
+            if isinstance(result.result, InputRequired):
                 return succeed(result.result)
-            # Effect 4.2 answers an undeclared one with the generic message: that is 0.8.0's.
             return succeed(failure_result(result.result, result.encoded_result))
         origin = Context.make(FailureOriginAnnotation, result.failure_origin or "result")
         return fail_cause(Cause((Fail(result.result),)).annotate(origin))

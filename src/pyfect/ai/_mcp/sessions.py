@@ -1,14 +1,18 @@
 """The Streamable HTTP transport's sessions, bounded.
 
-Any peer the Origin check admits can open a session, so the table is
-capped, a session idle past its timeout is dropped (each request renews
-it; one serving a request is kept), and the message that opens it is read
-under a smaller size limit. Effect's table has none of these (see PARITY.md).
+Any peer the Origin check admits can open a session, so the table has a
+limit, at which the session unused for the longest makes room for a new one.
+A session idle past its timeout is dropped too, and the message that opens it
+is read under a smaller size limit: Effect has neither (see PARITY.md). One
+serving a POST is kept until its response has been sent.
 """
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
+from itertools import islice
+from typing import Literal
 
 from pyfect import byte_size
 from pyfect._core import Effect
@@ -20,7 +24,7 @@ from pyfect.duration import Input as DurationInput
 from pyfect.effect import fail, succeed
 from pyfect.errors import IllegalArgumentError
 
-DEFAULT_MAX_SESSIONS = 1000
+DEFAULT_MAX_SESSIONS = 10_000
 DEFAULT_IDLE_TIMEOUT: DurationInput = "30 minutes"
 DEFAULT_MAX_MESSAGE_BYTES: byte_size.Input = "4 MiB"
 DEFAULT_MAX_INITIALIZE_BYTES: byte_size.Input = "64 KiB"
@@ -30,7 +34,8 @@ DEFAULT_MAX_INITIALIZE_BYTES: byte_size.Input = "64 KiB"
 class Limits:
     """Parsed by ``limits``: every field is positive."""
 
-    max_sessions: int
+    max_sessions: int | None
+    """``None`` for no limit."""
     idle_timeout: Duration
     max_message_bytes: ByteSize
     max_initialize_bytes: ByteSize
@@ -45,14 +50,25 @@ def _positive_size(name: str, value: byte_size.Input) -> ByteSize | IllegalArgum
     return size
 
 
+def _capacity(value: object) -> int | IllegalArgumentError | None:
+    if value == "unbounded":
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    return IllegalArgumentError(
+        f'max_sessions must be a positive whole number or "unbounded", got {value!r}'
+    )
+
+
 def limits(
-    max_sessions: int,
+    max_sessions: int | Literal["unbounded"],
     idle_timeout: DurationInput,
     max_message_bytes: byte_size.Input,
     max_initialize_bytes: byte_size.Input = DEFAULT_MAX_INITIALIZE_BYTES,
 ) -> Effect[Limits, IllegalArgumentError]:
-    if isinstance(max_sessions, bool) or max_sessions < 1:
-        return fail(IllegalArgumentError(f"max_sessions must be at least 1, got {max_sessions!r}"))
+    capacity = _capacity(max_sessions)
+    if isinstance(capacity, IllegalArgumentError):
+        return fail(capacity)
     timeout = from_input_unsafe(idle_timeout)
     if not timeout.is_positive():
         return fail(
@@ -64,32 +80,32 @@ def limits(
     initialize = _positive_size("max_initialize_bytes", max_initialize_bytes)
     if isinstance(initialize, IllegalArgumentError):
         return fail(initialize)
-    return succeed(Limits(max_sessions, timeout, size, initialize))
+    return succeed(Limits(capacity, timeout, size, initialize))
 
 
 @dataclass
 class _Entry:
     connection: Connection
     last_used: float
+    posts: int = 0
+    """The POSTs whose response has not been sent yet."""
 
 
 class Table:
-    """Sessions by id. Times are the clock's monotonic seconds."""
+    """Sessions by id, the one unused for the longest first. Times are the clock's
+    monotonic seconds."""
 
     def __init__(self, server: McpServerService, limits: Limits) -> None:
         self._server = server
         self.limits = limits
-        self._entries: dict[str, _Entry] = {}
+        self._entries = OrderedDict[str, _Entry]()
 
-    def __len__(self) -> int:
-        return len(self._entries)
-
-    def _idle(self, entry: _Entry, now: float) -> bool:
+    def _expired(self, entry: _Entry, now: float) -> bool:
         timeout = self.limits.idle_timeout
         return (
-            timeout.is_finite()
+            entry.posts == 0
+            and timeout.is_finite()
             and now - entry.last_used > timeout.to_seconds()
-            and not entry.connection.busy
         )
 
     def _drop(self, session_id: str) -> Connection:
@@ -98,30 +114,59 @@ class Table:
         return connection
 
     def sweep(self, now: float) -> list[Connection]:
-        """Drop the idle sessions; the caller closes what is returned."""
-        idle = [id for id, entry in self._entries.items() if self._idle(entry, now)]
-        return [self._drop(id) for id in idle]
+        """Drop the expired sessions; the caller closes what is returned."""
+        expired = [id for id, entry in self._entries.items() if self._expired(entry, now)]
+        return [self._drop(id) for id in expired]
 
-    def full(self) -> bool:
-        return len(self._entries) >= self.limits.max_sessions
+    def expire(self, session_id: str, now: float) -> Connection | None:
+        """Drop the session if it has expired; the caller closes it."""
+        entry = self._entries.get(session_id)
+        return self._drop(session_id) if entry is not None and self._expired(entry, now) else None
 
-    def open(self, session_id: str, connection: Connection, now: float) -> bool:
-        """Add a session; ``False`` when the table is full."""
-        if self.full():
-            return False
+    def open(self, session_id: str, connection: Connection, now: float) -> list[Connection]:
+        """Add a session. At the limit the idle ones unused for the longest make room; the
+        caller closes what is returned. With none idle the table goes over its limit, and
+        a later ``open`` drops the surplus."""
+        limit = self.limits.max_sessions
+        surplus = 0 if limit is None else max(0, len(self._entries) + 1 - limit)
+        idle = (id for id, entry in self._entries.items() if entry.posts == 0)
+        evicted = [self._drop(id) for id in list(islice(idle, surplus))]
         self._entries[session_id] = _Entry(connection, now)
         self._server.connect(connection)
-        return True
+        return evicted
 
-    def get(self, session_id: str, now: float) -> tuple[Connection | None, Connection | None]:
-        """The live session (renewed), and the idle one it replaced, to close."""
+    def get(self, session_id: str) -> Connection | None:
         entry = self._entries.get(session_id)
-        if entry is None:
-            return None, None
-        if self._idle(entry, now):
-            return None, self._drop(session_id)
-        entry.last_used = now
-        return entry.connection, None
+        return None if entry is None else entry.connection
+
+    def start_post(self, session_id: str) -> None:
+        self._entries[session_id].posts += 1
+
+    def end_post(self, session_id: str, now: float) -> None:
+        entry = self._entries.get(session_id)
+        if entry is not None:
+            entry.posts -= 1
+            entry.last_used = now
+            if entry.posts == 0:
+                self._entries.move_to_end(session_id)
 
     def pop(self, session_id: str) -> Connection | None:
         return self._drop(session_id) if session_id in self._entries else None
+
+
+class Hold:
+    """One POST's claim on the session it uses or opens: that one neither expires nor makes
+    room for another until the claim is released. Made before the session is known, so its
+    release can be arranged first."""
+
+    def __init__(self, table: Table) -> None:
+        self._table = table
+        self._session_id: str | None = None
+
+    def take(self, session_id: str) -> None:
+        self._table.start_post(session_id)
+        self._session_id = session_id
+
+    def release(self, now: float) -> None:
+        if self._session_id is not None:
+            self._table.end_post(self._session_id, now)

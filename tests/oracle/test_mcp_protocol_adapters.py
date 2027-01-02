@@ -375,9 +375,10 @@ Preview = T.make(
     success=S.Struct(Picture, png=S.BytesFromBase64),
     failure=S.String,
 )
+TABLE = '| package | version |\n| effect | "4.0" |'
 _outputs = K.make(Str, Untyped, Obj, Arr)
 _output_handlers = _outputs.to_layer(
-    Str.handler(lambda _, __: fx.succeed("hi")),
+    Str.handler(lambda _, __: fx.succeed(TABLE)),
     Untyped.handler(lambda _, __: fx.void),
     Obj.handler(lambda _, __: fx.succeed(Answer(answer="a"))),
     Arr.handler(lambda _, __: fx.succeed((1, 2))),
@@ -440,19 +441,31 @@ def test_preserves_declared_failures_and_scrubs_content_mapper_defects():
 
 
 @testing.effect
-def test_preserves_mapped_content_blocks_on_every_revision():
-    """A guard on 0.7.x, the mapped half of an Effect 4.2.1 title whose ordinary half sends a
-    string result as plain text (Effect #11179), which waits for 0.8.0."""
+def test_projects_ordinary_outputs_per_revision_and_preserves_mapped_content():
+    """McpServer protocol adapters / should project ordinary toolkit outputs per revision and preserve mapped content blocks"""  # noqa: E501
+    outputs = M.register_toolkit(_outputs).pipe(fx.provide(_output_handlers))
+    registration = _preview_registration.and_then(outputs)
     for protocol in (P.v2024_11_05, P.v2025_03_26, P.v2025_06_18, P.v2025_11_25, P.v2026_07_28):
-        harness = yield from stdio_harness(protocol, None, _preview_registration)
-        if protocol is not P.v2026_07_28:
+        modern = protocol is P.v2026_07_28
+        harness = yield from stdio_harness(protocol, None, registration)
+        if not modern:
             yield from harness.initialize()
         listed = (yield from harness.send_request("tools/list", {}))["result"]["tools"]
-        assert [tool["name"] for tool in listed] == ["preview"]
-        assert "outputSchema" not in listed[0], protocol.protocol_version
+        schemas = {tool["name"]: tool.get("outputSchema") for tool in listed}
+        assert schemas["preview"] is None, protocol.protocol_version
+        assert schemas["Str"] is None, protocol.protocol_version
+        array = {"type": "array", "items": _SAFE_INT}
+        assert schemas["Arr"] == (array if modern else None), protocol.protocol_version
+
         result = (yield from harness.send_request("tools/call", PREVIEW_PARAMS))["result"]
         assert result["content"] == PREVIEW_CONTENT, protocol.protocol_version
         assert "structuredContent" not in result, protocol.protocol_version
+        text = (yield from harness.send_request("tools/call", {"name": "Str"}))["result"]
+        assert text["content"] == [{"type": "text", "text": TABLE}], protocol.protocol_version
+        assert "structuredContent" not in text, protocol.protocol_version
+        numbers = (yield from harness.send_request("tools/call", {"name": "Arr"}))["result"]
+        expected = [1, 2] if modern else None
+        assert numbers.get("structuredContent") == expected, protocol.protocol_version
 
 
 @testing.effect
@@ -460,7 +473,7 @@ def test_projects_non_object_toolkit_outputs_only_for_the_july_protocol():
     """McpServer protocol adapters / should project non-object JSON Toolkit outputs only for the July protocol"""  # noqa: E501
     registration = M.register_toolkit(_outputs).pipe(fx.provide(_output_handlers))
     expected_calls: dict[str, Any] = {
-        "Str": ({"content": [{"type": "text", "text": "hi"}], "isError": False}),
+        "Str": {"content": [{"type": "text", "text": TABLE}], "isError": False},
         "Untyped": {"content": [], "isError": False},
         "Obj": {
             "content": [{"type": "text", "text": '{"answer":"a"}'}],
@@ -483,17 +496,13 @@ def test_projects_non_object_toolkit_outputs_only_for_the_july_protocol():
     listed = (yield from harness.send_request("tools/list", {}))["result"]["tools"]
     schemas = {tool["name"]: tool.get("outputSchema") for tool in listed}
     assert schemas == {
-        "Str": {"type": "string"},
+        "Str": None,
         "Untyped": None,
         "Obj": OBJECT_SCHEMA,
         "Arr": {"type": "array", "items": _SAFE_INT},
     }
     july_calls: dict[str, Any] = {
-        "Str": {
-            "content": [{"type": "text", "text": '"hi"'}],
-            "structuredContent": "hi",
-            "isError": False,
-        },
+        "Str": expected_calls["Str"],
         "Untyped": {"content": [], "isError": False},
         "Obj": expected_calls["Obj"],
         "Arr": {

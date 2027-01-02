@@ -18,10 +18,12 @@ from pyfect._core import Effect
 from pyfect.byte_size import ByteSize
 from pyfect.chat import chat
 from pyfect.chat.chat_error import ChatError, PlatformUnavailable
-from pyfect.chat.chat_event import ChatEvent
+from pyfect.chat.chat_event import ChatEvent, MessageCreated
 from pyfect.chat.chat_handler import ChatHandler, NotAccepted
 from pyfect.chat.chat_handler import Service as HandlerService
+from pyfect.chat.chat_message import Author
 from pyfect.chat.slack import _webhook, slack_chat
+from pyfect.chat.slack._normalize import Identity
 from pyfect.crypto import mac as _mac
 from pyfect.crypto.crypto_error import CryptoError, InvalidKey
 from pyfect.crypto.native import layer_mac
@@ -70,7 +72,7 @@ def request(body: str, headers: dict[str, str] | None = None) -> ServerRequest:
     return server_request.from_client_request(client_request)
 
 
-BOT: Effect[str, ChatError] = fx.succeed(BOT_USER_ID)
+BOT: Effect[Identity, ChatError] = fx.succeed(Identity(BOT_USER_ID))
 TWO_SECONDS = seconds(2)
 ONE_MIB = ByteSize(1024 * 1024)
 
@@ -82,7 +84,7 @@ def _record(events: list[ChatEvent]) -> Callable[[ChatEvent], Effect[None, NotAc
 def handle(
     web: ServerRequest,
     *,
-    bot_user_id: Effect[str, ChatError] = BOT,
+    identity: Effect[Identity, ChatError] = BOT,
     on_event: Callable[[ChatEvent], Effect[None, NotAccepted]] | None = None,
     deadline: Duration = TWO_SECONDS,
     max_body_size: ByteSize = ONE_MIB,
@@ -97,7 +99,7 @@ def handle(
                 verify=verify,
                 app_id=APP_ID,
                 team_id=TEAM,
-                bot_user_id=bot_user_id,
+                identity=identity,
                 handle=_record(events) if on_event is None else on_event,
                 deadline=deadline,
                 max_body_size=max_body_size,
@@ -185,7 +187,7 @@ def test_503_so_slack_retries_no_bot_user_not_accepted_past_the_deadline():
     @fx.gen
     def program() -> Gen[None]:
         body = json.dumps(MESSAGE)
-        no_bot = yield from handle(request(body), bot_user_id=fx.fail(UNAVAILABLE))
+        no_bot = yield from handle(request(body), identity=fx.fail(UNAVAILABLE))
         refused = yield from handle(request(body), on_event=lambda _: fx.fail(NotAccepted()))
         slow = yield from handle(request(body), on_event=lambda _: fx.never, deadline=millis(20))
         assert [no_bot[0], refused[0], slow[0]] == [503, 503, 503]
@@ -201,7 +203,7 @@ def test_the_deadline_covers_the_bot_user_lookup():
     @fx.gen
     def program() -> Gen[None]:
         slow_bot = yield from handle(
-            request(json.dumps(MESSAGE)), bot_user_id=fx.never, deadline=millis(20)
+            request(json.dumps(MESSAGE)), identity=fx.never, deadline=millis(20)
         )
         assert slow_bot[0] == 503
         assert slow_bot[2] == []
@@ -247,6 +249,36 @@ def test_layer_webhook_bounds_a_request_whose_body_never_finishes():
         response = yield from fiber.join()
         assert response.status == 503
         assert events == []
+
+    return fx.scoped(program)
+
+
+@testing.live
+def test_layer_webhook_knows_a_custom_author_post_as_the_apps_own():
+    """Not an Effect title: the webhook normalizes with the ``bot_id`` of ``auth.test``, so a
+    handler that skips the app's own messages skips its custom-author posts too."""
+    post = {
+        "subtype": "bot_message",
+        "ts": "1794509003.000007",
+        "bot_id": "B0SELF",
+        "username": "Relay",
+        "text": "Answer",
+    }
+
+    @fx.gen
+    def program() -> Gen[None]:
+        events: list[ChatEvent] = []
+        app = _app(layer_mac, events, Fake({"auth.test": {**AUTH_TEST, "bot_id": "B0SELF"}}))
+        http = yield from router.in_memory_client(app)
+        body = json.dumps(message_envelope(post))
+        sent = http_request.post("http://localhost/slack/events", headers=signed_headers(body))
+        response = yield from http.execute(sent.body_text(body, "application/json"))
+        assert response.status == 200
+        (event,) = events
+        assert isinstance(event, MessageCreated)
+        assert event.message.author == Author(
+            id=BOT_USER_ID, name="Relay", is_bot=True, is_self=True
+        )
 
     return fx.scoped(program)
 

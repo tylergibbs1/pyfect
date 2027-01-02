@@ -1,6 +1,5 @@
 """Anthropic's errors about money, as opposed to request rates (Effect-TS/effect#11800, whose
-``AnthropicClient.test.ts`` cases the first test ports, but for the reason of a spend limit's
-429: Effect's is now ``QuotaExhaustedError``)."""
+``AnthropicClient.test.ts`` cases the first test ports)."""
 
 from __future__ import annotations
 
@@ -25,9 +24,7 @@ _SPEND_LIMIT = "enforced_spend_limit_reached"
         pytest.param(
             429,
             {"type": "rate_limit_error", "details": {"error_code": _SPEND_LIMIT}},
-            # A 429 is documented as a RateLimitError, and a program that then falls back to
-            # another model must go on doing so in a patch release.
-            E.RateLimitError,
+            E.QuotaExhaustedError,
             _SPEND_LIMIT,
             id="spend limit",
         ),

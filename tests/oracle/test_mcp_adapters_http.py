@@ -818,10 +818,8 @@ def test_uses_the_current_http_request_when_another_request_registered_the_resou
 
 
 @testing.effect
-def test_keeps_stateful_and_stateless_request_contexts_apart():
-    """A guard on 0.7.x: Effect 4.2.1's title for this reads the modern call's string result as
-    plain text (Effect #11179), which waits for 0.8.0; until then 2026-07-28 keeps it as
-    ``structuredContent``."""
+def test_should_isolate_interleaved_stateful_and_stateless_request_contexts():
+    """McpServer protocol adapters / should isolate interleaved stateful and stateless request contexts"""  # noqa: E501
     fixture = yield from _fixture()
     legacy = yield from _initialize(
         fixture, "2025-11-25", {"roots": {}}, {"name": "legacy-client", "version": "1.0.0"}
@@ -842,7 +840,7 @@ def test_keeps_stateful_and_stateless_request_contexts_apart():
     )
     modern = yield from read_message(response)
     assert response.headers.get("mcp-session-id") is None
-    assert modern["result"]["structuredContent"] == json.dumps({"sampling": {}})
+    assert _text_of(modern) == json.dumps({"sampling": {}})
     assert _text_of((yield from legacy.tool("capability"))) == json.dumps({"roots": {}})
 
 

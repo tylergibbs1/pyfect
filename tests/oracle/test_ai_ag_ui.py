@@ -5,6 +5,7 @@ Each test's docstring is the Effect test title (with its ``describe``).
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 import pyfect as fx
@@ -295,19 +296,19 @@ def test_maps_each_model_round_to_a_step_of_ag_ui_events():
     )
     assert list(events) == [
         {"type": "STEP_STARTED", "stepName": "step-1"},
-        {"type": "REASONING_START", "messageId": "r1"},
-        {"type": "REASONING_MESSAGE_START", "messageId": "r1", "role": "reasoning"},
-        {"type": "REASONING_MESSAGE_CONTENT", "messageId": "r1", "delta": "Thinking"},
-        {"type": "REASONING_MESSAGE_END", "messageId": "r1"},
-        {"type": "REASONING_END", "messageId": "r1"},
-        {"type": "TEXT_MESSAGE_START", "messageId": "m1", "role": "assistant"},
-        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Checking"},
-        {"type": "TEXT_MESSAGE_END", "messageId": "m1"},
+        {"type": "REASONING_START", "messageId": "msg-1"},
+        {"type": "REASONING_MESSAGE_START", "messageId": "msg-1", "role": "reasoning"},
+        {"type": "REASONING_MESSAGE_CONTENT", "messageId": "msg-1", "delta": "Thinking"},
+        {"type": "REASONING_MESSAGE_END", "messageId": "msg-1"},
+        {"type": "REASONING_END", "messageId": "msg-1"},
+        {"type": "TEXT_MESSAGE_START", "messageId": "msg-2", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-2", "delta": "Checking"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "msg-2"},
         {
             "type": "TOOL_CALL_START",
             "toolCallId": "call-1",
             "toolCallName": "GetWeather",
-            "parentMessageId": "m1",
+            "parentMessageId": "msg-2",
         },
         {"type": "TOOL_CALL_ARGS", "toolCallId": "call-1", "delta": '{"city":'},
         {"type": "TOOL_CALL_ARGS", "toolCallId": "call-1", "delta": '"Paris"}'},
@@ -316,21 +317,111 @@ def test_maps_each_model_round_to_a_step_of_ag_ui_events():
             "type": "TOOL_CALL_START",
             "toolCallId": "call-2",
             "toolCallName": "GetTime",
-            "parentMessageId": "m1",
+            "parentMessageId": "msg-2",
         },
         {"type": "TOOL_CALL_ARGS", "toolCallId": "call-2", "delta": '{"zone":"CET"}'},
         {"type": "TOOL_CALL_END", "toolCallId": "call-2"},
         {
             "type": "TOOL_CALL_RESULT",
-            "messageId": "msg-1",
+            "messageId": "msg-3",
             "toolCallId": "call-1",
             "content": '{"temp":20}',
         },
         {"type": "STEP_FINISHED", "stepName": "step-1"},
         {"type": "STEP_STARTED", "stepName": "step-2"},
-        {"type": "TEXT_MESSAGE_START", "messageId": "m2", "role": "assistant"},
-        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m2", "delta": "Sunny"},
-        {"type": "TEXT_MESSAGE_END", "messageId": "m2"},
+        {"type": "TEXT_MESSAGE_START", "messageId": "msg-4", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-4", "delta": "Sunny"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "msg-4"},
+        {"type": "STEP_FINISHED", "stepName": "step-2"},
+    ]
+
+
+@testing.effect
+def test_generates_unique_message_ids_when_part_ids_repeat_across_rounds_and_runs():
+    """AgUi / fromStreamParts / generates unique message ids when part ids repeat across rounds and runs (Effect main, #12304)"""  # noqa: E501
+
+    def round(reasoning: str, text: str, call: str) -> list[R.AnyPart]:
+        return [
+            R.ReasoningStartPart(id="0"),
+            R.ReasoningDeltaPart(id="0", delta=reasoning),
+            R.ReasoningEndPart(id="0"),
+            R.TextStartPart(id="0"),
+            R.TextDeltaPart(id="0", delta=text),
+            R.TextEndPart(id="0"),
+            R.ToolCallPart(id=call, name="GetWeather", params={}),
+            R.FinishPart(reason="stop", usage=_USAGE),
+        ]
+
+    def ids(events: Iterable[Any]) -> list[tuple[str, str]]:
+        return [
+            (event["type"], event.get("messageId") or event["parentMessageId"])
+            for event in events
+            if "messageId" in event or event["type"] == "TOOL_CALL_START"
+        ]
+
+    def expected(reasoning: str, text: str) -> list[tuple[str, str]]:
+        return [
+            ("REASONING_START", reasoning),
+            ("REASONING_MESSAGE_START", reasoning),
+            ("REASONING_MESSAGE_CONTENT", reasoning),
+            ("REASONING_MESSAGE_END", reasoning),
+            ("REASONING_END", reasoning),
+            ("TEXT_MESSAGE_START", text),
+            ("TEXT_MESSAGE_CONTENT", text),
+            ("TEXT_MESSAGE_END", text),
+            ("TOOL_CALL_START", text),
+        ]
+
+    def collect(parts: list[R.AnyPart]) -> fx.Effect[Any, Any, Any]:
+        return stream.from_iterable(parts).pipe(ag_ui.from_stream_parts).run_collect()
+
+    first = round("Think 1", "First", "call-1") + round("Think 2", "Second", "call-2")
+    run1, run2 = yield from _with_sequential_ids(
+        collect(first).zip(collect(round("Think 3", "Third", "call-3")))
+    )
+    assert ids(run1) == expected("msg-1", "msg-2") + expected("msg-3", "msg-4")
+    assert ids(run2) == expected("msg-5", "msg-6")
+
+
+@testing.effect
+def test_opens_and_closes_messages_for_deltas_streamed_without_start_and_end_parts():
+    """AgUi / fromStreamParts / opens and closes messages for deltas streamed without start and end parts (Effect main, #12304)"""  # noqa: E501
+    parts: list[R.AnyPart] = [
+        R.ReasoningDeltaPart(id="0", delta="Thinking"),
+        R.TextDeltaPart(id="0", delta="a"),
+        R.TextDeltaPart(id="0", delta="b"),
+        R.ToolCallPart(id="call-1", name="GetWeather", params={}),
+        R.FinishPart(reason="tool-calls", usage=_USAGE),
+        R.TextDeltaPart(id="0", delta="c"),
+        R.FinishPart(reason="stop", usage=_USAGE),
+    ]
+    events = yield from _with_sequential_ids(
+        stream.from_iterable(parts).pipe(ag_ui.from_stream_parts).run_collect()
+    )
+    assert list(events) == [
+        {"type": "STEP_STARTED", "stepName": "step-1"},
+        {"type": "REASONING_START", "messageId": "msg-1"},
+        {"type": "REASONING_MESSAGE_START", "messageId": "msg-1", "role": "reasoning"},
+        {"type": "REASONING_MESSAGE_CONTENT", "messageId": "msg-1", "delta": "Thinking"},
+        {"type": "TEXT_MESSAGE_START", "messageId": "msg-2", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-2", "delta": "a"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-2", "delta": "b"},
+        {
+            "type": "TOOL_CALL_START",
+            "toolCallId": "call-1",
+            "toolCallName": "GetWeather",
+            "parentMessageId": "msg-2",
+        },
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call-1", "delta": "{}"},
+        {"type": "TOOL_CALL_END", "toolCallId": "call-1"},
+        {"type": "REASONING_MESSAGE_END", "messageId": "msg-1"},
+        {"type": "REASONING_END", "messageId": "msg-1"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "msg-2"},
+        {"type": "STEP_FINISHED", "stepName": "step-1"},
+        {"type": "STEP_STARTED", "stepName": "step-2"},
+        {"type": "TEXT_MESSAGE_START", "messageId": "msg-3", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-3", "delta": "c"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "msg-3"},
         {"type": "STEP_FINISHED", "stepName": "step-2"},
     ]
 

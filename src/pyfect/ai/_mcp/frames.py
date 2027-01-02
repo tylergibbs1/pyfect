@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Any, NewType, cast
 
 from pyfect import _json_text
+from pyfect.ai.mcp_schema import RequestId, parse_request_id
 
 Frame = NewType("Frame", str)
 """One message written as JSON text."""
@@ -18,6 +19,18 @@ Frame = NewType("Frame", str)
 def write(message: object) -> Frame:
     """``message`` as JSON text, written as JavaScript writes it."""
     return Frame(_json_text.stringify(message))
+
+
+_MAX_SAFE_INTEGER = 2**53 - 1
+
+
+def id_to_answer(value: object) -> RequestId | None:
+    """``value`` as the id of a request to serve (Effect's ``isRequestId``): a string, or a
+    whole number that a peer counting in floats holds exactly, else ``None``."""
+    id = parse_request_id(value)
+    if id is None or isinstance(id, str):
+        return id
+    return id if abs(id) <= _MAX_SAFE_INTEGER and float(id).is_integer() else None
 
 
 def read(frame: str) -> _json_text.Json:
@@ -48,18 +61,10 @@ def _is_whole_float(value: object) -> bool:
     return isinstance(value, float) and value.is_integer()
 
 
-_FLOAT_DIGITS = 1e17
-"""A peer that counts in floats writes every whole number below this in full (17 digits tell any
-two floats apart), and may round a larger one, which is still read as the float it has."""
-
-
 def _marking_rounded(text: str) -> float:
     value = float(text)
-    if not value.is_integer():
-        return value
-    if value == 0:
+    if not value.is_integer() or abs(value) > _MAX_SAFE_INTEGER:
+        return value  # no id to answer, rounded or not
+    if value == 0:  # an exponent can be too small for a Decimal
         return _Rounded(value) if text.lower().partition("e")[0].strip("-.0") else value
-    written = Decimal(text)
-    if written == value or (abs(value) >= _FLOAT_DIGITS and written == written.to_integral_value()):
-        return value
-    return _Rounded(value)
+    return value if Decimal(text) == value else _Rounded(value)

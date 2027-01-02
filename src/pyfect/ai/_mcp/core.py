@@ -15,6 +15,7 @@ from typing import Any, Literal, Never, Protocol, cast
 
 from pyfect._all import all as all_effects
 from pyfect._core import Effect
+from pyfect._layer_core import MemoMap
 from pyfect.ai._mcp import skills
 from pyfect.ai._mcp.invoke import (
     HIDDEN,
@@ -67,7 +68,7 @@ from pyfect.effect import (
 )
 from pyfect.errors import IllegalArgumentError, NoSuchElementException
 from pyfect.pubsub import Atomic, PubSub, Subscription
-from pyfect.scope import Scope
+from pyfect.scope import CloseableScope, Scope
 
 type RequestServices = McpRequestContext | McpServerClient
 """What a handler is given by the request it serves."""
@@ -301,7 +302,11 @@ class McpServerService:
     """Effect's ``McpServer`` service: what a server offers and its
     notifications (see ``pyfect.ai.mcp_server``)."""
 
-    def __init__(self) -> None:
+    def __init__(self, memo_map: MemoMap, scope: CloseableScope) -> None:
+        self.memo_map = memo_map
+        """Shares the builds of ``run_stdio``'s ``registrations``, which ``scope`` holds: their
+        handlers stay registered after a session ends."""
+        self.scope = scope
         self._tools: dict[str, ToolEntry] = {}
         self._resources: dict[str, ResourceEntry] = {}
         self._templates: dict[str, ResourceTemplateEntry] = {}

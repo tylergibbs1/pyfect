@@ -9,8 +9,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from pyfect.ai._mcp import skills
-from pyfect.ai._mcp.dispatch import CLIENT_CAPABILITIES_META, PROTOCOL_VERSION_META
+from pyfect.ai._mcp import frames, skills
+from pyfect.ai._mcp.dispatch import CLIENT_CAPABILITIES_META, PROTOCOL_VERSION_META, is_json_rpc
 from pyfect.ai._mcp.projection import unsupported_version_message
 from pyfect.ai._mcp.routing_header import decode_routing_header
 from pyfect.ai.mcp_protocol import AnyProtocolAdapter, Registry
@@ -55,6 +55,8 @@ Skills extension's)."""
 class Accepted:
     acknowledge: bool
     """Nothing in the body expects an answer: reply 202."""
+    stateless: bool = False
+    """It is served without a session, even when a header names one."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +88,7 @@ def _record(value: object) -> dict[str, Any] | None:
 
 
 def _is_id(value: object) -> bool:
-    return parse_request_id(value) is not None
+    return frames.id_to_answer(value) is not None
 
 
 def _error(code: int, message: str, data: object = None) -> JsonObject:
@@ -120,19 +122,17 @@ def _is_response(message: object) -> bool:
         record.get("jsonrpc") == "2.0"
         and "method" not in record
         and "id" in record
-        and (_is_id(record["id"]) or record["id"] is None)
+        and (record["id"] is None or parse_request_id(record["id"]) is not None)
         and (("result" in record) != ("error" in record))
     )
 
 
 def _expects_answer(entry: object) -> bool:
     """Whether a batch's entry is answered: a request, or what is no message at all."""
-    record = _record(entry)
-    if record is None:
+    if not is_json_rpc(entry):
         return True
-    if "method" in record:
-        return "id" in record
-    return "result" not in record and "error" not in record
+    record = _record(entry) or {}
+    return "method" in record and "id" in record
 
 
 def has_request_protocol_version(message: object) -> bool:
@@ -156,16 +156,6 @@ class Admitter:
     def _is_stateless_version(self, headers: Mapping[str, str]) -> bool:
         stateless = self._stateless
         return stateless is not None and headers.get(VERSION_HEADER) == stateless.protocol_version
-
-    def _revisions(
-        self, headers: Mapping[str, str], session: Session
-    ) -> Sequence[AnyProtocolAdapter]:
-        """What a POST may be speaking: its session's revision, or, with no live
-        session, the one its header names, else any the server has."""
-        if not isinstance(session, str):
-            return (session,)
-        version = headers.get(VERSION_HEADER)
-        return [p for p in self.registry.protocols if version in (None, p.protocol_version)]
 
     def unsupported(self, requested: str) -> Rejected:
         data = {"supported": list(self.registry.versions), "requested": requested}
@@ -273,7 +263,7 @@ class Admitter:
             return self._batch(headers, cast("list[object]", parsed), session)
         record = _record(parsed) or {}
         has_id = "id" in record
-        id = parse_request_id(record.get("id"))
+        id = frames.id_to_answer(record.get("id"))
         is_request = _is_request(parsed)
         is_response = _is_response(parsed)
         selected = self.select(headers, parsed, session)
@@ -295,33 +285,25 @@ class Admitter:
         if is_request and stateless and method not in STATELESS_METHODS:
             message = f"Method not found: {method}"
             return Rejected(404, _error(METHOD_NOT_FOUND_ERROR_CODE, message), id)
-        return Accepted(acknowledge=not is_request or not has_id)
+        return Accepted(acknowledge=not is_request or not has_id, stateless=stateless)
 
     def _batch(
         self, headers: Mapping[str, str], messages: Sequence[object], session: Session
     ) -> Admission:
         if not messages:
             return Rejected(400, _error(INVALID_REQUEST_ERROR_CODE, "Invalid Request"))
-        # The session is looked up last: a 404 asks for a new one, which helps only a
-        # batch with nothing else wrong. Effect looks it up first.
-        live = "absent" if session == "unknown" else session
-        checked = self.session(headers, live, initialize=False)
-        if isinstance(checked, Rejected):
-            return checked
+        selected = self.session(headers, session, initialize=False)
+        if isinstance(selected, Rejected):
+            return selected
         if (
             self._is_stateless_version(headers)
             or any(has_request_protocol_version(m) for m in messages)
             or any((_record(m) or {}).get("method") == "initialize" for m in messages)
-            or session == "absent"
-            or not any(p.accepts_batches for p in self._revisions(headers, session))
+            or selected is None
+            or not selected.accepts_batches
         ):
             return invalid_request(
                 400,
                 "JSON-RPC batches are not supported; send each message in its own POST request",
             )
-        found = self.session(headers, session, initialize=False)
-        if isinstance(found, Rejected):
-            if all(_is_request(m) or _is_response(m) for m in messages):
-                return found
-            return Rejected(400, _error(INVALID_REQUEST_ERROR_CODE, "Invalid Request"))
         return Accepted(acknowledge=not any(map(_expects_answer, messages)))

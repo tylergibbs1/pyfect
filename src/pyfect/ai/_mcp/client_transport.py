@@ -24,7 +24,7 @@ from pyfect.ai._mcp.client_wire import (
     reply_to_server,
     routing_headers,
 )
-from pyfect.ai._mcp.ndjson import ndjson_lines
+from pyfect.ai._mcp.ndjson import decoded, ndjson_lines
 from pyfect.ai.mcp_client_error import (
     ClosedError,
     ConfigurationError,
@@ -50,7 +50,7 @@ from pyfect.process import ChildProcessSpawner, Command
 from pyfect.queue import Queue
 from pyfect.scope import Scope, add_finalizer
 
-type ClientProtocolVersion = Literal["2025-11-25", "2026-07-28"]
+type ClientProtocolVersion = Literal["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]
 type ClientProtocol = ProtocolAdapter[ClientProtocolVersion]
 
 CLOSE_TIMEOUT = millis(5000)
@@ -177,9 +177,10 @@ def stdio(
             response = pending.get(id)
             return _VOID if response is None else response.succeed(message).as_void()
 
-        def line(text: str | LineTooLongError) -> Effect[None, McpClientError]:
-            if isinstance(text, LineTooLongError):
+        def receive_line(line: bytes | LineTooLongError) -> Effect[None, McpClientError]:
+            if isinstance(line, LineTooLongError):
                 return fail(limit_error("MCP message exceeds maxMessageBytes"))
+            text = decoded(line, "replace")
             if not text.strip():
                 return _VOID
             return parse_message(text, max_bytes).flat_map(receive)
@@ -201,8 +202,8 @@ def stdio(
         yield from process.stderr.run_drain().ignore().fork_scoped()
         drained = Deferred[None]()
         yield from (
-            ndjson_lines(process.stdout.decode_text(), max_bytes)
-            .run_for_each(line)
+            ndjson_lines(process.stdout, max_bytes)
+            .run_for_each(receive_line)
             .map_error(as_client_error)
             .and_then(fail(failure(TransportError("MCP server closed stdout"))))
             .catch_all(closing.close)

@@ -1329,6 +1329,28 @@ def test_stream_malformed_arguments_deferred():
 
 
 @testing.effect
+def test_stream_ends_the_params_of_a_call_sent_as_empty():
+    """Not an Effect title: every call ends its parameters, also one whose arguments never
+    parsed and which is then sent as ``{}`` (Effect-TS/effect#12153)."""
+    call = {
+        "index": 0,
+        "id": "call-1",
+        "type": "function",
+        "function": {"name": "ProbeTool", "arguments": ""},
+    }
+    events = [
+        _chunk(choices=[{"index": 0, "delta": {"tool_calls": [call]}}]),
+        _chunk(choices=[{"index": 0, "finish_reason": "tool_calls", "delta": {}}]),
+    ]
+    toolkit = K.make(T.make("ProbeTool", success=S.String))
+    parts = yield from _stream(
+        events, prompt="call the tool", toolkit=toolkit, disable_tool_call_resolution=True
+    )
+    kinds = [part.type for part in parts if part.type.startswith("tool-")]
+    assert kinds == ["tool-params-start", "tool-params-end", "tool-call"]
+
+
+@testing.effect
 def test_stream_empty_fragment_after_call():
     """OpenRouterLanguageModel / streamText / ignores an empty fragment after a tool call
     completes"""

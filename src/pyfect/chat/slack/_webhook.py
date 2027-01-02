@@ -20,7 +20,7 @@ from pyfect.chat.chat_handler import NotAccepted
 from pyfect.chat.chat_interaction import Late
 from pyfect.chat.slack import _json
 from pyfect.chat.slack._interactions import Body
-from pyfect.chat.slack._normalize import normalize
+from pyfect.chat.slack._normalize import Identity, normalize
 from pyfect.crypto import mac as _mac
 from pyfect.crypto.mac import Mac
 from pyfect.duration import Duration
@@ -107,7 +107,7 @@ class Options:
     verify: Verify
     app_id: str
     team_id: str
-    bot_user_id: Effect[str, ChatError]
+    identity: Effect[Identity, ChatError]
     handle: Callable[[ChatEvent], Effect[None, NotAccepted]]
     deadline: Duration
     max_body_size: ByteSize
@@ -141,12 +141,12 @@ def handle_request(request: ServerRequest, options: Options) -> Effect[HttpServe
             return server_response.text(challenge) if isinstance(challenge, str) else _status(400)
         if envelope.get("type") != "event_callback" or envelope.get("api_app_id") != options.app_id:
             return _status(200)
-        bot_user_id = yield from options.bot_user_id.catch_all(
+        identity = yield from options.identity.catch_all(
             lambda error: fx.log_error(UNAVAILABLE_BOT_USER, error).as_(None)
         )
-        if bot_user_id is None:
+        if identity is None:
             return _status(503)
-        events = normalize(envelope, team_id=options.team_id, bot_user_id=bot_user_id)
+        events = normalize(envelope, identity, team_id=options.team_id)
         return (
             yield from fx.for_each(events, options.handle, discard=True)
             .as_(_status(200))

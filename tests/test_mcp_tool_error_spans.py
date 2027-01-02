@@ -1,10 +1,5 @@
 """The span of a ``tools/call`` whose result has ``isError`` ends as failed, and the client still
-gets the result (Effect-TS/effect#11985).
-
-Effect also changed ``error.type`` from ``tool_error`` to the failure's tag or ``_OTHER``. That
-value is documented and a dashboard can match on it, so pyfect keeps it and names the tag in the
-span's error.
-"""
+gets the result (Effect-TS/effect#11985)."""
 
 from __future__ import annotations
 
@@ -90,7 +85,7 @@ def _call(location: str) -> fx.Effect[tuple[dict[str, Any], NativeSpan], Any, An
 
 @testing.effect
 def test_a_declared_failure_fails_the_span_and_keeps_the_tool_result():
-    """fails the request span with the declared failure tag and keeps the tool result"""
+    """McpServer / tracing / fails the request span with the declared failure tag and keeps the tool result (Effect main, #11985)"""  # noqa: E501
     response, span = yield from _call("Nowhere")
     assert response == {
         "jsonrpc": "2.0",
@@ -104,18 +99,18 @@ def test_a_declared_failure_fails_the_span_and_keeps_the_tool_result():
     assert isinstance(span.status, Ended)
     assert isinstance(span.status.exit, Failure)
     assert str(span.status.exit.cause.squash()) == "Tool call returned an error result: NotFound"
-    assert span.attributes["error.type"] == "tool_error"
+    assert span.attributes["error.type"] == "NotFound"
 
 
 @pytest.mark.parametrize("location", ["Atlantis", "Etna"], ids=["untagged", "defect"])
 def test_an_error_result_without_a_tag_fails_the_span(location: str) -> None:
-    """fails the request span with _OTHER for an untagged tool error"""
+    """McpServer / tracing / fails the request span with _OTHER for an untagged tool error (Effect main, #11985)"""  # noqa: E501
     response, span = fx.run_blocking(fx.scoped(_call(location)))
     assert response["result"]["isError"] is True
     assert isinstance(span.status, Ended)
     assert isinstance(span.status.exit, Failure)
-    assert str(span.status.exit.cause.squash()) == "Tool call returned an error result"
-    assert span.attributes["error.type"] == "tool_error"
+    assert str(span.status.exit.cause.squash()) == "Tool call returned an error result: _OTHER"
+    assert span.attributes["error.type"] == "_OTHER"
 
 
 @testing.effect

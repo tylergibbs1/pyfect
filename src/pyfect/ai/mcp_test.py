@@ -15,7 +15,10 @@ Every message, both ways, is written as JSON text and read back, as the
 transports write and read it, and goes through the server's routing,
 middleware and response encoding, so results and errors are what a wire
 client gets (lists, not tuples). A request answered with an
-error fails with an ``McpError`` of its code, message and data. The server's
+error fails with an ``McpError`` of its code, message and data. On 2026-07-28,
+``call_tool`` and ``get_prompt`` fail with an ``InputRequired`` when the
+handler asks for input: call again with ``inputResponses`` and the same
+``requestState`` to resume it. The server's
 notifications are queued on ``notifications`` in delivery order; its requests
 to the client (elicitation, sampling, roots) are answered with method not
 found. Client and server live in the surrounding ``Scope``.
@@ -26,7 +29,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Never, cast
+from typing import Any, Never, NotRequired, cast
 
 from pyfect._core import Effect
 from pyfect._js import or_default
@@ -59,6 +62,7 @@ from pyfect.ai.mcp_schema import (
     CompleteResult,
     GetPromptResult,
     Implementation,
+    InputRequired,
     InternalError,
     InvalidParams,
     InvalidRequest,
@@ -134,6 +138,25 @@ class Notification:
     payload: JsonObject
 
 
+class ContinuedToolCall(CallToolParams):
+    """A ``tools/call`` request that resumes one which failed with an ``InputRequired``."""
+
+    inputResponses: NotRequired[Mapping[str, Mapping[str, object]]]
+    requestState: NotRequired[str]
+
+
+def _or_input_required(result: JsonObject) -> Effect[Any, InputRequired]:
+    """A result as it is, or the failure of one that asks for input."""
+    if result.get("resultType") != "input_required":
+        return succeed(result)
+    requests = cast("Any", result.get("inputRequests"))
+    return fail(
+        InputRequired(
+            input_requests=requests, request_state=cast("Any", result.get("requestState"))
+        )
+    )
+
+
 @dataclass(eq=False)
 class McpTestClient:
     """A client connected to an in-memory server (Effect's ``McpTest.Client``)."""
@@ -201,8 +224,10 @@ class McpTestClient:
     def list_tools(self, params: JsonObject | None = None) -> Effect[ListToolsResult, McpError]:
         return cast("Any", self.request("tools/list", params))
 
-    def call_tool(self, params: CallToolParams) -> Effect[CallToolResult, McpError]:
-        return cast("Any", self.request("tools/call", params))
+    def call_tool(
+        self, params: CallToolParams | ContinuedToolCall
+    ) -> Effect[CallToolResult, McpError | InputRequired]:
+        return self.request("tools/call", params).flat_map(_or_input_required)
 
     def list_resources(
         self, params: JsonObject | None = None
@@ -226,8 +251,10 @@ class McpTestClient:
     def list_prompts(self, params: JsonObject | None = None) -> Effect[ListPromptsResult, McpError]:
         return cast("Any", self.request("prompts/list", params))
 
-    def get_prompt(self, params: Mapping[str, Any]) -> Effect[GetPromptResult, McpError]:
-        return cast("Any", self.request("prompts/get", params))
+    def get_prompt(
+        self, params: Mapping[str, Any]
+    ) -> Effect[GetPromptResult, McpError | InputRequired]:
+        return self.request("prompts/get", params).flat_map(_or_input_required)
 
     def complete(self, params: CompleteParams) -> Effect[CompleteResult, McpError]:
         return cast("Any", self.request("completion/complete", params))
@@ -325,6 +352,7 @@ def make_client[RE = Never, RR = Never](
 
 __all__ = [
     "DEFAULT_CLIENT_INFO",
+    "ContinuedToolCall",
     "IllegalArgumentError",
     "McpError",
     "McpTestClient",

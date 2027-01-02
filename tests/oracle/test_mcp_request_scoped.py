@@ -134,9 +134,8 @@ def _rounds_of_a_second_call(
 
 
 @testing.live
-def test_a_string_tool_result_is_answered_before_a_scheduler_round_runs():
-    """A guard on 0.7.x: Effect 4.2.1's title for this expects the string result as plain text
-    (Effect #11179), which waits for 0.8.0; until then it is JSON text."""
+def test_answers_an_asynchronous_tools_call_before_a_scheduler_round_runs():
+    """McpServer.layerHttpRequestScoped / answers an asynchronous tools/call before a scheduler round runs"""  # noqa: E501
     echo = T.make("Echo", success=S.String)
     tools = K.make(echo)
     # Effect's ``Promise.resolve``: the handler waits, and a timer of the run, not a round of
@@ -149,7 +148,7 @@ def test_a_string_tool_result_is_answered_before_a_scheduler_round_runs():
     )
     rounds, message = yield from _rounds_of_a_second_call(served, lambda id: _call_tool("Echo", id))
     assert rounds == 0
-    assert message["result"]["content"][0]["text"] == json.dumps("hi")
+    assert message["result"]["content"][0]["text"] == "hi"
 
 
 @testing.effect

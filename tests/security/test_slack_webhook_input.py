@@ -20,6 +20,7 @@ from pyfect.byte_size import ByteSize
 from pyfect.chat.chat_event import ChatEvent, MessageCreated
 from pyfect.chat.slack import _webhook, slack_chat
 from pyfect.chat.slack._interactions import Body
+from pyfect.chat.slack._normalize import Identity
 from pyfect.crypto.native import layer_mac
 from pyfect.duration import Duration, seconds
 from pyfect.exit import Success
@@ -76,7 +77,7 @@ def events_status(body: bytes, sent: dict[str, str] | None = None) -> tuple[int,
                 verify=verify,
                 app_id=APP_ID,
                 team_id=TEAM,
-                bot_user_id=fx.succeed(BOT_USER_ID),
+                identity=fx.succeed(Identity(BOT_USER_ID)),
                 handle=lambda event: fx.sync(lambda: events.append(event)),
                 deadline=seconds(5),
                 max_body_size=ByteSize(LIMIT),

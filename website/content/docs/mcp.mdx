@@ -7,8 +7,8 @@ The [Model Context Protocol](https://modelcontextprotocol.io) lets an AI applica
 tools, resources and prompts that another program serves. `pyfect.ai.mcp_server` serves
 them from the same [toolkits](/docs/ai#tools-and-toolkits) a `LanguageModel` uses, and
 `pyfect.ai.mcp_client` connects to any MCP server. The server speaks the protocol's
-revisions from 2024-11-05 to the stateless 2026-07-28; the client, as Effect's, speaks
-2025-11-25 and 2026-07-28 only.
+revisions from 2024-11-05 to the stateless 2026-07-28; the client, as Effect's, speaks those
+from 2025-03-26 on.
 
 ## Serve a toolkit
 
@@ -23,6 +23,8 @@ tool whose result is another kind of value, such as a list, sends it as text con
 with no `structuredContent` and no output schema in its listing. A tool whose result is
 always absent (no `success=`, which is `S.Void`, or `S.Undefined`) lists no output schema
 and answers with no content; declare `success=S.Null` for a tool whose result is `null`.
+A tool whose result is a string (`success=S.String`) answers with it as plain text and lists
+no output schema; wrap it in a `Struct` for a typed result.
 A tool decodes its arguments with its parameters schema as it is, but lists that schema's
 JSON form, as Effect does, so a parameter such as `S.HashSet` is listed as a JSON array yet
 refuses one unless the tool's `parameters=` is wrapped in `S.to_codec_json(...)`.
@@ -37,9 +39,12 @@ protocols=..., registrations=...)` adds MCP's Streamable HTTP transport to an
 `mcp_server.run_stdio(...)` serves on standard input and output until the input ends, for
 a server that a client starts as a child process; see
 [`examples/mcp_server.py`](https://github.com/tylergibbs1/pyfect/blob/main/examples/mcp_server.py).
-It returns when the input ends, so `run_main` exits 0. `mcp_server.layer_stdio(...)` is
-Effect's form: the end of input interrupts the fiber that built the layer, so `.launch()`
-under `run_main` exits 130. When standard input or output fails, `run_stdio` fails with that
+It returns when the input ends, so `run_main` exits 0. Its `registrations=` are built before
+it reads the first request, and belong to the `McpServer` it is given. A line of input holds
+at most `max_buffer_size` bytes (16 MiB by default), and one that is longer or not valid
+UTF-8 is answered with a parse error. `mcp_server.layer_stdio(...)` is Effect's form: the end
+of input interrupts the fiber that built the layer, so `.launch()` under `run_main` ends, and
+exits 0 too. When standard input or output fails, `run_stdio` fails with that
 error; `layer_stdio` logs it to standard error and the program exits 1. Put the layer below
 your other layers with `layer.provide_merge`. Under `layer.merge` it builds on a fiber of its
 own, which has finished by then, so the program keeps running after the input ends, in Effect
@@ -182,8 +187,8 @@ request that carries it. The client makes no spans of its own, as in Effect, so 
 server's span sits under the HTTP client's `POST` span, in the caller's trace. A tool's arguments are recorded (`gen_ai.tool.call.arguments`)
 only with `toolkit.RecordToolArguments` set to `True`, as they can hold sensitive data. An
 error response records its code (`rpc.status_code`, `error.type`). A tool result with
-`isError` ends the span as failed, with `error.type` set to `tool_error` and an error that names
-the tag of the tool's declared failure.
+`isError` ends the span as failed, with `error.type` set to the tag of the tool's declared
+failure, or `_OTHER` when it has none.
 
 ### Return failures as plain text
 
@@ -259,7 +264,7 @@ The HTTP endpoint checks headers before it runs anything, as Effect does: a
 `MCP-Protocol-Version` the server does not speak gets a 400 with error -32022 and the
 supported versions, and a header that disagrees with the session or with a 2026-07-28
 request's `_meta`, `Mcp-Method` or `Mcp-Name` gets -32020. A 2025-03-26 session may send
-JSON-RPC batches (over HTTP and stdio); their answers come back as one array. Over HTTP, if
+JSON-RPC batches (over HTTP and stdio), and no other revision may; their answers come back as one array. Over HTTP, if
 the batch's handlers send notifications, the reply is an event stream: the notifications, then
 the array. A cancelled request in a batch gets no answer, and an entry that is no valid message
 gets an `Invalid Request` error with a null id.
@@ -322,7 +327,8 @@ Sessions are not what lets a tool ask its client something on this revision. A t
 handler returns `mcp_schema.InputRequired` with keyed requests (`roots/list`,
 `sampling/createMessage`, `elicitation/create`), an opaque `request_state`, or both. The client
 retries with its answers, which the handler reads from `McpRequestContext`'s `input_responses`
-and `request_state`. Requests go out in 2026-07-28's form, so keys it does not carry (such as a
+and `request_state`. `InputRequired` raises a `SchemaError` when it holds neither, or a request
+of another form. Requests go out in 2026-07-28's form, so keys it does not carry (such as a
 URL elicitation's `elicitationId`) are dropped and a malformed one is error -32603. A request whose capabilities the client did not declare gets a 400 with
 error -32021 and the missing `requiredCapabilities`; on earlier revisions a tool's
 `InputRequired` is invalid params. A toolkit tool asks the same way when it declares
@@ -437,7 +443,9 @@ with the registrations, connects an in-memory client and performs the handshake,
 calls tools through the server's routing, middleware and encoding as a wire client would.
 Every message is written as JSON text and read back, both ways, as on stdio and HTTP, so a
 result holds lists where the server's value had tuples, exactly as a wire client reads it. A
-request answered with an error fails with an `McpError` of that code; the server's
+request answered with an error fails with an `McpError` of that code. On 2026-07-28 a tool or
+prompt that asks for input fails with its `InputRequired`; call it again with
+`inputResponses` and the same `requestState` to resume it. The server's
 notifications arrive on `client.notifications`, and its requests to the client get method not
 found.
 
@@ -455,9 +463,10 @@ the same for everyone.
 
 ## Security defaults
 
-- `mcp_server.layer_http` keeps at most `max_sessions` (1000) sessions and answers 503 when
-  they are all in use; a session idle for `session_idle_timeout` (30 minutes) expires. A
-  message larger than `max_message_bytes` (4 MiB, and never more than the app's
+- `mcp_server.layer_http` keeps `max_sessions` (10,000) sessions: at that number a new one ends
+  the idle session unused for the longest, and a session still answering a request is never
+  ended for another. A session idle for `session_idle_timeout` (30 minutes) expires. The client
+  of an ended session gets a 404 and starts a new one. A message larger than `max_message_bytes` (4 MiB, and never more than the app's
   `MaxBodySize`) gets a 413, and so does an `initialize` larger than `max_initialize_bytes`
   (64 KiB). A session keeps only the decoded `initialize` fields.
 - A defect in a tool, resource, prompt or completion handler, or in middleware, is logged and

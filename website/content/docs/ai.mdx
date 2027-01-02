@@ -388,7 +388,8 @@ read the run from `ag_ui_server.RunInput`.
 Client system and developer messages and the run's `context` are dropped unless
 `ag_ui.to_prompt(input, trust_client_instructions=True)` keeps them. For your own run
 logic, `layer_http(path=..., run=...)` takes a function from the run input to a stream of
-events; `ag_ui.from_stream_parts` turns a model's stream into AG-UI events and
+events; `ag_ui.from_stream_parts` turns a model's stream into AG-UI events, each message with a
+fresh id from the `IdGenerator` in scope, and
 `ag_ui.with_run_lifecycle` opens the run, closes whatever was left open and reports a
 failure as `RUN_ERROR`. `ag_ui_server.endpoint(name, path)` and
 `ag_ui_server.agent_handler(agent)` add the endpoint to an `HttpApi` of your own.

@@ -1,5 +1,5 @@
 """How the MCP HTTP endpoint answers a session it doesn't have, the same for a single message
-and a batch (Effect #10941), and the statuses that change leaves alone.
+and a batch (Effect #10941), and a batch's other statuses.
 
 MCP 2025-03-26, the only revision with batches, has a server answer "requests containing that
 session ID" with 404 once the session ended (basic/transports, Session Management, 3): that
@@ -113,7 +113,6 @@ STATELESS_PING: Json = {
         ([PING], "2025-11-25"),
         ([PING], "2026-07-28"),
         ([PING, {"jsonrpc": "2.0"}], None),
-        ([], None),
     ],
     ids=[
         "initialize",
@@ -124,15 +123,14 @@ STATELESS_PING: Json = {
         "2025-11-25",
         "stateless version",
         "invalid message",
-        "empty",
     ],
 )
 @testing.effect
-def test_a_batch_with_another_problem_is_still_a_400(
+def test_a_gone_session_is_reported_before_another_problem(
     body: list[Json], version: str | None, session: str
 ):
-    """A guard: Effect looks the session up first and answers all but the empty one 404,
-    which waits for 0.8.0."""
+    """Effect looks the session up first, so a client learns from any batch that it needs a
+    new one."""
     http = yield from _http(P.v2026_07_28, *STATEFUL, allow_session_termination=True)
     headers = {"mcp-session-id": session}
     if session == "ended":
@@ -140,15 +138,17 @@ def test_a_batch_with_another_problem_is_still_a_400(
         yield from http.execute(R.delete(URL).set_headers(headers))
     if version is not None:
         headers["mcp-protocol-version"] = version
-    assert (yield from _post(http, body, headers)).status == 400
+    yield from _assert_not_found((yield from _post(http, body, headers)))
 
 
 @pytest.mark.parametrize("protocol", [p for p in STATEFUL if not p.accepts_batches])
 @testing.effect
-def test_a_server_without_batches_still_refuses_one(protocol: P.AnyProtocolAdapter):
-    """A guard, with no version header to say which revision the batch is for."""
+def test_a_server_without_batches_refuses_one_of_a_live_session(protocol: P.AnyProtocolAdapter):
     http = yield from _http(protocol)
-    assert (yield from _post(http, [PING], {"mcp-session-id": "unknown"})).status == 400
+    live = {"mcp-session-id": (yield from _open(http, protocol.protocol_version))}
+    assert (yield from _post(http, [PING], live)).status == 400
+    gone = yield from _post(http, [PING], {"mcp-session-id": "unknown"})
+    yield from _assert_not_found(gone)
 
 
 @pytest.mark.parametrize("version", ["2025-03-26", "2025-11-25"])
@@ -162,19 +162,16 @@ def test_a_batch_tells_no_more_about_a_session_than_a_message(version: str):
     live = yield from _post(http, PING, {"mcp-session-id": other})
     unknown = yield from _post(http, PING, {"mcp-session-id": "unknown"})
     assert (live.status, unknown.status) == (200, 404)
-    batch = yield from _post(http, [PING], {"mcp-session-id": "unknown"})
-    assert batch.status == unknown.status
-    refused = {"mcp-protocol-version": "9999-01-01"}
-    answers: list[tuple[int, str]] = []
-    for id in (other, "unknown"):
-        response = yield from _post(http, [PING], {"mcp-session-id": id, **refused})
-        answers.append((response.status, (yield from response.text)))
-    assert answers[0] == answers[1]
+    for refused in ({}, {"mcp-protocol-version": "9999-01-01"}):
+        headers = {"mcp-session-id": "unknown", **refused}
+        batch = yield from _post(http, [PING], headers)
+        single = yield from _post(http, PING, headers)
+        assert (batch.status, (yield from batch.text)) == (single.status, (yield from single.text))
 
 
 @testing.effect
-def test_other_batch_statuses_stay():
-    """A guard: it passes before #10941 too."""
+def test_other_batch_statuses():
+    """Every other status, with the one each body gets for a session that is gone."""
     old, new = "2025-03-26", "2025-11-25"
     http = yield from _http(P.v2026_07_28, P.v2025_11_25, P.v2025_03_26)
     batches = {"mcp-session-id": (yield from _open(http, old)), "mcp-protocol-version": old}
@@ -194,7 +191,7 @@ def test_other_batch_statuses_stay():
         ("initialize, no session", [_initialize(old)], {}, 400),
         ("unsupported version", [PING], {**batches, "mcp-protocol-version": "9999-01-01"}, 400),
         ("stateless version", [PING], {**batches, **stateless}, 400),
-        ("stateless version, unknown session", [PING], {**unknown, **stateless}, 400),
+        ("stateless version, unknown session", [PING], {**unknown, **stateless}, 404),
         ("origin", [PING], {**batches, "origin": "https://attacker.example"}, 403),
         ("origin, unknown session", [PING], {**unknown, "origin": "https://a.example"}, 403),
         ("accept", [PING], {**batches, "accept": "application/json"}, 406),
@@ -207,7 +204,7 @@ def test_other_batch_statuses_stay():
 
 
 @testing.effect
-def test_a_stateless_only_server_still_refuses_the_batch():
-    """A guard: 2026-07-28 has no sessions and ignores the header, so there is none to lack."""
+def test_a_stateless_only_server_has_no_sessions_and_no_batches():
     http = yield from _http(P.v2026_07_28)
-    assert (yield from _post(http, [PING], {"mcp-session-id": "unknown"})).status == 400
+    assert (yield from _post(http, [PING], {})).status == 400
+    yield from _assert_not_found((yield from _post(http, [PING], {"mcp-session-id": "unknown"})))

@@ -12,7 +12,7 @@ from pyfect._fiber import Fiber
 from pyfect.ai._mcp import batch, frames, liveness
 from pyfect.ai._mcp.core import McpServer
 from pyfect.ai._mcp.dispatch import Connection, ServerInfo, error_response
-from pyfect.ai._mcp.ndjson import ndjson_lines
+from pyfect.ai._mcp.ndjson import decoded, ndjson_lines
 from pyfect.ai._mcp.outbox import Outbox
 from pyfect.ai.mcp_protocol import Registry
 from pyfect.ai.mcp_schema import InvalidRequest, JsonObject, ParseError
@@ -22,7 +22,7 @@ from pyfect.errors import Done
 from pyfect.logger import CurrentLogLevel, LogToStderr
 from pyfect.platform_error import PlatformError
 from pyfect.queue import Queue
-from pyfect.rpc.serialization import DEFAULT_MAX_BUFFER_SIZE
+from pyfect.rpc.serialization import MaxBufferSize
 from pyfect.rpc.server import OnStdinEnd
 from pyfect.stdio import Stdio
 
@@ -38,14 +38,12 @@ def _await_batch(fiber: Fiber[None, Never]) -> Effect[object]:
     return fiber.await_exit()
 
 
-def _is_message(value: object) -> bool:
-    """A JSON-RPC message: an object with a ``method``, ``result`` or ``error`` (Effect's
-    ``isJsonRpcMessage``). Anything else is answered as an invalid request with no id."""
-    return isinstance(value, dict) and any(key in value for key in ("method", "result", "error"))
-
-
 def serve(
-    info: ServerInfo, registry: Registry, *, on_stdin_end: OnStdinEnd = "drain"
+    info: ServerInfo,
+    registry: Registry,
+    *,
+    on_stdin_end: OnStdinEnd,
+    max_buffer_size: MaxBufferSize,
 ) -> Effect[None, PlatformError, McpServer | Stdio]:
     """Serve the client on standard input until it ends, then let the
     requests still running finish (``on_stdin_end``). Standard output carries only the
@@ -84,11 +82,11 @@ def serve(
         def unreadable() -> Effect[None]:
             return write(error_response(None, ParseError("Parse error")))
 
-        def receive(line: str) -> Effect[None]:
+        def receive(line: bytes) -> Effect[None]:
             if not line.strip():
                 return _VOID
             try:
-                message: Any = frames.read(line)
+                message: Any = frames.read(decoded(line, "strict"))
             except ValueError:
                 return unreadable()
             if isinstance(message, list):
@@ -102,8 +100,6 @@ def serve(
                     lambda replies: write_batch(replies) if replies else _VOID
                 )
                 return answered.fork_daemon().map(batches.append)
-            if not _is_message(message):
-                return write(error_response(None, InvalidRequest("Invalid Request")))
             return connection.dispatch(message, write)
 
         writer = yield from (
@@ -116,7 +112,7 @@ def serve(
             .fork()
         )
         server.connect(connection)
-        reading = ndjson_lines(io.stdin.decode_text(), DEFAULT_MAX_BUFFER_SIZE).run_for_each(
+        reading = ndjson_lines(io.stdin, max_buffer_size).run_for_each(
             lambda line: unreadable() if isinstance(line, LineTooLongError) else receive(line)
         )
         finished = suspend(lambda: for_each(list(batches), _await_batch)).as_void()

@@ -619,9 +619,7 @@ def test_should_request_input_and_resume_when_a_toolkit_handler_fails_with_input
         )
         result = (yield from read_message(resumed))["result"]
         assert result["resultType"] == "complete", name
-        # Effect 4.2 sends a string result as plain text; here 2026-07-28 still has its JSON
-        # (Effect #11179, for 0.8.0).
-        assert result["content"] == [{"type": "text", "text": '"resumed"'}], name
+        assert result["content"] == [{"type": "text", "text": "resumed"}], name
 
 
 @testing.effect

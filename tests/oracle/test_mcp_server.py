@@ -27,15 +27,17 @@ test_mcp_batch_cancellation.py.
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
 from collections.abc import Callable
 from typing import Any, Never, TypedDict, cast
 
 import pytest
 
 import pyfect as fx
+from pyfect import layer, sink, stdio, stream, testing
 from pyfect import schema as S
-from pyfect import sink, stdio, stream, testing
 from pyfect.ai import mcp_protocol as P
 from pyfect.ai import mcp_schema as MS
 from pyfect.ai import mcp_server as M
@@ -46,18 +48,20 @@ from pyfect.ai import toolkit as K
 from pyfect.ai._mcp.core import PromptEntry, ToolEntry
 from pyfect.context import Context
 from pyfect.deferred import Deferred
-from pyfect.errors import Done
+from pyfect.errors import Done, IllegalArgumentError
+from pyfect.http import http_effect, router, url
 from pyfect.http import request as R
-from pyfect.http import url
 from pyfect.http.client import HttpClientService
 from pyfect.http.response import HttpClientResponse
+from pyfect.http.server_request import ServerRequest
+from pyfect.http.server_response import HttpServerResponse
 from pyfect.platform_error import PlatformError, system_error
 from pyfect.queue import Queue
-from pyfect.rpc.serialization import DEFAULT_MAX_BUFFER_SIZE
 from pyfect.run import default_teardown
 
 from ._mcp import CLIENT_INFO, in_memory_http, stdio_harness
 from ._mcp_http import (
+    Json,
     assert_rejection,
     http_harness,
     initialize_session,
@@ -1035,6 +1039,152 @@ def test_closes_an_already_started_elicitation_stream_on_delete():
     assert not any(message.get("id") == "authorize-tool" for message in remaining)
 
 
+def _session_ping(id: int) -> Json:
+    return {"jsonrpc": "2.0", "id": id, "method": "ping"}
+
+
+@testing.effect
+def test_evicts_the_least_recently_used_idle_http_session_at_max_sessions():
+    """McpServer / evicts the least recently used idle HTTP session when maxSessions is reached"""
+    protocol = P.v2025_11_25
+    harness = yield from http_harness(server_layer("SessionLimit", (protocol,), max_sessions=2))
+    first = yield from initialize_session(harness, protocol)
+    second = yield from initialize_session(harness, protocol)
+    assert (yield from harness.post(_session_ping(1), first)).status == 200
+    third = yield from initialize_session(harness, protocol)
+    assert (yield from harness.post(_session_ping(2), second)).status == 404
+    assert (yield from harness.post(_session_ping(3), first)).status == 200
+    assert (yield from harness.post(_session_ping(4), third)).status == 200
+
+
+@testing.effect
+def test_keeps_an_http_session_with_an_in_flight_stream_alive_past_max_sessions():
+    """McpServer / keeps an HTTP session with an in-flight stream alive past maxSessions until the stream completes"""  # noqa: E501
+    protocol = P.v2025_11_25
+    elicit: Any = {
+        "mode": "url",
+        "message": "Authorize access",
+        "url": "https://example.com/authorize",
+        "elicitationId": "authorization-1",
+    }
+    authorized: Any = {"content": [{"type": "text", "text": "authorized"}]}
+
+    def authorize(_: object) -> fx.Effect[Any, Any, Any]:
+        return (
+            MS.McpServerClient()
+            .flat_map(lambda client: client.get_client)
+            .flat_map(lambda reverse: reverse.elicit(elicit))
+            .as_(authorized)
+            .or_die()
+        )
+
+    registration = _blocking_tool("Authorize", authorize)
+    harness = yield from http_harness(
+        server_layer("SessionLimit", (protocol,), registration, max_sessions=1)
+    )
+    active = yield from initialize_session(harness, protocol, {"elicitation": {"url": {}}})
+    call = {"name": "Authorize", "arguments": {}}
+    response = yield from harness.post(
+        {"jsonrpc": "2.0", "id": "authorize-tool", "method": "tools/call", "params": call}, active
+    )
+    stream = yield from sse_reader(response)
+    elicitation = yield from stream.take()
+    assert elicitation["method"] == "elicitation/create"
+
+    other = yield from initialize_session(harness, protocol)
+    accepted = {"jsonrpc": "2.0", "id": elicitation["id"], "result": {"action": "accept"}}
+    assert (yield from harness.post(accepted, active)).status == 202
+    remaining = yield from stream.drain()
+    [completion] = [message for message in remaining if message.get("id") == "authorize-tool"]
+    assert completion["result"]["content"] == authorized["content"]
+
+    yield from initialize_session(harness, protocol)
+    assert (yield from harness.post(_session_ping(2), active)).status == 404
+    assert (yield from harness.post(_session_ping(3), other)).status == 404
+
+
+@testing.effect
+def test_validates_max_sessions_and_accepts_unbounded():
+    """McpServer / validates maxSessions and accepts unbounded"""
+    protocol = P.v2025_11_25
+    for limit in (0, -1, 1.5, math.nan, math.inf):
+        served = server_layer("SessionLimit", (protocol,), max_sessions=cast("Any", limit))
+        error = yield from http_harness(served).flip()
+        assert isinstance(error, IllegalArgumentError), limit
+    harness = yield from http_harness(
+        server_layer("SessionLimit", (protocol,), max_sessions="unbounded")
+    )
+    first = yield from initialize_session(harness, protocol)
+    assert (yield from harness.post(_session_ping(1), first)).status == 200
+
+
+@testing.effect
+def test_protects_a_new_http_session_until_its_initialize_response_completes():
+    """McpServer / protects a newly initialized HTTP session until its initialize response completes"""  # noqa: E501
+    protocol = P.v2025_11_25
+    paused, release = Deferred[None](), Deferred[None]()
+
+    def pause(
+        request: ServerRequest, response: HttpServerResponse
+    ) -> fx.Effect[HttpServerResponse]:
+        if request.headers.get("x-pause") != "1":
+            return fx.succeed(response)
+        return paused.succeed(None).and_then(release.wait()).as_(response)
+
+    def pausing(app: http_effect.HttpApp[Any, Any]) -> http_effect.HttpApp[Any, Any]:
+        return http_effect.append_pre_response_handler(pause).and_then(app)
+
+    served = server_layer("SessionLimit", (protocol,), max_sessions=1)
+    harness = yield from http_harness(layer.merge(served, router.middleware(pausing, global_=True)))
+    info = {"name": "test", "version": "1.0.0"}
+    params = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": info}
+    initialize = {"jsonrpc": "2.0", "id": "init-1", "method": "initialize", "params": params}
+    pending = yield from harness.post(initialize, {"x-pause": "1"}).fork_scoped()
+    yield from paused.wait()
+
+    yield from initialize_session(harness, protocol)
+    yield from release.succeed(None)
+
+    first = {"Mcp-Session-Id": (yield from pending.join()).headers["mcp-session-id"]}
+    assert (yield from harness.post(_session_ping(1), first)).status == 200
+
+    yield from initialize_session(harness, protocol)
+    assert (yield from harness.post(_session_ping(2), first)).status == 404
+
+
+@testing.effect
+def test_does_not_pin_a_legacy_http_session_from_a_stateless_subscription():
+    """McpServer / does not pin a legacy HTTP session from a stateless subscription carrying its session header"""  # noqa: E501
+    protocol = P.v2025_11_25
+    harness = yield from http_harness(
+        server_layer("MixedSessionLimit", (P.v2026_07_28, protocol), max_sessions=1)
+    )
+    legacy = yield from initialize_session(harness, protocol)
+    metadata = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    response = yield from harness.post(
+        {
+            "jsonrpc": "2.0",
+            "id": "sub-1",
+            "method": "subscriptions/listen",
+            "params": {"notifications": {"toolsListChanged": True}, "_meta": metadata},
+        },
+        {
+            "Mcp-Session-Id": legacy["Mcp-Session-Id"],
+            "Mcp-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "subscriptions/listen",
+        },
+    )
+    subscription = yield from sse_reader(response)
+    acknowledged = yield from subscription.take()
+    assert acknowledged["method"] == "notifications/subscriptions/acknowledged"
+
+    yield from initialize_session(harness, protocol)
+    assert (yield from harness.post(_session_ping(1), legacy)).status == 404
+
+
 @testing.effect
 def test_should_deliver_url_elicitation_completion_before_the_tool_result():
     """McpServer / should deliver URL elicitation completion before the tool result when the tool awaits notification delivery"""  # noqa: E501
@@ -1547,27 +1697,197 @@ def _stdio_writing(
 _STDOUT_FAILED = system_error("WriteZero", module="Stdio", method="stdout")
 
 
+def _output_to(
+    write: Callable[[Any], fx.Effect[None, PlatformError]],
+) -> Callable[..., stdio.Output]:
+    def output(*, end_on_done: bool = False) -> stdio.Output:
+        return cast("stdio.Output", sink.for_each(write))
+
+    return output
+
+
+def _session(
+    registrations: fx.layer.Layer[Any, Any, Any] | None = None,
+) -> fx.Effect[None, Any, M.McpServer | stdio.Stdio]:
+    return M.run_stdio(
+        name="TestServer",
+        version="1.0.0",
+        protocols=[P.v2025_06_18],
+        registrations=registrations,
+    )
+
+
 @testing.effect
-def test_should_fail_run_stdio_with_the_stdout_error_when_replies_are_blocked():
-    """McpServer / stdio / stdio sessions / should fail runStdio with the stdout error when replies are blocked (Effect main, #12145)"""  # noqa: E501
+def test_should_complete_run_stdio_after_the_final_write():
+    """McpServer / stdio / stdio sessions / should complete runStdio after the final write (Effect main, #12145)"""  # noqa: E501
+    write_started = Deferred[None]()
+    finish_write = Deferred[None]()
+    written: list[object] = []
+
+    def write(chunk: Any) -> fx.Effect[None]:
+        answered = fx.sync(lambda: written.append(json.loads(chunk)["id"]))
+        return write_started.succeed(None).and_then(finish_write.wait()).and_then(answered)
+
+    io = stdio.layer_test(
+        stdin=stream.make(_line(_INITIALIZE_2025_06_18)), stdout=_output_to(write)
+    )
+    session = yield from _session().pipe(fx.provide(M.layer)).pipe(fx.provide(io)).fork_scoped()
+    yield from write_started.wait()
+    for _ in range(50):
+        yield from fx.yield_now()
+    assert session.poll_unsafe() is None
+    yield from finish_write.succeed(None)
+    yield from session.join()
+    assert written == [1]
+
+
+@fx.gen
+def _stalled():
+    """A session whose first write is stalled, with more replies than the output queue holds,
+    and the outcome that write waits for."""
     write_started = Deferred[None]()
     written = Deferred[None, PlatformError]()
 
     def write(_: object) -> fx.Effect[None, PlatformError]:
         return write_started.succeed(None).and_then(written.wait())
 
-    # More replies than the output queue can hold.
     pings = [{"jsonrpc": "2.0", "id": id, "method": "ping"} for id in range(2, 22)]
     io = _stdio_writing(write, _INITIALIZE_2025_06_18, *pings)
-    served = M.run_stdio(name="s", version="1", protocols=[P.v2025_06_18]).pipe(
-        fx.provide_service(M.McpServer, (yield from M.make()))
-    )
-    session = yield from served.pipe(fx.provide(io)).fork_scoped()
+    session = yield from _session().pipe(fx.provide(M.layer)).pipe(fx.provide(io)).fork_scoped()
     yield from write_started.wait()
     for _ in range(50):
         yield from fx.yield_now()
+    return session, written
+
+
+@testing.effect
+def test_should_fail_run_stdio_with_the_stdout_error_when_replies_are_blocked():
+    """McpServer / stdio / stdio sessions / should fail runStdio with the stdout error when replies are blocked (Effect main, #12145)"""  # noqa: E501
+    session, written = yield from _stalled
     yield from written.fail(_STDOUT_FAILED)
     assert (yield from session.join().flip()) is _STDOUT_FAILED
+
+
+@testing.effect
+def test_should_finish_interrupting_run_stdio_when_stdout_has_stalled():
+    """McpServer / stdio / stdio sessions / should finish interrupting runStdio when stdout has stalled (Effect main, #12145)"""  # noqa: E501
+    session, _ = yield from _stalled
+    yield from session.interrupt()
+    assert session.poll_unsafe() is not None
+
+
+@testing.effect
+def test_should_complete_run_stdio_sessions_independently_when_they_share_a_registry():
+    """McpServer / stdio / stdio sessions / should complete runStdio sessions independently when they share a registry (Effect main, #12145)"""  # noqa: E501
+    server = yield from M.make()
+
+    @fx.gen
+    def start():
+        stdin = Queue[bytes, Done]()
+        replies = Queue[object]()
+
+        def write(chunk: Any) -> fx.Effect[None]:
+            return replies.offer(json.loads(chunk)["id"]).as_void()
+
+        io = stdio.layer_test(stdin=stream.from_queue(stdin), stdout=_output_to(write))
+        served = _session().pipe(fx.provide_service(M.McpServer, server))
+        fiber = yield from served.pipe(fx.provide(io)).fork_scoped()
+        yield from stdin.offer(_line(_INITIALIZE_2025_06_18))
+        assert (yield from replies.take()) == 1
+        return stdin, replies, fiber
+
+    first_stdin, _, first = yield from start
+    second_stdin, second_replies, second = yield from start
+    yield from first_stdin.end()
+    yield from first.join()
+    yield from second_stdin.offer(_line({"jsonrpc": "2.0", "id": 2, "method": "ping"}))
+    assert (yield from second_replies.take()) == 2
+    yield from second_stdin.end()
+    yield from second.join()
+
+
+_READ_SHARED: list[dict[str, Any]] = [
+    _INITIALIZE_2025_06_18,
+    _INITIALIZED,
+    {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "resources/read",
+        "params": {"uri": "file:///shared.txt"},
+    },
+]
+
+
+@testing.effect
+def test_should_build_run_stdio_registrations_once_per_registry_and_retry_a_failed_build():
+    """McpServer / stdio / stdio sessions / should build runStdio registrations once per registry and retry a failed build (Effect main, #12145)"""  # noqa: E501
+    events: list[str] = []
+    attempts = itertools.count(1)
+
+    def record(event: str) -> fx.Effect[None]:
+        return fx.sync(lambda: events.append(event))
+
+    @fx.gen
+    def register():
+        attempt = next(attempts)
+        yield from fx.log("registering")
+        yield from fx.add_finalizer(lambda _: record(f"released {attempt}"))
+        if attempt == 1:
+            yield from fx.fail("registration failed")
+        yield from M.register_resource(
+            uri="file:///shared.txt",
+            name="shared",
+            content=record(f"read {attempt}").as_("shared"),
+        )
+
+    registrations = layer.effect_discard(register).pipe(layer.provide(M.layer))
+    session = _session(registrations).pipe(
+        fx.provide(stdio.layer_test(stdin=stream.make(b"".join(map(_line, _READ_SHARED)))))
+    )
+
+    @fx.gen
+    def sessions():
+        assert (yield from session.flip()) == "registration failed"
+        yield from session
+        yield from session
+
+    yield from sessions.pipe(fx.provide(M.layer))
+    assert events == ["released 1", "read 2", "read 2", "released 2"]
+    # stdout is reserved for protocol messages
+    assert (yield from testing.log_lines) == []
+
+
+@testing.effect
+def test_layer_stdio_registrations_log_to_standard_error():
+    """Not an Effect title: ``McpServer.layerStdio`` sets ``LogToStderr`` for its
+    ``registrations`` too, as standard output is the protocol's."""
+    registrations = layer.effect_discard(fx.log("registering"))
+    io = stdio.layer_test(stdin=stream.never)
+    yield from (
+        M.layer_stdio(name="s", version="1", protocols=[P.v2025_06_18], registrations=registrations)
+        .pipe(layer.provide(io))
+        .build()
+    )
+    assert (yield from testing.log_lines) == []
+    assert "registering" in "\n".join(map(str, (yield from testing.error_lines)))
+
+
+@testing.effect
+def test_a_line_that_is_not_utf_8_gets_a_parse_error_and_the_next_line_is_served():
+    """Not an Effect title: #12097 rejects such a line in the NDJSON parser under
+    ``McpServer.layerStdio``. It was read with U+FFFD in place of the bytes."""
+    harness = yield from stdio_harness(P.v2025_06_18)
+    yield from harness.initialize()
+    yield from harness.send_chunk(b'{"jsonrpc":"2.0","id":"caf\xe9","method":"ping"}\n')
+    assert (yield from harness.take_message) == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32700, "message": "Parse error"},
+    }
+    # A character split across two chunks is one character.
+    yield from harness.send_chunk(b'{"jsonrpc":"2.0","id":"caf\xc3')
+    yield from harness.send_chunk(b'\xa9","method":"ping"}\n')
+    assert (yield from harness.receive())["id"] == "café"
 
 
 def _failing_write(_: object) -> fx.Effect[None, PlatformError]:
@@ -1771,7 +2091,7 @@ def test_should_give_each_layer_stdio_server_its_own_protocol_in_one_layer_graph
 
 @testing.effect
 def test_should_skip_blank_lines_answer_malformed_and_invalid_lines_and_initialize():
-    """McpServer / stdio / should skip blank lines, answer malformed and invalid lines with errors and initialize from the same chunk"""  # noqa: E501
+    """McpServer / stdio / should skip blank lines, answer malformed and invalid lines with errors and initialize from the same chunk (the jsonrpc 1.0 line from Effect main, #12097)"""  # noqa: E501
     out = yield from Queue[str].unbounded()
 
     def output(*, end_on_done: bool = False) -> stdio.Output:
@@ -1785,27 +2105,28 @@ def test_should_skip_blank_lines_answer_malformed_and_invalid_lines_and_initiali
         .pipe(
             fx.layer.provide(
                 stdio.layer_test(
-                    stdin=stream.make(b' \t\n{\n{"id":5}\n' + _initialize_line(1)).concat(
-                        stream.never
-                    ),
+                    stdin=stream.make(
+                        b' \t\n{\n{"id":5}\n{"jsonrpc":"1.0","id":6,"method":"ping"}\n'
+                        + _initialize_line(1)
+                    ).concat(stream.never),
                     stdout=output,
                 )
             )
         )
-        # On its own fiber: the server interrupts the fiber that built it when it ends.
         .build()
-        .fork_scoped()
     )
     assert json.loads((yield from out.take())) == {
         "jsonrpc": "2.0",
         "id": None,
         "error": {"code": -32700, "message": "Parse error"},
     }
-    assert json.loads((yield from out.take())) == {
+    invalid_request = {
         "jsonrpc": "2.0",
         "id": None,
         "error": {"code": -32600, "message": "Invalid Request"},
     }
+    assert json.loads((yield from out.take())) == invalid_request
+    assert json.loads((yield from out.take())) == invalid_request
     response = json.loads((yield from out.take()))
     assert response["id"] == 1
     assert response["result"] is not None
@@ -1814,10 +2135,10 @@ def test_should_skip_blank_lines_answer_malformed_and_invalid_lines_and_initiali
 @testing.effect
 def test_should_answer_a_line_over_max_buffer_size_and_continue_with_the_next_line():
     """McpServer / stdio / should answer a line over maxBufferSize with a parse error and continue with the next line (Effect main, #12097)"""  # noqa: E501
-    harness = yield from stdio_harness(P.v2025_06_18)
+    harness = yield from stdio_harness(P.v2025_06_18, max_buffer_size=256)
     yield from harness.initialize()
     start = b'{"jsonrpc":"2.0","id":2,"method":"ping","params":{"pad":"'
-    yield from harness.send_chunk(start + b"a" * DEFAULT_MAX_BUFFER_SIZE)
+    yield from harness.send_chunk(start + b"a" * 200)
     yield from harness.send_chunk(b"b" * 200 + b'"}}\n')
     assert (yield from harness.take_message) == {
         "jsonrpc": "2.0",
@@ -1861,10 +2182,9 @@ _MODEL_OUTPUT_LAYER = M.toolkit(_MODEL_OUTPUT_KIT).pipe(
 
 
 @testing.effect
-def test_to_model_output_parts_are_the_content_and_structured_content_is_kept():
-    """A guard on 0.7.x: Effect 4.2.1's title for this runs on 2026-07-28, where a string
-    result has no ``structuredContent`` (Effect #11179), which waits for 0.8.0."""
-    client = yield from mcp_test.make_client(_MODEL_OUTPUT_LAYER, protocols=[P.v2025_06_18])
+def test_uses_to_model_output_parts_as_content_while_preserving_structured_content():
+    """McpServer / registerToolkit / uses toModelOutput parts as tool result content while preserving structuredContent"""  # noqa: E501
+    client = yield from mcp_test.make_client(_MODEL_OUTPUT_LAYER, protocols=[P.v2026_07_28])
 
     result = yield from client.call_tool({"name": "ModelOutputTool", "arguments": {}})
 
@@ -1884,6 +2204,7 @@ def test_to_model_output_parts_are_the_content_and_structured_content_is_kept():
     ]
 
     quoted = yield from client.call_tool({"name": "QuotedModelOutputTool", "arguments": {}})
+    assert "structuredContent" not in quoted
     assert quoted["content"] == [{"type": "text", "text": '"hello"'}]
 
 

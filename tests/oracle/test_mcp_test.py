@@ -3,8 +3,11 @@ an in-memory client of a server built from registration layers."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, TypedDict, cast
+
+import pytest
 
 import pyfect as fx
 from pyfect import layer, testing
@@ -15,7 +18,8 @@ from pyfect.ai import mcp_server as M
 from pyfect.ai import mcp_test
 from pyfect.ai import tool as T
 from pyfect.ai import toolkit as K
-from pyfect.context import Tag
+from pyfect.ai._mcp.core import PromptEntry
+from pyfect.context import Context, Tag
 from pyfect.errors import IllegalArgumentError
 from pyfect.layer import provide
 
@@ -160,3 +164,121 @@ def test_sends_request_metadata_on_the_stateless_revision():
     assert client.protocol_version == "2026-07-28"
     result = yield from client.read_resource({"uri": "test://greeting"})
     assert result["contents"] == [{"uri": "test://greeting", "text": "hello"}]
+
+
+class ConfirmParams(TypedDict):
+    pause: bool
+
+
+def _resumed(context: MS.RequestContext) -> str | None:
+    """What a handler answers once the client has sent its roots, ``None`` before that."""
+    if context.request_state is None or "roots" not in (context.input_responses or {}):
+        return None
+    roots = json.dumps((context.input_responses or {})["roots"], separators=(",", ":"))
+    return f"resumed:{context.request_state}:{roots}"
+
+
+_ROOTS: dict[str, Any] = {"roots": {"roots": [{"uri": "file:///workspace"}]}}
+
+
+@testing.effect
+def test_pauses_and_resumes_a_tool_call_that_requires_input():
+    """McpTest / pauses and resumes a 2026-07-28 tool call that requires input (Effect main, #11561)"""  # noqa: E501
+    confirm = T.make(
+        "Confirm",
+        parameters=S.Struct(ConfirmParams),
+        success=S.String,
+        failure=MS.INPUT_REQUIRED,
+        dependencies=[MS.McpRequestContext],
+    )
+
+    @fx.fn
+    def handle(params: ConfirmParams, _: object):
+        context = yield from MS.McpRequestContext()
+        if not params["pause"]:
+            return "ok"
+        resumed = _resumed(context)
+        if resumed is not None:
+            return resumed
+        requests: dict[str, MS.McpInputRequest] = {"roots": {"method": "roots/list"}}
+        return (
+            yield from fx.fail(MS.InputRequired(input_requests=requests, request_state="step-1"))
+        )
+
+    kit = K.make(confirm)
+    client = yield from mcp_test.make_client(
+        M.toolkit(kit).pipe(provide(kit.to_layer(confirm.handler(handle)))),
+        protocols=(P.v2026_07_28,),
+        client_capabilities={"roots": {}},
+    )
+    assert client.protocol_version == "2026-07-28"
+    completed = yield from client.call_tool({"name": "Confirm", "arguments": {"pause": False}})
+    assert completed["content"] == [{"type": "text", "text": "ok"}]
+
+    paused = yield from client.call_tool({"name": "Confirm", "arguments": {"pause": True}}).flip()
+    assert isinstance(paused, MS.InputRequired)
+    assert paused.request_state == "step-1"
+    assert paused.input_requests == {"roots": {"method": "roots/list"}}
+
+    resumed = yield from client.call_tool(
+        {
+            "name": "Confirm",
+            "arguments": {"pause": True},
+            "requestState": "step-1",
+            "inputResponses": _ROOTS,
+        }
+    )
+    text = 'resumed:step-1:{"roots":[{"uri":"file:///workspace"}]}'
+    assert resumed["content"] == [{"type": "text", "text": text}]
+
+
+@testing.effect
+def test_pauses_and_resumes_a_prompt_that_requires_input():
+    """McpTest / pauses and resumes a 2026-07-28 prompt that requires input (Effect main, #11561)"""
+    client = yield from mcp_test.make_client(
+        layer.empty, protocols=(P.v2026_07_28,), client_capabilities={"roots": {}}
+    )
+
+    def answer(context: MS.RequestContext) -> Any:
+        resumed = _resumed(context)
+        if resumed is None:
+            return MS.InputRequired(
+                input_requests={"roots": {"method": "roots/list"}}, request_state="prompt-step-1"
+            )
+        return {"messages": [{"role": "user", "content": {"type": "text", "text": resumed}}]}
+
+    yield from client.server.add_prompt(
+        PromptEntry(
+            {"name": "ConfirmPrompt"},
+            Context.empty(),
+            {},
+            lambda _: MS.McpRequestContext().map(answer),
+        )
+    )
+    paused = yield from client.get_prompt({"name": "ConfirmPrompt"}).flip()
+    assert isinstance(paused, MS.InputRequired)
+    assert paused.request_state == "prompt-step-1"
+    assert paused.input_requests == {"roots": {"method": "roots/list"}}
+
+    resumed = yield from client.get_prompt(
+        {"name": "ConfirmPrompt", "requestState": "prompt-step-1", "inputResponses": _ROOTS}
+    )
+    text = 'resumed:prompt-step-1:{"roots":[{"uri":"file:///workspace"}]}'
+    assert resumed["messages"] == [{"role": "user", "content": {"type": "text", "text": text}}]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"input_requests": {"go": {"method": "nope"}}},
+        {"input_requests": {"go": {"method": "elicitation/create"}}},
+        {"input_requests": {"go": {"method": "roots/list", "params": "x"}}},
+        {"request_state": 1},
+    ],
+)
+def test_an_invalid_input_required_raises_where_it_is_made(fields: dict[str, Any]):
+    """Not an Effect title: ``McpSchema.InputRequired`` is a ``Schema.TaggedClass``, whose
+    constructor validates its fields."""
+    with pytest.raises(S.SchemaError):
+        MS.InputRequired(**fields)

@@ -217,13 +217,13 @@ def layer(
         api = yield from SlackWebApi()
         http = yield from HttpClient()
         registry = yield from Registry()
-        cached: list[tuple[str, str | None]] = []
+        cached: list[_normalize.Identity] = []
 
-        def read_identity() -> Effect[tuple[str, str | None], ChatError]:
+        def read_identity() -> Effect[_normalize.Identity, ChatError]:
             if cached:
                 return fx.succeed(cached[0])
 
-            def found(answer: object) -> Effect[tuple[str, str | None], ChatError]:
+            def found(answer: object) -> Effect[_normalize.Identity, ChatError]:
                 id = _json.string(answer, "user_id")
                 if id is None:
                     return fx.fail(
@@ -231,7 +231,7 @@ def layer(
                             "botUserId", _errors.invalid_response(False, "missing_user_id")
                         )
                     )
-                identity = (id, _json.string(answer, "bot_id"))
+                identity = _normalize.Identity(id, _json.string(answer, "bot_id"))
                 cached.append(identity)
                 return fx.succeed(identity)
 
@@ -242,15 +242,12 @@ def layer(
             )
 
         identity = fx.suspend(read_identity)
-        bot_user_id = identity.map(lambda found: found[0])
-        bot_id = identity.map(lambda found: found[1])
         adapter = SlackAdapter(
             api=api,
             http=http,
             bot_token=bot_token,
             team_id=team_id,
-            bot_user_id=bot_user_id,
-            bot_id=bot_id,
+            identity=identity,
             attach_failed=lambda thread, message_id, file_ids, reason: SlackAttachFailed(
                 thread=thread, message_id=message_id, file_ids=file_ids, reason=reason
             ),
@@ -264,8 +261,8 @@ def layer(
         )
         return SlackChatService(
             team_id=team_id,
-            bot_user_id=bot_user_id,
-            bot_id=bot_id,
+            bot_user_id=identity.map(lambda found: found.bot_user_id),
+            bot_id=identity.map(lambda found: found.bot_id),
             adapter=adapter,
             interaction=interaction,
         )
@@ -336,7 +333,7 @@ def layer_webhook(
                 verify=verify,
                 app_id=app_id,
                 team_id=slack.team_id,
-                bot_user_id=slack.bot_user_id,
+                identity=slack.bot_user_id.zip_with(slack.bot_id, _normalize.Identity),
                 handle=handler.handle,
                 deadline=limit,
                 max_body_size=max_body_size,
@@ -428,7 +425,8 @@ def normalize(
       ``bot_id`` and no ``user``, such as a post with a custom ``author``,
       is the bot's own: ``is_self``, its author the bot user.
     """
-    return _normalize.normalize(envelope, team_id=team_id, bot_user_id=bot_user_id, bot_id=bot_id)
+    identity = _normalize.Identity(bot_user_id, bot_id)
+    return _normalize.normalize(envelope, identity, team_id=team_id)
 
 
 def with_post_options[A, E, R](

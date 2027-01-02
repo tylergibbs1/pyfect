@@ -270,12 +270,11 @@ def test_uses_the_current_request_for_a_prompt_completion_registered_by_another_
 
 @testing.effect
 def test_uses_the_current_request_for_a_toolkit_registered_by_another_client():
-    """A guard on 0.7.x: Effect 4.2.1's title for this reads the string result as plain text
-    (Effect #11179), which waits for 0.8.0; until then it is ``structuredContent``."""
+    """McpServer / direct service / registration context / should use the current request when a toolkit was registered by another client"""  # noqa: E501
     server = yield from _registered_server()
     result = yield from _as_bob(server.call_tool({"name": "owner"}))
     assert result.get("isError") is False
-    assert result.get("structuredContent") == EXPECTED_OWNER
+    assert result["content"] == [{"type": "text", "text": EXPECTED_OWNER}]
 
 
 @testing.effect
@@ -330,7 +329,7 @@ def test_does_not_scan_the_registration_context_once_per_tool(monkeypatch: pytes
     def scans_registering(*tools: T.AnyTool) -> int:
         kit = K.make(*tools)
         built = fx.run_sync(fx.scoped(K.make(first, second).to_layer(*handlers).build()))
-        server = fx.run_sync(M.make())
+        server = fx.run_sync(fx.scoped(M.make()))
         register = M.register_toolkit(kit).pipe(fx.provide_service(M.McpServer, server))
         scans[0] = 0
         with monkeypatch.context() as patch:
@@ -348,8 +347,7 @@ class Value(TypedDict):
 
 @testing.effect
 def test_a_non_strict_tool_with_an_identified_input_schema_ignores_excess_arguments():
-    """A guard on 0.7.x: Effect 4.2.1's title for this reads the string result as plain text
-    (Effect #11179), which waits for 0.8.0; until then it is ``structuredContent``."""
+    """McpServer / registerToolkit / registers non-strict tools with identified input schemas"""
     tool = T.make(
         "IdentifiedTool",
         parameters=S.Struct(Value).annotate(identifier="Input / ~ %"),
@@ -366,7 +364,7 @@ def test_a_non_strict_tool_with_an_identified_input_schema_ignores_excess_argume
     result = yield from _direct(
         server.call_tool({"name": "IdentifiedTool", "arguments": {"value": "ok", "typo": True}})
     )
-    assert result.get("structuredContent") == "ok"
+    assert result["content"] == [{"type": "text", "text": "ok"}]
 
 
 class Event(S.Class):
@@ -625,6 +623,24 @@ def test_dies_when_a_raw_json_schema_is_not_object_rooted():
     assert "cannot register tool 'raw': its raw JSON Schema must have an object root" in message
 
 
+@testing.effect
+def test_dies_when_a_custom_json_schema_fragment_or_title_annotation_is_invalid():
+    """McpServer / registerToolkit / dies with a message naming the tool when parameters are not object-rooted / invalid custom JSON Schema fragment or title annotation (Effect main, #10982)"""  # noqa: E501
+    accepts_all = S.make_filter(
+        lambda _: True, to_json_schema=lambda _: {"type": "object", "required": [None]}
+    )
+    required = yield from _not_object_rooted(
+        T.make("bad-required", parameters=S.Any.check(accepts_all), success=S.String)
+    )
+    assert "cannot register tool 'bad-required'" in required
+    assert "Expected string" in required
+    title = yield from _not_object_rooted(
+        T.make("bad-title", success=S.String).annotate(T.Title, cast("Any", 123))
+    )
+    assert "cannot register tool 'bad-title'" in title
+    assert "Schema validation failed" in title
+
+
 # The ``makeToolkitTestClient`` toolkit: tools behind a stdio server (Effect drives an
 # HTTP RPC client; the results are the same), with the loggers and reporters recorded.
 
@@ -654,6 +670,9 @@ StructuredFailureTool = T.make(
     failure=S.Struct(Busy, retryAfter=S.FiniteFromString),
 )
 InternalAiErrorTool = T.make("InternalAiErrorTool", success=S.String)
+InternalAiErrorReturnTool = T.make(
+    "InternalAiErrorReturnTool", success=S.String, failure_mode="return"
+)
 UnserializableResultTool = T.make("UnserializableResultTool", success=S.Unknown)
 NullableResultTool = T.make("NullableResultTool", success=S.NullOr(S.Struct(Answer)))
 ArrayResultTool = T.make("ArrayResultTool", success=S.Array(S.String))
@@ -671,6 +690,7 @@ TOOLKIT = K.make(
     OptionalStringTool,
     StructuredFailureTool,
     InternalAiErrorTool,
+    InternalAiErrorReturnTool,
     UnserializableResultTool,
     NullableResultTool,
     ArrayResultTool,
@@ -700,6 +720,7 @@ def _handlers(**overrides: Any) -> list[Any]:
         "OptionalStringTool": _optional_signature,
         "StructuredFailureTool": _failing({"reason": "busy", "retryAfter": 5.0}),
         "InternalAiErrorTool": _failing(INTERNAL_AI_ERROR),
+        "InternalAiErrorReturnTool": _failing(INTERNAL_AI_ERROR),
         "UnserializableResultTool": _always(Unserializable()),
         "NullableResultTool": _always(None),
         "ArrayResultTool": _always(["first", "second"]),
@@ -994,36 +1015,40 @@ def _rejects(
     return run
 
 
-@testing.effect
-def test_an_undeclared_invalid_params_is_the_calls_invalid_input():
-    """The undeclared half of Effect #10942's two titles; their declared half is held for
-    0.8.0, so neither is ported."""
-    tool = T.make("Undeclared", success=S.String)
-    failed = yield from _rejects(tool, P.v2025_06_18)
-    assert isinstance(failed, Err)
-    assert (failed.error.code, failed.error.message) == (-32602, "id must be numeric")
-    answered = yield from _rejects(tool, P.v2025_11_25)
-    assert isinstance(answered, Ok)
-    assert answered.value == {
-        "isError": True,
-        "content": [{"type": "text", "text": "id must be numeric"}],
-        "_meta": {MS.TOOL_ERROR_META_KEY: {"kind": "invalidInput"}},
-    }
+_INVALID_PARAMS: S.Codec[Any, Any, Any, Any] = S.instance_of(MS.InvalidParams)
+_REJECTING = [
+    T.make("Undeclared", success=S.String),
+    T.make("Declared", success=S.String, failure=_INVALID_PARAMS),
+]
 
 
-@pytest.mark.parametrize("failure", [S.Any, S.instance_of(MS.InvalidParams)], ids=["any", "own"])
-@pytest.mark.parametrize("protocol", [P.v2025_06_18, P.v2025_11_25], ids=["2025-06", "2025-11"])
 @testing.effect
-def test_a_declared_invalid_params_is_still_a_tool_error(
-    protocol: P.AnyProtocolAdapter, failure: Any
-):
-    """A guard: Effect #10942 also changes this, which waits for 0.8.0."""
-    tool = T.make("Declared", success=S.String, failure=failure)
-    answered = yield from _rejects(tool, protocol)
-    assert isinstance(answered, Ok)
-    assert answered.value.get("isError") is True
-    assert _text(answered.value) == "id must be numeric"
-    assert _tool_error(answered.value) == {"kind": "failure", "tag": "InvalidParams"}
+def test_reports_handler_invalid_params_as_a_protocol_error_on_2025_06_18():
+    """McpServer / registerToolkit / reports handler InvalidParams as -32602 on 2025-06-18 while preserving return mode"""  # noqa: E501
+    for tool in _REJECTING:
+        failed = yield from _rejects(tool, P.v2025_06_18)
+        assert isinstance(failed, Err), tool.name
+        assert (failed.error.code, failed.error.message) == (-32602, "id must be numeric")
+
+    returning = T.make("ReturnMode", success=S.String, failure=S.Any, failure_mode="return")
+    returned = yield from _rejects(returning, P.v2025_06_18)
+    assert isinstance(returned, Ok)
+    assert returned.value.get("isError") is True
+    assert _tool_error(returned.value) == {"kind": "failure", "tag": "InvalidParams"}
+    assert "structuredContent" not in returned.value
+
+
+@testing.effect
+def test_reports_handler_invalid_params_as_a_tool_error_on_2025_11_25():
+    """McpServer / registerToolkit / reports handler InvalidParams as an isError tool result on 2025-11-25"""  # noqa: E501
+    for tool in _REJECTING:
+        answered = yield from _rejects(tool, P.v2025_11_25)
+        assert isinstance(answered, Ok), tool.name
+        assert answered.value == {
+            "isError": True,
+            "content": [{"type": "text", "text": "id must be numeric"}],
+            "_meta": {MS.TOOL_ERROR_META_KEY: {"kind": "invalidInput"}},
+        }
 
 
 @testing.effect
@@ -1063,12 +1088,12 @@ def test_a_declared_failure_is_classified_with_its_tag_key(
     assert _tool_error(result) == expected
 
 
+@pytest.mark.parametrize("name", ["InternalAiErrorTool", "InternalAiErrorReturnTool"])
 @testing.effect
-def test_returns_a_generic_message_for_non_validation_ai_error_failures():
-    """Not an Effect title: the "error" mode half of Effect #11256's title on AiErrors a tool
-    does not declare; its "return" mode half waits for 0.8.0."""
+def test_returns_a_generic_message_for_undeclared_ai_error_failures(name: str):
+    """McpServer / registerToolkit / returns a generic message for undeclared AiError failures from ${name}"""  # noqa: E501
     harness, recorded = yield from _toolkit_client()
-    result = (yield from _call(harness, "InternalAiErrorTool", {}))["result"]
+    result = (yield from _call(harness, name, {}))["result"]
     assert result["isError"] is True
     assert _text(result) == M.INTERNAL_TOOL_ERROR_MESSAGE
     assert _tool_error(result) == {"kind": "internal"}

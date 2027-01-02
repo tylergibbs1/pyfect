@@ -97,13 +97,10 @@ def compat_body(json: object) -> BodyInfo:
 
 
 def compat_quota(metadata: ErrorMetadata) -> bool:
-    kind = metadata["errorType"] or ""
-    return (
-        metadata["errorCode"] == "insufficient_quota"
-        or kind == "insufficient_quota"
-        or "quota" in kind
-        or "exhausted" in kind
-    )
+    """Providers name a spent balance differently, such as ``insufficient_quota`` (OpenAI) or
+    ``exceeded_current_quota_error`` (Moonshot). Gemini's ``RESOURCE_EXHAUSTED`` is a rate
+    limit: it reports spent credits with a 402."""
+    return metadata["errorCode"] == "insufficient_quota" or "quota" in (metadata["errorType"] or "")
 
 
 def _status_body(reason: StatusCodeError) -> Effect[str | None]:
@@ -126,7 +123,7 @@ class Dialect:
     status_body: Callable[[StatusCodeError], Effect[str | None]] = _status_body
     """The body a failed response's error shows."""
     quota_statuses: frozenset[int] = frozenset()
-    """Statuses that always mean an exhausted quota (OpenAI's 402)."""
+    """Statuses that always mean an exhausted quota, such as 402."""
 
 
 COMPAT = Dialect(
@@ -135,6 +132,7 @@ COMPAT = Dialect(
     compat_body,
     compat_quota,
     ("authorization", "openai-organization", "openai-project"),
+    quota_statuses=frozenset({402}),
 )
 
 

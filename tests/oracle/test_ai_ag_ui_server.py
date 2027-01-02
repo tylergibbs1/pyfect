@@ -167,9 +167,12 @@ def _serve_agent(
 
 
 def _stable_ids(events: list[Any]) -> list[Any]:
-    """Generated message ids differ per run."""
+    """Generated message ids differ per run, so they are numbered as they first appear."""
+    ids = list(dict.fromkeys(event["messageId"] for event in events if "messageId" in event))
     return [
-        {**event, "messageId": "<id>"} if event["type"] == "TOOL_CALL_RESULT" else event
+        {**event, "messageId": f"<id-{ids.index(event['messageId']) + 1}>"}
+        if "messageId" in event
+        else event
         for event in events
     ]
 
@@ -309,15 +312,15 @@ def test_runs_the_model_with_server_tools_until_it_answers() -> None:
             {"type": "TOOL_CALL_END", "toolCallId": "call-1"},
             {
                 "type": "TOOL_CALL_RESULT",
-                "messageId": "<id>",
+                "messageId": "<id-1>",
                 "toolCallId": "call-1",
                 "content": "thread-1",
             },
             {"type": "STEP_FINISHED", "stepName": "step-1"},
             {"type": "STEP_STARTED", "stepName": "step-2"},
-            {"type": "TEXT_MESSAGE_START", "messageId": "m1", "role": "assistant"},
-            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Done"},
-            {"type": "TEXT_MESSAGE_END", "messageId": "m1"},
+            {"type": "TEXT_MESSAGE_START", "messageId": "<id-2>", "role": "assistant"},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "<id-2>", "delta": "Done"},
+            {"type": "TEXT_MESSAGE_END", "messageId": "<id-2>"},
             {"type": "STEP_FINISHED", "stepName": "step-2"},
             {**_FINISHED, "usage": [{"inputTokens": 6, "outputTokens": 4, "totalTokens": 10}]},
         ]

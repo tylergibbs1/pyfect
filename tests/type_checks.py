@@ -66,6 +66,7 @@ from pyfect.ai import embedding_model as ai_embedding_model
 from pyfect.ai import language_model as lm
 from pyfect.ai import mcp_client as mcp_client_module
 from pyfect.ai import mcp_schema as mcp_schema_module
+from pyfect.ai import mcp_test as mcp_test_module
 from pyfect.ai import model as ai_model
 from pyfect.ai import prompt as ai_prompt
 from pyfect.ai import response as ai_response
@@ -8942,10 +8943,30 @@ def check_mcp() -> None:
         ),
         fx.Layer[mcp_c.McpClient, McpErr, Spawner],
     )
-    # The client speaks only the two newest revisions.
+
+
+def check_mcp_client_protocols() -> None:
+    from pyfect.ai import mcp_client as mcp_c
+    from pyfect.ai import mcp_protocol as mcp_p
+
+    # The client speaks every revision but the first.
     modern: mcp_c.ClientProtocol = mcp_p.v2026_07_28
     assert_type(modern, mcp_p.ProtocolAdapter[Literal["2026-07-28"]])
-    _june: mcp_c.ClientProtocol = mcp_p.v2025_06_18  # pyright: ignore[reportAssignmentType]
+    june: mcp_c.ClientProtocol = mcp_p.v2025_06_18
+    assert_type(june, mcp_p.ProtocolAdapter[Literal["2025-06-18"]])
+    _first: mcp_c.ClientProtocol = mcp_p.v2024_11_05  # pyright: ignore[reportAssignmentType]
+
+
+def check_mcp_test_calls(client: mcp_test_module.McpTestClient) -> None:
+    # A call may be paused by a handler that asks for input.
+    assert_type(
+        client.call_tool({"name": "t"}),
+        fx.Effect[
+            mcp_schema_module.CallToolResult,
+            mcp_schema_module.McpError | mcp_schema_module.InputRequired,
+        ],
+    )
+    client.call_tool({"name": "t", "requestState": "s", "inputResponses": {"go": {"roots": []}}})
 
 
 def check_mcp_content(

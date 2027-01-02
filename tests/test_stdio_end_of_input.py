@@ -1,9 +1,8 @@
 """What each stdio server does when its input ends, whenever that happens.
 
 Effect's ``McpServer.layerStdio`` and ``RpcServer.layerProtocolStdio`` interrupt the fiber that
-built them (run under Node: ``Layer.launch`` of either exits 130, every time, with stdin at
-EOF, and a program in the scope of ``layerStdio`` is interrupted too). pyfect's layers do the
-same. ``mcp_server.run_stdio`` has no Effect counterpart: it returns, so the exit is a success.
+built them, with exit code 0, so a program in the scope of ``layerStdio`` is interrupted too.
+pyfect's layers do the same. ``mcp_server.run_stdio`` returns, so the exit is a success.
 """
 
 from __future__ import annotations
@@ -28,6 +27,7 @@ from pyfect.errors import Done
 from pyfect.queue import Queue
 from pyfect.rpc import RpcGroup, RpcRequest, make, serialization
 from pyfect.rpc import server as rpc_server
+from pyfect.run import default_teardown
 
 _PROTOCOLS = (mcp_protocol.v2025_11_25,)
 _PING = (json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}) + "\n").encode()
@@ -110,7 +110,9 @@ def _exit_soon(fiber: Any) -> fx.Effect[Any]:
 
 
 def _interrupted(ended: exit_.Exit[Any, Any]) -> bool:
-    return isinstance(ended, exit_.Failure) and ended.cause.has_interrupts_only
+    """With exit code 0, which ``run_main`` ends the process with."""
+    interrupted = isinstance(ended, exit_.Failure) and ended.cause.has_interrupts_only
+    return interrupted and default_teardown(ended) == 0
 
 
 @pytest.mark.parametrize("open_for", _OPEN_FOR)
@@ -195,9 +197,8 @@ def test_a_program_in_the_scope_of_mcp_layer_stdio_is_interrupted_when_its_input
 
 
 @testing.effect
-def test_a_program_that_finishes_in_the_scope_of_mcp_layer_stdio_is_interrupted():
-    """As in Effect (run under Node): closing the scope ends the server, which interrupts its
-    builder, even with the input still open."""
+def test_a_program_that_finishes_in_the_scope_of_mcp_layer_stdio_keeps_its_result():
+    """Closing the scope interrupts the session, whose end then interrupts nobody."""
     _, _, io = _input()
 
     @fx.gen
@@ -207,7 +208,7 @@ def test_a_program_that_finishes_in_the_scope_of_mcp_layer_stdio_is_interrupted(
         return "finished"
 
     fiber = yield from _forked(fx.scoped(program))
-    assert _interrupted((yield from _exit_soon(fiber)))
+    assert (yield from _exit_soon(fiber)) == exit_.succeed("finished")
 
 
 @pytest.mark.parametrize("open_for", _OPEN_FOR)
@@ -288,10 +289,10 @@ def test_a_real_run_stdio_process_exits_0_when_its_input_closes(
 
 
 @pytest.mark.parametrize("then_close", _MODES)
-def test_a_real_layer_stdio_process_exits_130_when_its_input_closes(
+def test_a_real_layer_stdio_process_exits_0_when_its_input_closes(
     then_close: Callable[[subprocess.Popen[str]], None],
 ):
-    assert _exit_code("-c", _SERVER_PROGRAM, then_close=then_close) == 130
+    assert _exit_code("-c", _SERVER_PROGRAM, then_close=then_close) == 0
 
 
 def test_run_stdio_exits_0_every_time_with_input_closed_from_the_start():

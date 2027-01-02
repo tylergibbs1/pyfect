@@ -15,6 +15,7 @@ from pyfect.ai import mcp_server as M
 from pyfect.errors import Done
 from pyfect.layer import Layer
 from pyfect.queue import Queue
+from pyfect.rpc.serialization import DEFAULT_MAX_BUFFER_SIZE
 from pyfect.scope import Scope
 
 type Json = dict[str, Any]
@@ -205,6 +206,7 @@ def stdio_harness(
     server: M.McpServerService | None = None,
     before_write: Callable[[Json], fx.Effect[None]] | None = None,
     layer: Layer[Any, Any, Any] | None = None,
+    max_buffer_size: int = DEFAULT_MAX_BUFFER_SIZE,
 ) -> fx.Effect[StdioHarness, Any, Scope]:
     """A stdio server speaking ``protocols`` (default ``(protocol,)``) with
     ``registrations`` run first, and a client of it speaking ``protocol``.
@@ -245,6 +247,7 @@ def stdio_harness(
             version="1.0.0",
             protocols=tuple(protocols or (protocol,)),
             instructions=instructions,
+            max_buffer_size=max_buffer_size,
         )
         fiber = yield from (
             serving.pipe(fx.provide_service(M.McpServer, service))

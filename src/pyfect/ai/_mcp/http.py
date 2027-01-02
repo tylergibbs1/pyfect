@@ -56,7 +56,7 @@ from pyfect.http.server_response import HttpServerResponse, parse_content_length
 from pyfect.logger import CurrentLogLevel, Severity
 from pyfect.queue import Queue
 from pyfect.result import Ok
-from pyfect.scope import Scope
+from pyfect.scope import CloseableScope, Scope
 
 _VOID: Effect[None] = succeed(None)
 _STREAM_BUFFER = 16
@@ -251,18 +251,24 @@ def _read(request: ServerRequest, limit: ByteSize) -> Effect[str | HttpServerRes
     return run
 
 
+def _hold(table: S.Table) -> Effect[S.Hold]:
+    """Released as the request's scope closes: once its response has been sent, to the end
+    of its event stream."""
+    hold = S.Hold(table)
+    release = monotonic().map(hold.release)
+    scope = cast("Effect[CloseableScope]", Scope())  # every request has one
+    return scope.flat_map(lambda scope: scope.add_finalizer(lambda _: release)).as_(hold)
+
+
 def _open_session(
-    sessions: _Sessions, initialize: Request, now: float
+    sessions: _Sessions, initialize: Request, now: float, hold: S.Hold
 ) -> Effect[HttpServerResponse]:
-    """Answer ``initialize`` in a new session: 503 when the table is full
-    once the idle sessions are gone."""
+    """Answer ``initialize`` in a new session."""
     table = sessions.sessions
 
     @gen
     def run():
         yield from _close_all(table.sweep(now))
-        if table.full():
-            return _empty(503)
         connection = sessions.connection()
         reply = yield from connection.answer(
             initialize.id, "initialize", initialize.params, lambda _: _VOID
@@ -270,9 +276,9 @@ def _open_session(
         if reply is None or "error" in reply or connection.protocol is None:
             return response.json_unsafe(reply)
         new_id = str(uuid.uuid4())
-        if not table.open(new_id, connection, now):
-            yield from connection.close()
-            return _empty(503)
+        evicted = table.open(new_id, connection, now)
+        hold.take(new_id)
+        yield from _close_all(evicted)
         return response.json_unsafe(
             reply,
             headers={SESSION_HEADER: new_id, VERSION_HEADER: connection.protocol.protocol_version},
@@ -292,25 +298,19 @@ _NOT_ACCEPTABLE = invalid_request(
 )
 
 
-def _lookup(
-    sessions: _Sessions, session_id: str, now: float
-) -> Effect[tuple[Connection | None, Session]]:
-    """The live session ``session_id`` names; one that has expired is closed,
-    and is then as unknown as one that never was."""
+def _expire(table: S.Table, session_id: str | None, now: float) -> Effect[None]:
+    """Close the session if it has expired: it is then as unknown as one that never was."""
+    expired = None if session_id is None else table.expire(session_id, now)
+    return _VOID if expired is None else expired.close()
 
-    @gen
-    def run():
-        connection, expired = sessions.sessions.get(session_id, now)
-        if expired is not None:
-            yield from expired.close()
-        session: Session = (
-            "unknown"
-            if connection is None or connection.protocol is None
-            else (connection.protocol)
-        )
-        return connection, session
 
-    return run
+def _find(table: S.Table, session_id: str | None) -> tuple[Connection | None, Session]:
+    if session_id is None:
+        return None, "absent"
+    connection = table.get(session_id)
+    if connection is None or connection.protocol is None:
+        return None, "unknown"
+    return connection, connection.protocol
 
 
 def _batch(
@@ -331,6 +331,13 @@ def _batch(
     return _answer_on_stream(connection, headers, serve)
 
 
+def _parse(text: str | None) -> object:
+    try:
+        return Unparsable() if text is None else frames.read(text)
+    except ValueError:
+        return Unparsable()
+
+
 def _post(sessions: _Sessions, request: ServerRequest) -> Effect[HttpServerResponse]:
     table = sessions.sessions
     admitter = Admitter(sessions.registry)
@@ -340,21 +347,21 @@ def _post(sessions: _Sessions, request: ServerRequest) -> Effect[HttpServerRespo
         text = yield from _read(request, table.limits.max_message_bytes)
         if isinstance(text, HttpServerResponse):
             return text
+        hold = yield from _hold(table)
         now = yield from monotonic()
-        try:
-            message: object = frames.read(text) if text is not None else Unparsable()
-        except ValueError:
-            message = Unparsable()
+        message = _parse(text)
         session_id = request.headers.get(SESSION_HEADER)
-        connection: Connection | None = None
-        session: Session = "absent"
-        if session_id is not None:
-            connection, session = yield from _lookup(sessions, session_id, now)
+        yield from _expire(table, session_id, now)
+        connection, session = _find(table, session_id)
         admission = admitter.admit(request.headers, message, session)
         if isinstance(admission, Rejected):
             return _rejected(admission)
         if isinstance(admission, Unaddressed):
             return _empty(400)
+        if admission.stateless:  # it uses no session, whatever its header names
+            connection, session = None, "absent"
+        if connection is not None and session_id is not None:
+            hold.take(session_id)
         headers = {} if isinstance(session, str) else {VERSION_HEADER: session.protocol_version}
         if isinstance(message, list) and connection is not None:  # admitted: names a session
             batch = cast("list[object]", message)
@@ -365,7 +372,7 @@ def _post(sessions: _Sessions, request: ServerRequest) -> Effect[HttpServerRespo
         if classified.request is not None and classified.request.method == "initialize":
             if text is not None and len(text_encode(text)) > table.limits.max_initialize_bytes:
                 return _empty(413)
-            return (yield from _open_session(sessions, classified.request, now))
+            return (yield from _open_session(sessions, classified.request, now, hold))
         if connection is None:
             if classified.request is None:
                 # A stateless client's notification or response: nothing to route it to.
@@ -381,6 +388,7 @@ def _post(sessions: _Sessions, request: ServerRequest) -> Effect[HttpServerRespo
 
 def _delete(sessions: _Sessions, request: ServerRequest) -> Effect[HttpServerResponse]:
     """End a session; one named with a wrong protocol version stays open."""
+    table = sessions.sessions
     session_id = request.headers.get(SESSION_HEADER)
     if session_id is None:
         return succeed(_empty(400))
@@ -388,11 +396,12 @@ def _delete(sessions: _Sessions, request: ServerRequest) -> Effect[HttpServerRes
     @gen
     def run():
         now = yield from monotonic()
-        connection, session = yield from _lookup(sessions, session_id, now)
+        yield from _expire(table, session_id, now)
+        connection, session = _find(table, session_id)
         checked = Admitter(sessions.registry).session(request.headers, session, initialize=False)
         if isinstance(checked, Rejected):
             return _rejected(checked)
-        sessions.sessions.pop(session_id)
+        table.pop(session_id)
         if connection is not None:
             yield from connection.close()
         return _empty(204)

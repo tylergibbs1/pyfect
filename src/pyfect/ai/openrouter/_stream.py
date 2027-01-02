@@ -292,8 +292,9 @@ class _Stream:
         """A call whose arguments had not parsed when the response ended."""
         text = call.params.text()
         ok, params = _parsed(text)
+        end: Part = {"type": "tool-params-end", "id": call.id}
         if not ok and text and self.validation == "deferred":
-            return [{"type": "tool-params-end", "id": call.id}, self._tool_call(call, text)]
+            return [end, self._tool_call(call, text)]
         if not ok and self.finish_reason != "tool-calls":
             description = (
                 f'Response finished with reason "{self.finish_reason}" before the tool '
@@ -302,7 +303,7 @@ class _Stream:
             reason = ToolParameterValidationError(tool_name=call.name, description=description)
             error = AiError(module=MODULE, method="makeStreamResponse", reason=reason)
             return (yield from fx.fail(error))
-        return [(yield from self._decoded_tool_call(call, params if ok else {}))]
+        return [end, (yield from self._decoded_tool_call(call, params if ok else {}))]
 
     def _flush(self, chunk: GT.ChatStreamChunk) -> Rs.Gen[list[Part]]:
         parts: list[Part] = []

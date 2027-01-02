@@ -33,61 +33,9 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "layerMemory retries a failing activity under SuspendOnFailure",
         ),
     },
-    10942: {
-        "effect/test/ai/McpServer/McpServer.test.ts": (
-            "reports handler InvalidParams as -32602 on 2025-06-18 while preserving return mode",
-            "reports handler InvalidParams as an isError tool result on 2025-11-25",
-        ),
-    },
-    # Widening ``mcp_client.ClientProtocolVersion`` also widens the client's output types
-    # (``McpClientService.protocol_version``, ``TransportService.protocol``).
-    10943: {
-        "effect/test/ai/McpClient.test.ts": (
-            "should connect and call tools on 2025-03-26 and 2025-06-18",
-        ),
-    },
     10972: {
         "effect/test/cluster/ClusterCron.test.ts": (
             "runs a failed instant once and moves on to the next (calculateNextRunFromPrevious: %s)",  # noqa: E501
-        ),
-    },
-    10982: {
-        "effect/test/ai/McpServer/McpServer.test.ts": (
-            "invalid custom JSON Schema fragment or title annotation",
-        ),
-    },
-    # A toolkit tool whose success JSON Schema is a string lists no outputSchema and answers
-    # plain text, without the structuredContent a 2026-07-28 client may read today. Effect 4.2.1
-    # also rewrote the titles below to read string results that way; pyfect keeps their 0.7.x
-    # bodies as guards until then.
-    11179: {
-        "effect/test/ai/McpServer/LayerHttpRequestScoped.test.ts": (
-            "answers an asynchronous tools/call before a scheduler round runs",
-        ),
-        "effect/test/ai/McpServer/McpConformance/LoggingTest.ts": (
-            "should apply every specified log level to the request that declares it",
-        ),
-        "effect/test/ai/McpServer/McpConformance/ToolsTest.ts": (
-            "MUST call a registered tool with valid arguments",
-            "SCHEMA returns text content",
-            "should list a non-object output schema except for string results",
-            "should return primitive structured content except for string results",
-        ),
-        "effect/test/ai/McpServer/McpServer.test.ts": (
-            "registers non-strict tools with identified input schemas",
-            "should use the current request when a toolkit was registered by another client",
-            "uses toModelOutput parts as tool result content while preserving structuredContent",
-        ),
-        "effect/test/ai/McpServer/ProtocolAdapters.test.ts": (
-            "should isolate interleaved stateful and stateless request contexts",
-            "should project ordinary toolkit outputs per revision and preserve mapped content blocks",  # noqa: E501
-        ),
-    },
-    # A failure a "return" mode tool does not declare (an AiError) is answered with the
-    # generic message instead of its encoded JSON.
-    11256: {
-        "effect/test/ai/McpServer/McpServer.test.ts": (
-            "returns a generic message for undeclared AiError failures from \u0000",
         ),
     },
     # A PostgreSQL connect is traced today only as the ``db.connect`` child of the statement that
@@ -101,18 +49,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
         "sql/pg/test/PgPool.in-process.test.ts": (
             "parents a connection opened by a pooled password provider under the provider's span (pool traced: %s)",  # noqa: E501
             "reports the connect a statement waited for under its span, only with propagation and timing",  # noqa: E501
-        ),
-    },
-    # layer_http's max_sessions (default 1000) answers an initialize past the cap with a 503;
-    # Effect's maxSessions (default 10_000, or "unbounded") evicts the least recently used
-    # idle session instead, whose id then gets a 404.
-    11310: {
-        "effect/test/ai/McpServer/McpServer.test.ts": (
-            "evicts the least recently used idle HTTP session when maxSessions is reached",
-            "keeps an HTTP session with an in-flight stream alive past maxSessions until the stream completes",  # noqa: E501
-            "validates maxSessions and accepts unbounded",
-            "protects a newly initialized HTTP session until its initialize response completes",
-            "does not pin a legacy HTTP session from a stateless subscription carrying its session header",  # noqa: E501
         ),
     },
     # Cluster entity RPC spans are renamed from ``Cart.client.get`` / ``Cart.get`` to ``Cart/get``,
@@ -129,14 +65,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     11401: {
         "sql/pg/test/PgPool.in-process.test.ts": (
             "opens a session without a connection span only for untraced checkouts",
-        ),
-    },
-    # On 2026-07-28, McpTest's call_tool and get_prompt fail with an InputRequired instead of
-    # returning the input_required result, which widens their error type.
-    11561: {
-        "effect/test/ai/McpServer/McpTest.test.ts": (
-            "pauses and resumes a 2026-07-28 tool call that requires input",
-            "pauses and resumes a 2026-07-28 prompt that requires input",
         ),
     },
 }

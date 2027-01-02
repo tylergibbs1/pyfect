@@ -229,7 +229,6 @@ def _next_cursor(answer: object) -> str | None:
     return _json.string(_json.object_(answer, "response_metadata"), "next_cursor")
 
 
-_NO_BOT_ID: Effect[str | None, ChatError] = fx.succeed(None)
 _NO_OPTIONS = SlackPostOptions()
 
 
@@ -258,17 +257,15 @@ class SlackAdapter:
         http: HttpClientService[HttpClientError, Never],
         bot_token: Redacted[str],
         team_id: str,
-        bot_user_id: Effect[str, ChatError],
+        identity: Effect[_normalize.Identity, ChatError],
         attach_failed: AttachFailed,
-        bot_id: Effect[str | None, ChatError] = _NO_BOT_ID,
         max_retry_after: Duration | None = None,
     ) -> None:
         self._api = api
         self._http = http
         self._bot_token = bot_token
         self._team_id = team_id
-        self._bot_user_id = bot_user_id
-        self._bot_id = bot_id
+        self._identity = identity
         self._attach_failed = attach_failed
         self._max_retry_after = max_retry_after
         self._streams: dict[str, _StreamState] = {}
@@ -460,11 +457,9 @@ class SlackAdapter:
         @fx.gen
         def run() -> Gen[ChatMessage]:
             parts = yield from self._resolve(op, thread)
-            bot_user_id = yield from self._bot_user_id
+            identity = yield from self._identity
             raw = yield from self._fetch_raw(op, parts.channel, message_id)
-            message = _normalize.message(
-                raw, team=self._team_id, channel=parts.channel, bot_user_id=bot_user_id
-            )
+            message = _normalize.message(raw, identity, team=self._team_id, channel=parts.channel)
             if message is None:
                 return (yield from self._fail(op, NotFound(detail="not_a_message")))
             return message
@@ -774,8 +769,7 @@ class SlackAdapter:
         @fx.gen
         def run() -> Gen[list[ChatMessage]]:
             parts = yield from self._resolve(op, thread)
-            bot_user_id = yield from self._bot_user_id
-            bot_id = yield from self._bot_id
+            identity = yield from self._identity
             body: dict[str, object] = {
                 "channel": parts.channel,
                 "limit": _PAGE_SIZE,
@@ -793,11 +787,7 @@ class SlackAdapter:
             found: list[ChatMessage] = []
             for raw in _messages(answer):
                 message = _normalize.message(
-                    raw,
-                    team=self._team_id,
-                    channel=parts.channel,
-                    bot_user_id=bot_user_id,
-                    bot_id=bot_id,
+                    raw, identity, team=self._team_id, channel=parts.channel
                 )
                 if (
                     message is None
@@ -833,7 +823,7 @@ class SlackAdapter:
         @fx.gen
         def make() -> Generator[Effect[Any, ChatError, Any], Any, Stream[ChatMessage, ChatError]]:
             parts = yield from self._resolve("history", thread)
-            bot_user_id = yield from self._bot_user_id
+            identity = yield from self._identity
 
             def after(message: ChatMessage) -> bool:
                 if from_ is None:
@@ -844,7 +834,7 @@ class SlackAdapter:
             def normalized(raw: Stream[object, ChatError]) -> Stream[ChatMessage, ChatError]:
                 def one(message: object) -> list[ChatMessage]:
                     found = _normalize.message(
-                        message, team=self._team_id, channel=parts.channel, bot_user_id=bot_user_id
+                        message, identity, team=self._team_id, channel=parts.channel
                     )
                     return [found] if found is not None and after(found) else []
 
@@ -1047,11 +1037,11 @@ class SlackAdapter:
         return self._call("user", "users.info", {"user": id}).flat_map(read)
 
     def get_user(self, id: str, *, in_: ChatThread | None = None) -> Effect[User, ChatError]:
-        """``users.info``; a ``bot_message`` author's bot id is ``NotFound``."""
+        """``users.info``; another app's bot id is ``NotFound``."""
 
         @fx.gen
         def run() -> Gen[User]:
-            bot_user_id = yield from self._bot_user_id
+            identity = yield from self._identity
             found = yield from self.user(id).map_error(
                 lambda error: _errors.with_op("getUser", error)
             )
@@ -1059,7 +1049,7 @@ class SlackAdapter:
                 id=found.id,
                 name=found.name,
                 is_bot=found.is_bot,
-                is_self=found.id == bot_user_id,
+                is_self=found.id == identity.bot_user_id,
                 raw=found.raw,
             )
 

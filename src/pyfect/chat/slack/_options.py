@@ -58,10 +58,9 @@ class SlackPostOptions:
       sender); it needs the ``chat:write.customize`` scope. Slack has no
       ``chat.delete`` for these posts, so a post with files whose attach
       fails may leave the message (``attach_failed_message_left``). Slack
-      sends these posts with the app's ``bot_id`` and no ``user``; until
-      0.8.0 the adapter's reads and events give them that ``bot_id`` as the
-      author, not ``is_self`` (``find_posts`` and ``normalize`` with
-      ``bot_id`` know them).
+      sends these posts with the app's ``bot_id`` and no ``user``; the
+      adapter's reads and events know them as the app's own (``is_self``),
+      as ``normalize`` does when given the ``bot_id``.
     - ``blocks``: Block Kit blocks after the adapter's ``markdown`` and
       ``actions`` blocks on ``post`` and ``edit``. More than 50 blocks in
       all fail ``TooLarge`` (detail ``msg_blocks_too_many``) before the

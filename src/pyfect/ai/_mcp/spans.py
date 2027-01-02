@@ -6,8 +6,8 @@ A request's span is named after its method, with the tool or prompt appended for
 ``params._meta`` is its parent, and the transport's span (the HTTP server span) is linked.
 The span ends once the response is written: an error response records its code
 (``rpc.status_code``, and ``error.type`` unless the request itself was at fault), and a
-``tools/call`` result with ``isError`` fails the span as a ``tool_error``, though it is a
-successful response.
+``tools/call`` result with ``isError`` fails the span, though it is a successful response:
+``error.type`` is the tag of the tool's declared failure, or ``_OTHER``.
 """
 
 from __future__ import annotations
@@ -223,9 +223,11 @@ def _end(
         span.end(now, answered)
         return
     failed = _tool_error(state.reply) if request.method == "tools/call" else None
-    if failed is not None:
-        span.attribute("error.type", "tool_error")
-    span.end(now, answered if failed is None else exit_fail(failed))
+    if failed is None:
+        span.end(now, answered)
+        return
+    span.attribute("error.type", failed)
+    span.end(now, exit_fail(ToolResultError(f"Tool call returned an error result: {failed}")))
 
 
 def _error_code(reply: JsonObject) -> int | None:
@@ -243,16 +245,15 @@ class ToolResultError(TaggedError):
     message: str
 
 
-def _tool_error(reply: JsonObject) -> ToolResultError | None:
-    """The error of a result with ``isError``, naming the tag of a declared failure."""
+def _tool_error(reply: JsonObject) -> str | None:
+    """The ``error.type`` of a result with ``isError``: a declared failure's tag, if any."""
     result = reply.get("result")
     if not isinstance(result, Mapping) or result.get("isError") is not True:
         return None
-    message = "Tool call returned an error result"
     meta = result.get("_meta")
     info = meta.get(TOOL_ERROR_META_KEY) if isinstance(meta, Mapping) else None
     tag = info.get("tag") if isinstance(info, Mapping) and info.get("kind") == "failure" else None
-    return ToolResultError(f"{message}: {tag}" if isinstance(tag, str) and tag else message)
+    return tag if isinstance(tag, str) and tag else "_OTHER"
 
 
 __all__ = ["RecordError", "RequestSpan", "traced"]

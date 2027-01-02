@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
@@ -53,8 +54,8 @@ def _author_name(message: JsonObject) -> str | None:
         _json.string(profile, "display_name")
         or _json.string(profile, "real_name")
         or _json.string(profile, "name")
-        or _json.string(_json.object_(message, "bot_profile"), "name")
         or _json.string(message, "username")
+        or _json.string(_json.object_(message, "bot_profile"), "name")
     )
 
 
@@ -77,9 +78,16 @@ def _attachments(message: JsonObject) -> tuple[Attachment, ...]:
     return tuple(out)
 
 
-def message(
-    raw: object, *, team: str, channel: str, bot_user_id: str, bot_id: str | None = None
-) -> ChatMessage | None:
+@dataclass(frozen=True, slots=True)
+class Identity:
+    """The app's ids, from ``auth.test``. A post with a custom author carries ``bot_id``
+    instead of ``user``, so both are needed to know the app's own messages."""
+
+    bot_user_id: str
+    bot_id: str | None = None
+
+
+def message(raw: object, identity: Identity, *, team: str, channel: str) -> ChatMessage | None:
     """A Slack message payload as a ``ChatMessage``, from an event or any
     read path. ``None`` when it is not a message: a subtype off the list, or
     no author.
@@ -87,8 +95,9 @@ def message(
     - The address is the channel when ``thread_ts`` is missing or equal to
       ``ts``, and the thread otherwise.
     - Without a ``user``, a message's ``bot_id`` is ``author.id``, with
-      ``is_bot`` true. When it is the app's own ``bot_id`` (given), the
-      message is ``is_self`` and ``author.id`` is the bot user.
+      ``is_bot`` true. When it is the app's own ``bot_id``, the message is
+      ``is_self`` and ``author.id`` is the bot user.
+    - ``username`` is the author's name before ``bot_profile.name``.
     - ``text`` is Slack's field as stored, except for a message the bot
       itself wrote that has a ``rich_text`` block: its ``text`` is rendered
       from the blocks as Markdown, and its mentions are the mention elements
@@ -106,8 +115,9 @@ def message(
         return None
     user = _json.string(obj, "user")
     message_bot_id = _json.string(obj, "bot_id")
+    bot_user_id = identity.bot_user_id
     if user is None:
-        is_self = message_bot_id is not None and message_bot_id == bot_id
+        is_self = message_bot_id is not None and message_bot_id == identity.bot_id
     else:
         is_self = user == bot_user_id
     author_id = bot_user_id if is_self else user or message_bot_id
@@ -182,7 +192,7 @@ def emoji(name: str) -> str:
 
 
 def normalize(  # noqa: PLR0911
-    envelope: object, *, team_id: str, bot_user_id: str, bot_id: str | None = None
+    envelope: object, identity: Identity, *, team_id: str
 ) -> list[ChatEvent]:
     """The events in an ``event_callback`` envelope."""
     obj = _json.as_object(envelope)
@@ -200,9 +210,7 @@ def normalize(  # noqa: PLR0911
         channel = _json.string(event, "channel")
         if channel is None:
             return []
-        normalized = message(
-            event, team=team, channel=channel, bot_user_id=bot_user_id, bot_id=bot_id
-        )
+        normalized = message(event, identity, team=team, channel=channel)
         if normalized is None:
             return []
         return [

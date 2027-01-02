@@ -104,9 +104,10 @@ in a channel). Slack's `metadata_too_large` is `TooLarge`.
 
 `author`, a `SlackAuthor(name, icon_url)`, posts under a custom name and avatar (`username`
 and `icon_url` on `post` and a native stream's start; it needs the `chat:write.customize`
-scope). Slack sends such posts with the app's `bot_id` and no `user`.
-`SlackChatService.bot_id` reads the app's `bot_id` from `auth.test`, and
-`slack_chat.normalize(..., bot_id=...)` makes such a message the bot's own (`is_self`).
+scope). Slack sends such posts with the app's `bot_id` and no `user`; webhook events,
+`fetch_message` and `history` give them as the bot's own (`is_self`). With your own transport,
+pass `slack_chat.normalize(..., bot_id=...)` the id `SlackChatService.bot_id` reads from
+`auth.test`.
 `blocks` adds Block Kit blocks after the adapter's own on `post` and `edit`; more than 50
 blocks in all fail `TooLarge` before the call, and an edit without them removes them, so
 scope them to the write that needs them. While `metadata` or non-empty `blocks` are set,

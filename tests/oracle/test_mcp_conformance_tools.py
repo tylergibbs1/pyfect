@@ -60,6 +60,7 @@ TestTool = T.make(
     "TestTool", description="A test tool", parameters=S.Struct(_Value), success=S.String
 )
 StructuredTool = T.make("StructuredTool", success=S.Struct(_Structured))
+BooleanTool = T.make("BooleanTool", success=S.Boolean)
 LogLevelTool = T.make("LogLevelTool", success=S.String)
 RequestMetadataTool = T.make(
     "RequestMetadataTool", success=S.String, dependencies=[MS.McpRequestContext]
@@ -93,6 +94,7 @@ NaNFieldTool = T.make("NaNFieldTool", success=S.Struct(_NumberField))
 _KIT = K.make(
     TestTool,
     StructuredTool,
+    BooleanTool,
     LogLevelTool,
     RequestMetadataTool,
     VoidFieldTool,
@@ -131,6 +133,7 @@ def _features(invocations: list[str]) -> tuple[fx.Effect[None, Any, Any], ...]:
             _KIT.to_layer(
                 TestTool.handler(handle_test_tool),
                 StructuredTool.handler(lambda _, __: fx.succeed({"value": "structured"})),
+                BooleanTool.handler(lambda _, __: fx.succeed(True)),
                 LogLevelTool.handler(lambda _, __: fx.CurrentLogLevel().map(str)),
                 RequestMetadataTool.handler(
                     lambda _, __: MS.McpRequestContext().map(
@@ -248,13 +251,6 @@ def _call(
     return _server(protocol).flat_map(lambda harness: harness.send_request("tools/call", params))
 
 
-def _string_content(protocol: P.AnyProtocolAdapter, text: str) -> list[Json]:
-    """String results are mirrored as JSON only where they are also
-    structured content (2026-07-28)."""
-    modern = protocol.protocol_version == "2026-07-28"
-    return [{"type": "text", "text": json.dumps(text) if modern else text}]
-
-
 # --- Capabilities and listing -------------------------------------------------------------
 
 
@@ -307,13 +303,11 @@ def test_gates_a_modern_only_tool_by_revision(protocol: P.AnyProtocolAdapter):
 
 @pytest.mark.parametrize("protocol", ALL, ids=_id)
 @testing.effect
-def test_a_registered_tool_answers_a_valid_call(protocol: P.AnyProtocolAdapter):
-    """A guard on 0.7.x: Effect 4.2.1's title for this reads the string result as plain text on
-    every revision (Effect #11179), which waits for 0.8.0; until then 2026-07-28 sends it as
-    JSON text."""
+def test_must_call_a_registered_tool_with_valid_arguments(protocol: P.AnyProtocolAdapter):
+    """Mcp Conformance / Tools / Calling Tools / MUST call a registered tool with valid arguments"""
     result = (yield from _call(protocol, "TestTool", {"value": "called"}))["result"]
     assert result.get("isError", False) is False
-    assert result["content"] == _string_content(protocol, "called")
+    assert result["content"] == [{"type": "text", "text": "called"}]
 
 
 @pytest.mark.parametrize("protocol", ALL, ids=_id)
@@ -329,12 +323,10 @@ def test_must_reject_an_unknown_tool_name_with_a_protocol_error(protocol: P.AnyP
 
 @pytest.mark.parametrize("protocol", ALL, ids=_id)
 @testing.effect
-def test_a_string_result_is_sent_as_one_text_block(protocol: P.AnyProtocolAdapter):
-    """A guard on 0.7.x: Effect 4.2.1's title for this reads the string result as plain text on
-    every revision (Effect #11179), which waits for 0.8.0; until then 2026-07-28 sends it as
-    JSON text."""
+def test_schema_returns_text_content(protocol: P.AnyProtocolAdapter):
+    """Mcp Conformance / Tools / Calling Tools / SCHEMA returns text content"""
     result = (yield from _call(protocol, "TestTool", {"value": "text"}))["result"]
-    assert result["content"] == _string_content(protocol, "text")
+    assert result["content"] == [{"type": "text", "text": "text"}]
 
 
 @pytest.mark.parametrize("protocol", ALL, ids=_id)
@@ -548,18 +540,27 @@ def test_should_preserve_2020_12_keywords_when_listing_an_input_schema(
 
 @pytest.mark.parametrize("protocol", MODERN, ids=_id)
 @testing.effect
-def test_should_list_a_non_object_output_schema(protocol: P.AnyProtocolAdapter):
-    """Mcp Conformance / Tools > JSON Schema 2020-12 / should list a non-object output schema when the tool declares one"""  # noqa: E501
+def test_should_list_a_non_object_output_schema_except_for_strings(
+    protocol: P.AnyProtocolAdapter,
+):
+    """Mcp Conformance / Tools > JSON Schema 2020-12 / should list a non-object output schema except for string results"""  # noqa: E501
     tools = yield from _tools((yield from _server(protocol)))
-    assert next(t for t in tools if t["name"] == "TestTool")["outputSchema"] == {"type": "string"}
+    schemas = {tool["name"]: tool.get("outputSchema") for tool in tools}
+    assert schemas["BooleanTool"] == {"type": "boolean"}
+    assert schemas["TestTool"] is None
 
 
 @pytest.mark.parametrize("protocol", MODERN, ids=_id)
 @testing.effect
-def test_should_return_primitive_structured_content(protocol: P.AnyProtocolAdapter):
-    """Mcp Conformance / Tools > JSON Schema 2020-12 / should return primitive structured content when declared by the tool"""  # noqa: E501
-    result = (yield from _call(protocol, "TestTool", {"value": "called"}))["result"]
-    assert result["structuredContent"] == "called"
+def test_should_return_primitive_structured_content_except_for_strings(
+    protocol: P.AnyProtocolAdapter,
+):
+    """Mcp Conformance / Tools > JSON Schema 2020-12 / should return primitive structured content except for string results"""  # noqa: E501
+    assert (yield from _call(protocol, "BooleanTool"))["result"]["structuredContent"] is True
+    text = "# Report\n\n- item"
+    result = (yield from _call(protocol, "TestTool", {"value": text}))["result"]
+    assert "structuredContent" not in result
+    assert result["content"] == [{"type": "text", "text": text}]
 
 
 @pytest.mark.parametrize("protocol", MODERN, ids=_id)

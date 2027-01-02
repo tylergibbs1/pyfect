@@ -22,6 +22,7 @@ from pyfect._core import Effect
 from pyfect._fiber import Fiber
 from pyfect._peer_keys import PeerKeyDict, PeerKeySet
 from pyfect.ai._mcp import (
+    frames,
     log_levels,
     pages,
     param_headers,
@@ -254,13 +255,22 @@ class Classified:
     request: Request | None = None
 
 
-def classify(message: object) -> Classified:  # noqa: PLR0911
+def is_json_rpc(message: object) -> bool:
+    """Whether ``message`` is a JSON-RPC 2.0 request, notification or response, its id and
+    params not looked at. What is none is answered without an id, whatever ``id`` it holds."""
     if not isinstance(message, dict):
+        return False
+    body = cast("JsonObject", message)
+    return body.get("jsonrpc") == "2.0" and any(
+        key in body for key in ("method", "result", "error")
+    )
+
+
+def classify(message: object) -> Classified:  # noqa: PLR0911
+    if not is_json_rpc(message):
         return Classified("invalid")
     body = cast("JsonObject", message)
-    id = parse_request_id(body.get("id"))
-    if body.get("jsonrpc") != "2.0":
-        return Classified("invalid", id)
+    id = frames.id_to_answer(body.get("id"))
     method = body.get("method")
     params = body.get("params", {})
     if isinstance(method, str):
@@ -280,7 +290,7 @@ def classify(message: object) -> Classified:  # noqa: PLR0911
         return Classified(
             "request", id, method, params_object, request=Request(id, method, params_object)
         )
-    if "method" not in body and ("result" in body or "error" in body):
+    if "method" not in body:
         return Classified("response", id, body=body)
     return Classified("invalid", id)
 
@@ -404,11 +414,6 @@ class Connection:
                 return out(invalid_params_response(classified.id))
             case _:
                 return out(error_response(classified.id, InvalidRequest("Invalid Request")))
-
-    @property
-    def busy(self) -> bool:
-        """Whether a request is still being served."""
-        return bool(self._inflight)
 
     def close(self) -> Effect[None]:
         """End the connection: interrupt the requests still being served."""

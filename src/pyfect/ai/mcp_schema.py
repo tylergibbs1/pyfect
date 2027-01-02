@@ -1197,7 +1197,9 @@ type McpInputResponse = Mapping[str, Any]
 class InputRequired:
     """A handler's outcome when it cannot complete until the client supplies
     keyed input in a later request. ``request_state`` is opaque to the client,
-    which returns it unchanged with the responses. At least one is given."""
+    which returns it unchanged with the responses. At least one is given, and
+    each request is one of an ``McpInputRequest``'s three methods with an object
+    for its ``params``: anything else raises a ``SchemaError``."""
 
     input_requests: Mapping[str, McpInputRequest] | None
     request_state: str | None
@@ -1220,6 +1222,7 @@ class InputRequired:
     ) -> None:
         object.__setattr__(self, "input_requests", input_requests)
         object.__setattr__(self, "request_state", request_state)
+        _check_input_required(_input_required_fields(self))
 
 
 class _RootsInputRequest(TypedDict):
@@ -1278,16 +1281,20 @@ def _input_required_fields(value: InputRequired) -> _InputRequiredFields:
     return fields
 
 
-INPUT_REQUIRED: S.Codec[InputRequired, Mapping[str, object]] = cast(
+_INPUT_REQUIRED_FIELDS: S.Codec[_InputRequiredFields, object] = cast(
     "Any",
-    S.Struct(_InputRequiredFields, inputRequests=S.Record(S.String, MCP_INPUT_REQUEST))
-    .check(
+    S.Struct(_InputRequiredFields, inputRequests=S.Record(S.String, MCP_INPUT_REQUEST)).check(
         S.make_filter(
             _has_input_or_state,
             message="InputRequired requires at least one of inputRequests or requestState",
         )
-    )
-    .pipe(
+    ),
+)
+_check_input_required = S.decode_unknown_sync(_INPUT_REQUIRED_FIELDS)
+
+INPUT_REQUIRED: S.Codec[InputRequired, Mapping[str, object]] = cast(
+    "Any",
+    _INPUT_REQUIRED_FIELDS.pipe(
         S.decode_to(
             S.instance_of(InputRequired),
             Tr.transform(decode=_input_required_from, encode=_input_required_fields),

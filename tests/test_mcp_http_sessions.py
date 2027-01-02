@@ -1,16 +1,21 @@
 """MCP Streamable HTTP sessions are bounded: by count, by idle time, and by
 the size of the message that opens them. Any Origin-less peer can open a
-session, so none of these may grow without limit."""
+session, so none of these may grow without limit. Effect's tests of the count are in
+``oracle/test_mcp_server.py``."""
 
 from __future__ import annotations
 
+import inspect
 import json
 from typing import Any
 
 import pyfect as fx
-from pyfect import testing
+from pyfect import layer, testing
+from pyfect import schema as S
 from pyfect.ai import mcp_protocol as P
 from pyfect.ai import mcp_server as M
+from pyfect.ai import tool as T
+from pyfect.ai import toolkit as K
 from pyfect.duration import millis
 from pyfect.errors import IllegalArgumentError
 from pyfect.http import request as R
@@ -48,23 +53,24 @@ def _ping(http: HttpClientService[Any, Any], session: str) -> fx.Effect[HttpClie
     return _post(http, {"jsonrpc": "2.0", "id": 2, "method": "ping"}, session)
 
 
-@testing.effect
+def _open(http: HttpClientService[Any, Any]) -> fx.Effect[str, Any]:
+    return _post(http, _initialize()).map(lambda response: response.headers["mcp-session-id"])
+
+
 def test_sessions_are_capped_by_default():
-    http = yield from _http()
-    opened = 0
-    for _ in range(1000):
-        opened += (yield from _post(http, _initialize())).status == 200
-    assert opened == 1000
-    assert (yield from _post(http, _initialize())).status == 503
+    assert inspect.signature(M.layer_http).parameters["max_sessions"].default == 10_000
 
 
 @testing.effect
-def test_a_full_table_still_serves_its_sessions():
+def test_a_refused_message_does_not_renew_its_session():
+    """Effect counts only the POSTs it admits as a use of their session."""
     http = yield from _http(max_sessions=2)
-    first = (yield from _post(http, _initialize())).headers["mcp-session-id"]
-    yield from _post(http, _initialize())
-    assert (yield from _post(http, _initialize())).status == 503
-    assert (yield from _ping(http, first)).status == 200
+    first = yield from _open(http)
+    second = yield from _open(http)
+    assert (yield from _post(http, {"jsonrpc": "1.0"}, first)).status == 200  # Invalid Request
+    yield from _open(http)
+    assert (yield from _ping(http, first)).status == 404
+    assert (yield from _ping(http, second)).status == 200
 
 
 @testing.effect
@@ -83,11 +89,34 @@ def test_idle_sessions_expire():
 
 @testing.effect
 def test_expired_sessions_free_their_slots_for_new_ones():
-    http = yield from _http(max_sessions=1, session_idle_timeout="10 seconds")
-    yield from _post(http, _initialize())
-    assert (yield from _post(http, _initialize())).status == 503
+    http = yield from _http(max_sessions=2, session_idle_timeout="10 seconds")
+    first = yield from _open(http)
+    yield from testing.adjust("6 seconds")
+    second = yield from _open(http)
+    yield from testing.adjust("6 seconds")
+    yield from _open(http)
+    assert (yield from _ping(http, first)).status == 404
+    assert (yield from _ping(http, second)).status == 200
+
+
+@testing.effect
+def test_a_session_is_idle_from_the_end_of_its_last_response():
+    """A call that outlasts the timeout neither ends its session nor leaves it expired."""
+    release = fx.Deferred[None]()
+    slow = T.make("Slow", success=S.String)
+    kit = K.make(slow)
+    tools = M.toolkit(kit).pipe(
+        layer.provide(kit.to_layer(slow.handler(lambda _, __: release.wait().as_("done"))))
+    )
+    http = yield from _http(session_idle_timeout="10 seconds", registrations=tools)
+    session = yield from _open(http)
+    call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "Slow"}}
+    pending = yield from _post(http, call, session).fork()
     yield from testing.adjust("11 seconds")
-    assert (yield from _post(http, _initialize())).status == 200
+    yield from _open(http)
+    yield from release.succeed(None)
+    assert (yield from pending.join()).status == 200
+    assert (yield from _ping(http, session)).status == 200
 
 
 @testing.effect
@@ -110,6 +139,8 @@ def test_message_size_is_configurable():
 def test_limits_are_validated():
     for options in (
         {"max_sessions": 0},
+        {"max_sessions": True},
+        {"max_sessions": "none"},
         {"session_idle_timeout": 0},
         {"session_idle_timeout": float("nan")},
         {"max_message_bytes": 0},

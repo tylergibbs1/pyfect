@@ -1,11 +1,6 @@
 """An MCP server answers each request with the id it was sent, and each message it cannot take
-with ``-32600`` and no id, batch entries included (Effect-TS/effect#11991).
-
-Effect also refuses every fractional number (``1.5``) and every integer past 2**53, which its
-``JSON.parse`` may have rounded. pyfect reads both exactly and has always answered them with the
-same id, so a client may count on it: refusing them waits for 0.8.0. It refuses only a number that
-Python too rounds, to a whole number the client did not send.
-"""
+with ``-32600`` and no id, batch entries included (Effect-TS/effect#11991). An id is a string or
+a whole number within 2**53 of zero: a client that counts in floats may have rounded any other."""
 
 from __future__ import annotations
 
@@ -33,8 +28,12 @@ NO_ID = [
     "{}",
     "[]",
     "1e400",
-    # Each is read as another number, which the answer named: 4503599627370496, 0, 0, 1 and
-    # 9007199254740992.
+    "1.5",
+    "0.1",
+    "1e23",
+    "9007199254740992",
+    "-9007199254740992",
+    # Each is read as another number: 4503599627370496, 0, 0, 1 and 9007199254740992.
     "4503599627370496.5",
     "1e-400",
     "-0.1e-99999999999999999999",
@@ -46,13 +45,8 @@ ACCEPTED: dict[str, object] = {
     "1.0": 1,
     "1E2": 100,
     "-0.0": 0,
-    "1e23": 1e23,
-    "99999999999999991611392.0": 1e23,
-    "9.9999999999999992e+22": 1e23,
-    "1.5": 1.5,
-    "0.1": 0.1,
-    "0.10000000000000000555": 0.1,
-    "9007199254740993": 9007199254740993,
+    "9007199254740991": 9007199254740991,
+    "-9007199254740991.0": -9007199254740991,
 }
 
 
@@ -66,7 +60,7 @@ def _answered(id: object) -> dict[str, Any]:
 
 @testing.effect
 def test_rejects_invalid_request_ids_without_closing_the_session():
-    """rejects invalid and unsafe request IDs without closing the session"""
+    """Mcp Conformance / Transports / STDIO / rejects invalid and unsafe request IDs without closing the session (Effect main, #11991)"""  # noqa: E501
     stdio = yield from stdio_harness(P.v2025_11_25)
     yield from stdio.initialize()
     for id in NO_ID:
@@ -81,7 +75,7 @@ def test_rejects_invalid_request_ids_without_closing_the_session():
 def test_only_the_id_of_the_request_is_checked():
     stdio = yield from stdio_harness(P.v2025_11_25)
     yield from stdio.initialize()
-    nested = ',"params":{"_meta":{"id":4503599627370496.5}}'
+    nested = ',"params":{"_meta":{"id":1.5}}'
     for id in ("7", "7.0"):
         yield from stdio.send_raw(_ping(id, nested))
         assert (yield from stdio.receive()) == _answered(7)
@@ -122,7 +116,12 @@ def test_a_post_with_a_valid_request_id_is_answered_with_it() -> None:
     assert answers == [(200, _answered(id)) for id in ACCEPTED.values()]
 
 
-INVALID_ENTRIES = [_ping("null"), _ping("4503599627370496.5"), "1"]
+INVALID_ENTRIES = [
+    _ping("null"),
+    _ping("4503599627370496.5"),
+    '{"jsonrpc":"1.0","id":4,"method":"ping"}',
+    "1",
+]
 VALID_ENTRIES = [_ping("3"), _ping('"invalid/json-rpc-request/0"')]
 VALID_ANSWERS = [_answered(3), _answered("invalid/json-rpc-request/0")]
 
@@ -147,8 +146,8 @@ def test_answers_invalid_batch_entries_in_the_batch_response_over_stdio():
     stdio = yield from stdio_harness(P.v2025_03_26)
     yield from stdio.initialize()
     answers = yield from _batched(stdio, *INVALID_ENTRIES, *VALID_ENTRIES)
-    assert _same_members(answers, [INVALID] * 3 + VALID_ANSWERS)
-    assert (yield from _batched(stdio, *INVALID_ENTRIES)) == [INVALID] * 3
+    assert _same_members(answers, [INVALID] * 4 + VALID_ANSWERS)
+    assert (yield from _batched(stdio, *INVALID_ENTRIES)) == [INVALID] * 4
     # This one was never answered.
     assert (yield from _batched(stdio, "1", '"x"', "null")) == [INVALID] * 3
 
@@ -161,10 +160,11 @@ def test_answers_invalid_batch_entries_in_the_batch_response_over_http() -> None
         _batch(*VALID_ENTRIES, *INVALID_ENTRIES),
         _batch("1", "2"),
         _batch(notification, '{"jsonrpc":"2.0"}'),
+        _batch(notification, '{"jsonrpc":"1.0","method":"notifications/initialized"}'),
         _batch(notification),
     )
     assert mixed[0] == 200
-    assert _same_members(mixed[1], VALID_ANSWERS + [INVALID] * 3)
-    # Both got an empty 202, as a batch of notifications does.
-    assert invalid == [(200, [INVALID] * 2), (200, [INVALID])]
+    assert _same_members(mixed[1], VALID_ANSWERS + [INVALID] * 4)
+    # Each got an empty 202, as a batch of notifications does.
+    assert invalid == [(200, [INVALID] * 2), (200, [INVALID]), (200, [INVALID])]
     assert accepted == (202, None)

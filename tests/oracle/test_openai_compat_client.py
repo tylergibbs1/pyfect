@@ -10,11 +10,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 import pyfect as fx
 from pyfect import testing
 from pyfect.ai import _openai_errors as OE
 from pyfect.ai import ai_error as E
 from pyfect.ai.openai_compat import client, telemetry
+from pyfect.duration import seconds
 from pyfect.redacted import make as redact
 from pyfect.tracer import NativeSpan, current_span
 
@@ -348,6 +351,41 @@ def test_quota():
     error = yield from _error(mock_json(body, status=429))
     assert error.method == "createResponse"
     assert isinstance(error.reason, E.QuotaExhaustedError)
+
+
+@pytest.mark.parametrize(
+    ("status", "fields"),
+    [
+        (429, {"type": "insufficient_quota", "code": "insufficient_quota"}),
+        (429, {"type": "exceeded_current_quota_error"}),
+        (402, {}),
+    ],
+)
+@testing.effect
+def test_spent_balance(status: int, fields: dict[str, str]):
+    """error mapping / maps spent balance errors to QuotaExhaustedError: %o (Effect main, #12440)"""
+    body = {"error": {"message": "Your balance is too low", **fields}}
+    error = yield from _error(mock_json(body, status=status))
+    assert error.method == "createResponse"
+    assert isinstance(error.reason, E.QuotaExhaustedError)
+
+
+@testing.effect
+def test_gemini_rate_limit():
+    """error mapping / maps Gemini RESOURCE_EXHAUSTED 429 responses to retryable RateLimitError (Effect main, #12440)"""  # noqa: E501
+    body = [
+        {
+            "error": {
+                "code": 429,
+                "message": "Resource has been exhausted (e.g. check quota).",
+                "status": "RESOURCE_EXHAUSTED",
+            }
+        }
+    ]
+    error = yield from _error(mock_json(body, status=429, headers={"retry-after": "7"}))
+    assert isinstance(error.reason, E.RateLimitError)
+    assert error.is_retryable
+    assert error.reason.retry_after == seconds(7)
 
 
 # OpenAiTelemetry -----------------------------------------------------------------------
