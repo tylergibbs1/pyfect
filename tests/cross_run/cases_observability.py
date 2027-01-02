@@ -25,7 +25,12 @@ FLUSH_EVERY = 25
 
 
 def _make(
-    scope: fx.CloseableScope, max_batch_size: int, sent: Callable[[list[int]], None]
+    scope: fx.CloseableScope,
+    max_batch_size: int,
+    sent: Callable[[list[int]], None],
+    *,
+    max_queue_size: int | None = None,
+    on_drop: Callable[[int], object] | None = None,
 ) -> tuple[Exporter, FlusherService]:
     """An exporter on a 1 ms interval, whose client hands each batch it is posted to ``sent``."""
 
@@ -47,6 +52,8 @@ def _make(
             max_batch_size=max_batch_size,
             body=body,
             shutdown_timeout="1 second",
+            max_queue_size=max_queue_size,
+            on_drop=on_drop,
         )
         return exporter, (yield from Flusher())
 
@@ -60,6 +67,7 @@ def _make(
 
 def _shared_exporter() -> list[str]:
     batches: list[list[int]] = []
+    unsent: list[int] = []
     scope = fx.CloseableScope()
     exporter, flusher = _make(scope, 8, batches.append)
 
@@ -68,6 +76,8 @@ def _shared_exporter() -> list[str]:
             exporter.push(i * ITEMS + n)
             if n % FLUSH_EVERY == 0:
                 fx.run_blocking(flusher.flush)
+                sent = {item for batch in list(batches) for item in batch}
+                unsent.extend(set(range(i * ITEMS, i * ITEMS + n + 1)) - sent)
 
     problems = on_threads(work)
     fx.run_blocking(flusher.flush)
@@ -80,7 +90,29 @@ def _shared_exporter() -> list[str]:
         + expect("items lost", sum(times[item] == 0 for item in range(total)), 0)
         + expect("items sent twice", sum(count > 1 for count in times.values()), 0)
         + expect("empty requests", sum(not batch for batch in batches), 0)
+        + expect("items a flush returned without sending", unsent, [])
     )
 
 
-CASES = [Case("OtlpExporter", (Exporter,), _shared_exporter)]
+def _full_queue() -> list[str]:
+    """More pushes than the queue has room for: each item is sent or counted as dropped."""
+    batches: list[list[int]] = []
+    dropped: list[int] = []
+    scope = fx.CloseableScope()
+    exporter, _ = _make(scope, 1_000, batches.append, max_queue_size=20, on_drop=dropped.append)
+
+    problems = on_threads(lambda i: [exporter.push(i * ITEMS + n) for n in range(ITEMS)])
+    fx.run_blocking(scope.close(fx.Success(None)))
+    times = Counter(item for batch in batches for item in batch)
+    return (
+        problems
+        + expect("items sent and dropped", len(times) + sum(dropped), THREADS * ITEMS)
+        + expect("items sent twice", sum(count > 1 for count in times.values()), 0)
+        + expect("most items in a batch", max(map(len, batches)) <= 20, True)
+    )
+
+
+CASES = [
+    Case("OtlpExporter", (Exporter,), _shared_exporter),
+    Case("OtlpExporter with a full queue", (Exporter,), _full_queue),
+]

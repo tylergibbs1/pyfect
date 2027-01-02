@@ -228,6 +228,44 @@ def test_reports_the_same_delta_to_every_registered_reader():
 
 
 @testing.effect
+def test_keeps_series_of_one_metric_apart_by_their_attributes_across_collections():
+    """keeps series of one metric apart by their attributes across collections"""
+
+    @fx.gen
+    def program():
+        services = yield from fx.context()
+        producer = MetricProducer(Resource({}), services, "delta")
+
+        def collect() -> list[tuple[Any, float]]:
+            points = _numbers(_find(producer.collect(), "requests"))
+            return [(point.attributes, point.value) for point in points]
+
+        requests = metric.counter("requests", incremental=True)
+        # Untyped callers can pass numeric values, which are reported as strings.
+        succeeded: Any = {"route": "/users", "status": 200}
+        errored: Any = {"route": "/users", "status": 500}
+        ok, failed = requests.with_attributes(succeeded), requests.with_attributes(errored)
+
+        yield from ok.update(3)
+        yield from failed.update(1)
+        first = collect()
+        assert first == [
+            ({"route": "/users", "status": "200"}, 3),
+            ({"route": "/users", "status": "500"}, 1),
+        ]
+
+        # An exporter changing reported attributes must not affect later collections.
+        first[0][0]["status"] = "mutated"
+        yield from failed.update(4)
+        assert collect() == [
+            ({"route": "/users", "status": "200"}, 0),
+            ({"route": "/users", "status": "500"}, 4),
+        ]
+
+    yield from _isolated(program)
+
+
+@testing.effect
 def test_keeps_counter_deltas_across_a_failed_collection():
     """keeps counter deltas across a failed collection"""
 

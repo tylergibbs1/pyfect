@@ -118,11 +118,8 @@ def test_retains_delta_checkpoints_after_a_failed_export():
 
 
 @testing.effect
-def test_does_not_regress_delta_checkpoints_when_exports_complete_out_of_order():
-    """does not regress delta checkpoints when exports complete out of order
-
-    Effect #10887 (4.1.7) removed this title: overlapping flushes no longer export at the
-    same time. pyfect's still do, so this pins what 0.7.x does."""
+def test_serializes_overlapping_flushes_and_sends_a_fresh_delta_snapshot():
+    """serializes overlapping flushes and sends a fresh delta snapshot"""
     started = yield from fx.for_each(range(2), lambda _: fx.Deferred[None].make())
     releases = yield from fx.for_each(range(2), lambda _: fx.Deferred[None].make())
     seen = Collector()
@@ -155,12 +152,14 @@ def test_does_not_regress_delta_checkpoints_when_exports_complete_out_of_order()
         yield from testing.adjust("1 second")
         yield from counter.update(1)
         second = yield from flusher.flush.fork()
-        yield from started[1].wait()
+        yield from fx.yield_now()
+        assert not (yield from started[1].is_done())
 
-        yield from releases[1].succeed(None)
-        yield from second.join()
         yield from releases[0].succeed(None)
         yield from first.join()
+        yield from started[1].wait()
+        yield from releases[1].succeed(None)
+        yield from second.join()
 
         yield from testing.adjust("1 second")
         yield from flusher.flush
@@ -170,8 +169,9 @@ def test_does_not_regress_delta_checkpoints_when_exports_complete_out_of_order()
             fx.provide_service(metric.MetricRegistry, {})
         )
     )
-    third = seen.json()[2]
-    assert _find_metric(third, "concurrent_delta")["sum"]["dataPoints"][0]["asDouble"] == 0
+    sums = [_find_metric(body, "concurrent_delta")["sum"] for body in seen.json()]
+    # The last is the flush as the layer closes.
+    assert [found["dataPoints"][0]["asDouble"] for found in sums] == [1, 1, 0, 0]
 
 
 @testing.effect

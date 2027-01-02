@@ -89,8 +89,7 @@ def make(
     ``export_interval`` (10 seconds), on each flush, and for at most
     ``shutdown_timeout`` (3 seconds) when the scope closes. With
     ``"delta"`` each successful export moves the checkpoint the next one
-    subtracts; an export that fails, or finishes after a later one, does
-    not."""
+    subtracts; an export that fails does not. One is sent at a time."""
 
     @gen
     def build():
@@ -101,15 +100,10 @@ def make(
         scope: _Scope = {"name": service_name_unsafe(otel_resource)}
         services = yield from current_context()
         delta = temporality == "delta"
-        sequence = 0
-        committed_sequence = -1
         committed = empty_checkpoints(start_nanos)
 
         def body(_items: list[Any]) -> tuple[HttpBody, Effect[None]]:
-            nonlocal sequence
             snapshots = snapshot_unsafe(services)
-            current_sequence = sequence
-            sequence += 1
             upcoming = empty_checkpoints(clock.now_nanos_unsafe())
             converter = Converter(delta, str(start_nanos), committed, upcoming)
             data: MetricsData = {
@@ -122,11 +116,8 @@ def make(
             }
 
             def commit() -> None:
-                nonlocal committed, committed_sequence
-                if current_sequence < committed_sequence:
-                    return
+                nonlocal committed
                 committed = upcoming
-                committed_sequence = current_sequence
 
             return serialization.metrics(data), sync(commit) if delta else succeed(None)
 
@@ -136,6 +127,8 @@ def make(
             headers=headers,
             compression=compression,
             max_batch_size="disabled",
+            # Each snapshot builds on the last one committed, so they go out one at a time.
+            concurrency=1,
             export_empty=True,
             export_interval="10 seconds" if export_interval is None else export_interval,
             body=body,

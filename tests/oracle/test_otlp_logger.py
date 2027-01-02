@@ -25,13 +25,15 @@ from pyfect.tracer import DisablePropagation, ExternalSpan
 from ._otlp import Collector, client_layer, collector, with_status
 
 
-def _test_layer(seen_client: Any) -> Layer[otlp_exporter.Flusher]:
+def _test_layer(
+    seen_client: Any, *, merge_with_existing: bool = False
+) -> Layer[otlp_exporter.Flusher]:
     return (
         otlp_logger.layer(
             url="http://localhost:4318/v1/logs",
             resource={"service_name": "test", "service_version": "service-version"},
             export_interval="1 hour",
-            merge_with_existing=False,
+            merge_with_existing=merge_with_existing,
         )
         .pipe(layer.provide(otlp_serialization.layer_json))
         .pipe(layer.provide(client_layer(seen_client)))
@@ -68,8 +70,8 @@ def test_warns_once_when_a_rejected_batch_disables_log_export():
         assert len(seen.requests) == 1
 
     yield from (
-        program.pipe(fx.provide(logger.layer([observer], merge_with_existing=True))).pipe(
-            fx.provide(_test_layer(http))
+        program.pipe(fx.provide(_test_layer(http, merge_with_existing=True))).pipe(
+            fx.provide(logger.layer([observer], merge_with_existing=False))
         )
     )
 

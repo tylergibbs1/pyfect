@@ -11,6 +11,7 @@ checks is a response whose body stream records that it was read.
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import threading
 from collections.abc import Callable, Generator
@@ -56,6 +57,9 @@ def _make_exporter(
     export_interval: DurationInput = "1 hour",
     max_batch_size: int | Literal["disabled"] = 1,
     shutdown_timeout: DurationInput = "1 second",
+    max_queue_size: int | None = None,
+    concurrency: int | Literal["unbounded"] = 4,
+    on_drop: Callable[[int], object] | None = None,
     body: Any = None,
     headers: dict[str, str] | None = None,
 ):
@@ -72,6 +76,9 @@ def _make_exporter(
             max_batch_size=max_batch_size,
             body=payload,
             shutdown_timeout=shutdown_timeout,
+            max_queue_size=max_queue_size,
+            concurrency=concurrency,
+            on_drop=on_drop,
         )
         .pipe(fx.provide_service(HttpClient, http))
         .pipe(layer.provide(otlp_exporter.layer_flusher))
@@ -82,6 +89,11 @@ def _make_exporter_raw(
     max_batch_size: int | Literal["disabled"] = 1,
     body: Any = None,
     export_interval: DurationInput = "1 hour",
+    *,
+    max_queue_size: int | None = None,
+    concurrency: int | Literal["unbounded"] = 4,
+    on_drop: Callable[[int], object] | None = None,
+    export_empty: bool = False,
 ):
     def payload(items: list[Any]) -> tuple[HttpBody, fx.Effect[None]]:
         return (body(items) if body is not None else http_body.EMPTY), fx.void
@@ -94,6 +106,10 @@ def _make_exporter_raw(
         max_batch_size=max_batch_size,
         body=payload,
         shutdown_timeout="1 second",
+        max_queue_size=max_queue_size,
+        concurrency=concurrency,
+        on_drop=on_drop,
+        export_empty=export_empty,
     )
 
 
@@ -350,39 +366,6 @@ def test_allows_an_in_flight_batch_export_to_finish_during_shutdown():
 
 
 @testing.effect
-def test_exports_remaining_telemetry_concurrently_and_waits_for_all_requests():
-    """exports remaining telemetry concurrently and waits for all requests
-
-    Effect #10887 (4.1.7) replaced this title along with its new queue and concurrency
-    limits. Their defaults wait for 0.8.0, so this pins what 0.7.x does."""
-    scope = fx.CloseableScope()
-    http, _, releases, started = yield from _controlled_client(2)
-    batches: list[list[int]] = []
-
-    def body(items: list[Any]) -> HttpBody:
-        batches.append([item["value"] for item in items])
-        return http_body.EMPTY
-
-    exporter = yield from _make_exporter(http, max_batch_size=2, body=body).pipe(
-        fx.scope.provide(scope)
-    )
-    exporter.push({"value": 1})
-    exporter.push({"value": 2})
-    yield from started[0].wait()
-    exporter.push({"value": 3})
-
-    close_fiber = yield from scope.close(fx.Success(None)).fork()
-    yield from started[1].wait()
-    assert batches == [[1, 2], [3]]
-
-    yield from releases[0].succeed(None)
-    yield from fx.yield_now()
-    assert close_fiber.poll_unsafe() is None
-    yield from releases[1].succeed(None)
-    yield from close_fiber.join()
-
-
-@testing.effect
 def test_exports_remaining_telemetry_and_waits_for_all_requests_on_parallel_scope_shutdown():
     """exports remaining telemetry concurrently and waits for all requests on parallel scope shutdown"""  # noqa: E501
     scope = fx.CloseableScope("parallel")
@@ -430,14 +413,23 @@ def test_bounds_shutdown_waiting_and_interrupts_remaining_requests():
     assert (yield from interrupted.get()) == 1
 
 
+def _values(batches: list[list[int]]) -> Callable[[list[Any]], HttpBody]:
+    """A ``body`` that records the ``value`` of each item."""
+
+    def body(items: list[Any]) -> HttpBody:
+        batches.append([item["value"] for item in items])
+        return http_body.EMPTY
+
+    return body
+
+
 @testing.effect
 def test_does_not_initiate_or_wait_for_delivery_when_disabled():
     """does not initiate or wait for delivery when disabled"""
     scope = fx.CloseableScope()
-    blocked = yield from fx.Deferred[None].make()
-    blocked_interrupted = yield from fx.Deferred[None].make()
-    failed = yield from fx.Deferred[None].make()
+    http, _, releases, started = yield from _controlled_client(1)
     attempts = 0
+    dropped: list[int] = []
 
     def post(
         requests: fx.Effect[HttpClientRequest, Any, Any],
@@ -447,26 +439,320 @@ def test_does_not_initiate_or_wait_for_delivery_when_disabled():
             nonlocal attempts
             request = yield from requests
             attempts += 1
-            if attempts == 1:
-                yield from blocked.succeed(None)
-                return (yield from fx.never.on_interrupt(blocked_interrupted.succeed(None)))
-            yield from failed.succeed(None)
+            yield from http.execute(request)
             return response.make(request, status=400)
 
         return send
 
-    http = client.make_with(post, fx.succeed)
-    exporter = yield from _make_exporter(http).pipe(fx.scope.provide(scope))
+    @fx.gen
+    def program():
+        flusher = yield from otlp_exporter.Flusher()
+        exporter = yield from _make_exporter_raw(
+            max_queue_size=4, concurrency=1, on_drop=dropped.append
+        ).pipe(fx.scope.provide(scope))
+        exporter.push({"value": 1})
+        yield from started[0].wait()
+        exporter.push({"value": 2})
+        flush_fiber = yield from flusher.flush.fork()
+        yield from _yield_now_n(2)
+        assert flush_fiber.poll_unsafe() is None
+
+        yield from releases[0].succeed(None)
+        yield from flush_fiber.join()
+        exporter.push({"value": 3})
+
+        # After the cooldown, an idle flush must not hang on the discarded items.
+        yield from testing.adjust("61 seconds")
+        yield from flusher.flush
+        assert attempts == 1
+
+        yield from scope.close(fx.Success(None))
+        assert attempts == 1
+        assert dropped == []
+
+    yield from _with_flusher(program, client.make_with(post, fx.succeed))
+
+
+class _Siblings:
+    """A client whose first request (A) answers 200 and whose second (B) answers 400, each
+    once it is released."""
+
+    def __init__(self) -> None:
+        self.started = [fx.Deferred[None]() for _ in range(2)]
+        self.releases = [fx.Deferred[None]() for _ in range(2)]
+        self.requests = 0
+        self.interrupted: list[int] = []
+
+    def post(
+        self, requests: fx.Effect[HttpClientRequest, Any, Any]
+    ) -> fx.Effect[HttpClientResponse, HttpClientError]:
+        @fx.gen
+        def send():
+            request = yield from requests
+            mine = self.requests
+            self.requests += 1
+            yield from self.started[mine].succeed(None)
+            noted = fx.sync(lambda: self.interrupted.append(mine))
+            yield from self.releases[mine].wait().on_interrupt(noted)
+            return response.make(request, status=200 if mine == 0 else 400)
+
+        return send
+
+
+@pytest.mark.parametrize("phase", ["before", "during"])
+@testing.effect
+def test_waits_for_a_healthy_in_flight_sibling_on_flush_and_shutdown_around_a_cooldown(phase: str):
+    """waits for a healthy in-flight sibling on flush and shutdown ${phase} cooldown"""
+    scope = fx.CloseableScope()
+    siblings = _Siblings()
+    release_a, release_b = siblings.releases
+    batches: list[list[int]] = []
+    dropped: list[int] = []
+
+    @fx.gen
+    def program():
+        flusher = yield from otlp_exporter.Flusher()
+        exporter = yield from _make_exporter_raw(
+            1, _values(batches), max_queue_size=4, concurrency=2, on_drop=dropped.append
+        ).pipe(fx.scope.provide(scope))
+
+        # A (healthy) and B (failing) are in flight; the third item is queued behind both.
+        exporter.push({"value": 1})
+        exporter.push({"value": 2})
+        yield from fx.for_each(siblings.started, lambda started: started.wait())
+        exporter.push({"value": 3})
+        if phase == "during":
+            yield from release_b.succeed(None)
+            yield from _yield_now_n(3)
+            exporter.push({"value": 4})
+
+        flush_fiber = yield from flusher.flush.fork()
+        yield from _yield_now_n(2)
+        close_fiber = yield from scope.close(fx.Success(None)).fork()
+        yield from _yield_now_n(2)
+        yield from testing.adjust("800 millis")
+        if phase == "before":
+            yield from release_b.succeed(None)
+        yield from testing.adjust("199 millis")
+        yield from _yield_now_n(3)
+        assert siblings.interrupted == []
+        assert flush_fiber.poll_unsafe() is None
+        assert close_fiber.poll_unsafe() is None
+
+        if phase == "before":
+            # The shutdown's second runs out: the cooldown did not restart it.
+            yield from testing.adjust("1 millis")
+            yield from _yield_now_n(3)
+            assert close_fiber.poll_unsafe() is not None
+        else:
+            yield from release_a.succeed(None)
+        yield from flush_fiber.join()
+        yield from close_fiber.join()
+        assert siblings.interrupted == ([0] if phase == "before" else [])
+
+    yield from _with_flusher(program, client.make_with(siblings.post, fx.succeed))
+    assert batches == [[1], [2]]
+    assert dropped == []
+
+
+@testing.effect
+def test_bounds_the_queue_apart_from_batches_in_flight_and_caps_concurrency():
+    """bounds pending queue separately from in-flight batches and caps concurrency including retries"""  # noqa: E501
+    scope = fx.CloseableScope()
+    started = yield from fx.for_each(range(4), lambda _: fx.Deferred[None].make())
+    releases = yield from fx.for_each(range(4), lambda _: fx.Deferred[None].make())
+    in_flight = most_in_flight = attempt = 0
+    batches: list[list[int]] = []
+    dropped: list[int] = []
+
+    def post(
+        requests: fx.Effect[HttpClientRequest, Any, Any],
+    ) -> fx.Effect[HttpClientResponse, HttpClientError]:
+        @fx.gen
+        def send():
+            nonlocal in_flight, most_in_flight, attempt
+            request = yield from requests
+            in_flight += 1
+            most_in_flight = max(most_in_flight, in_flight)
+            current = attempt
+            attempt += 1
+            if current < 4:
+                yield from started[current].succeed(None)
+                yield from releases[current].wait()
+            in_flight -= 1
+            # The first request answers 500 once: its retry keeps its place.
+            return response.make(request, status=500 if current == 0 else 200)
+
+        return send
+
+    exporter = yield from _make_exporter(
+        client.make_with(post, fx.succeed),
+        max_batch_size=2,
+        max_queue_size=3,
+        concurrency=2,
+        on_drop=dropped.append,
+        body=_values(batches),
+    ).pipe(fx.scope.provide(scope))
+
+    # Both places are taken, by [1, 2] and [3, 4].
     exporter.push({"value": 1})
-    yield from blocked.wait()
     exporter.push({"value": 2})
-    yield from failed.wait()
+    yield from started[0].wait()
+    exporter.push({"value": 3})
+    exporter.push({"value": 4})
+    yield from started[1].wait()
+
+    # The queue still holds 3 before it drops any.
+    for value in (5, 6, 7, 8, 9):
+        exporter.push({"value": value})
+    assert dropped == [1, 1]
+    assert not (yield from started[2].is_done())
+
+    # [1, 2] waits a second for its retry and keeps its place, so [5, 6] can't start.
+    yield from releases[0].succeed(None)
     yield from _yield_now_n(3)
+    assert batches == [[1, 2], [3, 4]]
+    assert not (yield from started[2].is_done())
+
+    # [3, 4] settles first and makes room for the next batch.
+    yield from releases[1].succeed(None)
+    yield from started[2].wait()
+    assert batches == [[1, 2], [3, 4], [5, 6]]
+
+    yield from testing.adjust("1 second")
+    yield from started[3].wait()
+    yield from releases[3].succeed(None)
+    yield from releases[2].succeed(None)
+
+    # The shutdown sends what is left.
+    yield from scope.close(fx.Success(None))
+    assert batches == [[1, 2], [3, 4], [5, 6], [7]]
+    assert most_in_flight == 2
+    assert dropped == [1, 1]
+
+
+@testing.effect
+def test_serializes_overlapping_timer_and_threshold_exports_when_concurrency_is_1():
+    """serializes overlapping timer and threshold exports when concurrency is 1"""
+    scope = fx.CloseableScope()
+    http, _, releases, started = yield from _controlled_client(2)
+    batches: list[list[int]] = []
+    exporter = yield from _make_exporter(
+        http, export_interval="1 second", max_batch_size=2, concurrency=1, body=_values(batches)
+    ).pipe(fx.scope.provide(scope))
+
+    # The first item starts the interval, the second fills a batch.
+    exporter.push({"value": 1})
+    exporter.push({"value": 2})
+    yield from started[0].wait()
+
+    # The interval ends with [1, 2] still in flight.
+    exporter.push({"value": 3})
+    yield from testing.adjust("1 second")
+    yield from _yield_now_n(3)
+    assert not (yield from started[1].is_done())
+    assert batches == [[1, 2]]
+
+    yield from releases[0].succeed(None)
+    yield from started[1].wait()
+    assert batches == [[1, 2], [3]]
+    yield from releases[1].succeed(None)
+    yield from scope.close(fx.Success(None))
+
+
+@testing.effect
+def test_allows_unbounded_concurrency_when_explicitly_configured():
+    """allows unbounded concurrency when explicitly configured"""
+    scope = fx.CloseableScope()
+    http, _, releases, started = yield from _controlled_client(5)
+    exporter = yield from _make_exporter(http, concurrency="unbounded").pipe(
+        fx.scope.provide(scope)
+    )
+    for value in range(5):
+        exporter.push({"value": value})
+    # All 5, more than the default 4, are in flight together.
+    yield from fx.for_each(started, lambda request: request.wait())
+    yield from fx.for_each(releases, lambda release: release.succeed(None))
+    yield from scope.close(fx.Success(None))
+
+
+@testing.effect
+def test_returns_from_scope_close_at_shutdown_timeout_even_with_an_uninterruptible_client():
+    """returns from scope close at shutdownTimeout even with an uninterruptible client"""
+    scope = fx.CloseableScope()
+    started = yield from fx.for_each(range(2), lambda _: fx.Deferred[None].make())
+    gate = yield from fx.Deferred[None].make()
+    index = 0
+    batches: list[list[int]] = []
+    dropped: list[int] = []
+
+    def post(
+        requests: fx.Effect[HttpClientRequest, Any, Any],
+    ) -> fx.Effect[HttpClientResponse, HttpClientError]:
+        @fx.gen
+        def send():
+            nonlocal index
+            request = yield from requests
+            mine = index
+            index += 1
+            if mine < len(started):
+                yield from started[mine].succeed(None)
+            yield from gate.wait().uninterruptible()
+            return response.make(request)
+
+        return send
+
+    exporter = yield from _make_exporter(
+        client.make_with(post, fx.succeed),
+        max_queue_size=4,
+        concurrency=2,
+        shutdown_timeout="40 millis",
+        on_drop=dropped.append,
+        body=_values(batches),
+    ).pipe(fx.scope.provide(scope))
+    exporter.push({"value": 1})
+    exporter.push({"value": 2})
+    yield from started[0].wait()
+    yield from started[1].wait()
     exporter.push({"value": 3})
 
-    yield from scope.close(fx.Success(None))
-    yield from blocked_interrupted.wait()
-    assert attempts == 2
+    close_fiber = yield from scope.close(fx.Success(None)).fork()
+    yield from testing.adjust("40 millis")
+    yield from close_fiber.join()
+    assert not (yield from gate.is_done())
+
+    # What was queued stays unsent once the requests end.
+    yield from gate.succeed(None)
+    yield from _yield_now_n(5)
+    assert batches == [[1], [2]]
+    assert dropped == []
+
+
+@testing.effect
+def test_normalizes_limits_without_wedging_or_unbounding():
+    """normalizes fractional maxBatchSize and NaN limits without wedging or unbounding
+
+    Counts are ``int``s here, so a batch of 0 and 0 exports at a time stand for what Effect
+    normalizes to 1, and a default queue for its NaN."""
+    _, http = with_status(200)
+    batches: list[list[int]] = []
+    dropped: list[int] = []
+
+    @fx.gen
+    def program():
+        smallest = yield from _make_exporter(
+            http, max_batch_size=0, concurrency=0, body=_values(batches)
+        )
+        smallest.push({"value": 1})
+        smallest.push({"value": 2})
+
+        bounded = yield from _make_exporter(http, max_batch_size="disabled", on_drop=dropped.append)
+        for value in range(2049):
+            bounded.push({"value": value})
+
+    yield from fx.scoped(program)
+    assert batches == [[1], [2]]
+    assert dropped == [1]
 
 
 def _retry_case(retry_after: str | None, first: float, second: float):
@@ -633,8 +919,9 @@ def test_a_flush_ends_when_a_response_body_never_does(status: int):
 
 @testing.effect
 def test_a_batch_is_delivered_before_the_response_body_is_read():
-    """(pyfect) As in Effect, ``body``'s effect doesn't wait for the response's body: a flush
-    given up during that read would otherwise have delta metrics sent again."""
+    """(pyfect) As in Effect, ``body``'s effect doesn't wait for the response's body: an export
+    cut short during that read would otherwise have delta metrics sent again."""
+    scope = fx.CloseableScope()
     _, http = collector(lambda request: response.make(request, stream.never))
     delivered: list[None] = []
 
@@ -648,12 +935,11 @@ def test_a_batch_is_delivered_before_the_response_body_is_read():
             max_batch_size=10,
             body=lambda _items: (http_body.EMPTY, fx.sync(lambda: delivered.append(None))),
             shutdown_timeout="1 second",
-        )
-        flusher = yield from otlp_exporter.Flusher()
+        ).pipe(fx.scope.provide(scope))
         exporter.push({"value": 1})
-        flush = yield from flusher.flush.fork()
-        yield from _yield_now_n(50)
-        yield from flush.interrupt()
+        close_fiber = yield from scope.close(fx.Success(None)).fork()
+        yield from testing.adjust("1 second")
+        yield from close_fiber.join()
         assert len(delivered) == 1
 
     yield from _with_flusher(program, http)
@@ -874,6 +1160,82 @@ def test_does_not_fail_when_the_collector_returns_500():
         assert len(seen.requests) == 4
 
     yield from _with_flusher(program, http)
+
+
+@testing.effect
+def test_drains_what_came_before_it_in_any_order_of_completion_without_cancelling():
+    """flush drains in-flight and pre-flush items across out-of-order completion without cancelling"""  # noqa: E501
+    http, interrupted, releases, started = yield from _controlled_client(4)
+    batches: list[list[int]] = []
+
+    @fx.gen
+    def program():
+        exporter = yield from _make_exporter_raw(2, _values(batches), concurrency=2)
+        flusher = yield from otlp_exporter.Flusher()
+
+        # [1, 2] and [3, 4] are in flight, [5, 6] is queued.
+        exporter.push({"value": 1})
+        exporter.push({"value": 2})
+        yield from started[0].wait()
+        exporter.push({"value": 3})
+        exporter.push({"value": 4})
+        yield from started[1].wait()
+        exporter.push({"value": 5})
+        exporter.push({"value": 6})
+
+        # A flush that is interrupted cancels no export and drops nothing queued.
+        timed_out = yield from flusher.flush.timeout_option("10 millis").fork()
+        yield from testing.adjust("10 millis")
+        assert (yield from timed_out.join()) is None
+        assert (yield from interrupted.get()) == 0
+
+        # This flush is for 1 to 6; 7 and 8 come after it.
+        flush_fiber = yield from flusher.flush.fork()
+        yield from _yield_now_n(2)
+        assert flush_fiber.poll_unsafe() is None
+        exporter.push({"value": 7})
+        exporter.push({"value": 8})
+
+        yield from releases[1].succeed(None)
+        yield from started[2].wait()
+        assert flush_fiber.poll_unsafe() is None
+        yield from releases[2].succeed(None)
+        yield from started[3].wait()
+        assert flush_fiber.poll_unsafe() is None
+
+        # [1, 2] was the last of them: the flush does not wait for [7, 8].
+        yield from releases[0].succeed(None)
+        yield from flush_fiber.join()
+        assert batches == [[1, 2], [3, 4], [5, 6], [7, 8]]
+        yield from releases[3].succeed(None)
+
+    yield from _with_flusher(program, http)
+
+
+@testing.effect
+def test_drains_pushed_items_and_still_exports_empty_snapshots():
+    """flush drains pushed items and still exports empty snapshots when exportEmpty is enabled"""
+    _, http = with_status(200)
+    payloads: list[list[int]] = []
+    dropped: list[int] = []
+
+    @fx.gen
+    def program():
+        exporter = yield from _make_exporter_raw(
+            "disabled",
+            _values(payloads),
+            max_queue_size=2,
+            on_drop=dropped.append,
+            export_empty=True,
+        )
+        flusher = yield from otlp_exporter.Flusher()
+        for value in (1, 2, 3):
+            exporter.push({"value": value})
+            yield from flusher.flush
+
+    yield from _with_flusher(program, http)
+    assert dropped == []
+    assert payloads == [[1], [2], [3], []]
 
 
 @testing.effect
@@ -1395,25 +1757,30 @@ def test_a_push_reads_the_clock_only_while_a_pause_is_on():
         assert [reads(), reads()] == [1, 0]
 
 
+@testing.effect
 def test_items_pushed_while_a_batch_is_encoded_wait_for_the_next():
     """Not an Effect title: ``body`` pushes again on its own thread, enough to fill a batch.
     Each item is sent once, in order, and no request is empty."""
+    _, http = with_status(200)
     batches: list[list[int]] = []
     more = [3, 4, 5]
 
-    def encode(items: list[Any]) -> None:
-        batches.append(list(items))
-        pushed, more[:] = list(more), []
-        for item in pushed:
-            exporter.push(item)
+    @fx.gen
+    def program():
+        def encode(items: list[Any]) -> HttpBody:
+            batches.append(list(items))
+            pushed, more[:] = list(more), []
+            for item in pushed:
+                exporter.push(item)
+            return http_body.EMPTY
 
-    with _held_clock_exporter(max_batch_size=2, body=encode) as (_, exporter, flush):
+        exporter = yield from _make_exporter_raw(2, encode)
         exporter.push(1)
         exporter.push(2)
-        flush()
-    assert batches[0] == [1, 2]
-    assert all(batches)
-    assert [item for batch in batches for item in batch] == [1, 2, 3, 4, 5]
+        yield from (yield from otlp_exporter.Flusher()).flush
+
+    yield from _with_flusher(program, http)
+    assert batches == [[1, 2], [3, 4], [5]]
 
 
 def test_an_item_whose_destructor_pushes_is_sent_and_so_is_what_it_pushed():
@@ -1584,3 +1951,122 @@ def test_a_push_buffers_its_item_before_it_starts_the_timer():
         assert sent == [["A"], ["X"]]
 
     yield from _with_flusher(program, http)
+
+
+def test_a_destructor_run_amid_any_change_can_push():
+    """Not an Effect title: the garbage collector runs at almost every allocation here, so it
+    also frees cycles whose destructors push while the exporter takes a batch or counts one as
+    sent. Nothing waits for itself, and each item is sent once."""
+    sent: list[Any] = []
+    rounds = 200
+
+    class Cycle:
+        def __init__(self, name: int) -> None:
+            self.name = name
+            self.me = self
+
+        def __del__(self) -> None:
+            exporter.push(-self.name)
+
+    def work() -> None:
+        for name in range(1, rounds + 1):
+            Cycle(name)
+            exporter.push(name)
+            if name % 3 == 0:
+                flush()
+
+    with _held_clock_exporter(max_batch_size=4, body=sent.extend) as (_, exporter, flush):
+        before = gc.get_threshold()
+        thread = threading.Thread(target=work, daemon=True)
+        gc.set_threshold(1, 1_000_000)
+        try:
+            thread.start()
+            thread.join(HANG_SECONDS)
+        finally:
+            gc.set_threshold(*before)
+        assert not thread.is_alive()
+        gc.collect()
+        flush()
+    assert sorted(sent) == [*range(-rounds, 0), *range(1, rounds + 1)]
+
+
+def test_a_flush_waits_for_a_batch_another_run_is_sending():
+    """Not an Effect title: JavaScript has one run. The run that made the exporter has returned,
+    so the full batch is sent in the background; a flush elsewhere waits for it, and one that
+    gives up leaves it to finish."""
+    scope = CloseableScope()
+    reached = threading.Event()
+    release = fx.run_sync(fx.Deferred[None].make())
+    answered: list[int] = []
+
+    def post(
+        requests: fx.Effect[HttpClientRequest, Any, Any],
+    ) -> fx.Effect[HttpClientResponse, HttpClientError]:
+        @fx.gen
+        def send():
+            request = yield from requests
+            reached.set()
+            yield from release.wait()
+            answered.append(1)
+            return response.make(request)
+
+        return send
+
+    exporter, flusher = fx.run_blocking(_outside(client.make_with(post, fx.succeed), scope))
+    exporter.push("item")
+    assert reached.wait(HANG_SECONDS)
+    gave_up = fx.run_blocking(flusher.flush.timeout_option("20 millis"))
+    assert gave_up is None
+    assert answered == []
+
+    fx.run_sync(release.succeed(None))
+    fx.run_blocking(flusher.flush)
+    assert answered == [1]
+    fx.run_blocking(scope.close(fx.Success(None)))
+
+
+def test_a_batch_in_flight_on_a_loop_that_closed_holds_nothing_up():
+    """Not an Effect title: the exporter was made on an asyncio loop that has closed, with the
+    one export it allows in flight. Its fiber can never end. A later push does not raise, and a
+    flush elsewhere sends what is queued."""
+    scope = CloseableScope()
+    sent: list[list[Any]] = []
+    answers: list[fx.Effect[None]] = [fx.never]
+
+    def post(
+        requests: fx.Effect[HttpClientRequest, Any, Any],
+    ) -> fx.Effect[HttpClientResponse, HttpClientError]:
+        return requests.tap(lambda _: answers.pop() if answers else fx.void).map(response.make)
+
+    async def main() -> tuple[otlp_exporter.Exporter, otlp_exporter.FlusherService]:
+        built = _outside(client.make_with(post, fx.succeed), scope, _batches_to(sent))
+        exporter, flusher = await fx.run_async(built)
+        exporter.push("lost with the loop")
+        while not sent:
+            await asyncio.sleep(0)
+        return exporter, flusher
+
+    exporter, flusher = asyncio.run(main())
+    exporter.push("queued")
+    flushed = fx.run_blocking(flusher.flush.timeout_option(duration.seconds(HANG_SECONDS)))
+    assert flushed is not None
+    assert sent == [["lost with the loop"], ["queued"]]
+    fx.run_blocking(scope.close(fx.Success(None)))
+
+
+def _outside(
+    http: Client, scope: CloseableScope, body: Callable[[list[Any]], HttpBody] | None = None
+) -> fx.Effect[tuple[otlp_exporter.Exporter, otlp_exporter.FlusherService]]:
+    """An exporter in ``scope`` that sends one item at a time, and its flusher: both outlive
+    the run that makes them."""
+
+    @fx.gen
+    def build():
+        exporter = yield from _make_exporter_raw(1, body, duration.infinity, concurrency=1)
+        return exporter, (yield from otlp_exporter.Flusher())
+
+    return (
+        build.pipe(fx.provide_service(HttpClient, http))
+        .pipe(layer.provide(otlp_exporter.layer_flusher))
+        .pipe(fx.scope.provide(scope))
+    )

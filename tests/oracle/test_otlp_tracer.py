@@ -283,23 +283,63 @@ def test_a_sampler_reads_only_hex_digits(trace_id: str, kept: bool) -> None:
     assert otlp_tracer.Sampler(0.5, parent_based=False).keeps(trace_id, None) is kept
 
 
-@pytest.mark.parametrize("sampler", ["always_off", "jaeger_remote"])
-def test_layer_from_config_ignores_otel_traces_sampler_until_0_8_0(sampler: str) -> None:
-    # Effect 4.2 reads OTEL_TRACES_SAMPLER; that waits for 0.8.0 (tests/_effect_titles_080.py).
+def _capture_from_env(env: dict[str, str]) -> tuple[Collector, Layer[otlp_exporter.Flusher]]:
+    """``layer_from_config`` with ``env`` added to an endpoint that exports traces."""
     seen, http = collector()
-    env = {
+    variables = {
         "OTEL_SERVICE_NAME": "test",
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://localhost:4318/v1/traces",
         "OTEL_TRACES_EXPORTER": "otlp",
         "OTEL_BSP_SCHEDULE_DELAY": "3600000",
-        "OTEL_TRACES_SAMPLER": sampler,
-        "OTEL_TRACES_SAMPLER_ARG": "1.5",
+        **env,
     }
-    tracing = (
+    built = (
         otlp_tracer.layer_from_config()
         .pipe(layer.provide(otlp_serialization.layer_json))
         .pipe(layer.provide(client_layer(http)))
-        .pipe(layer.provide(config_provider.layer(config_provider.from_env(env))))
+        .pipe(layer.provide(config_provider.layer(config_provider.from_env(variables))))
     )
+    return seen, built
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({}, ["local", "root", "remote", "forced"]),
+        ({"OTEL_TRACES_SAMPLER": "parentbased_always_on"}, ["local", "root", "remote"]),
+        ({"OTEL_TRACES_SAMPLER": "always_off"}, []),
+        ({"OTEL_TRACES_SAMPLER": "traceidratio", "OTEL_TRACES_SAMPLER_ARG": "0"}, []),
+        ({"OTEL_TRACES_SAMPLER": "parentbased_always_off"}, ["remote"]),
+        (
+            {"OTEL_TRACES_SAMPLER": "parentbased_traceidratio", "OTEL_TRACES_SAMPLER_ARG": "0"},
+            ["remote"],
+        ),
+    ],
+)
+def test_sampler_follows_otel_traces_sampler_and_its_arg(
+    env: dict[str, str], expected: list[str]
+) -> None:
+    """sampler / follows OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG"""
+    seen, tracing = _capture_from_env(env)
     fx.run_sync(_emit_spans().pipe(layer.provide(tracing)))
-    assert _exported_names(seen) == ["local", "root", "remote", "forced"]
+    assert _exported_names(seen) == expected
+
+
+@pytest.mark.parametrize(
+    ("variable", "env"),
+    [
+        ("OTEL_TRACES_SAMPLER", {"OTEL_TRACES_SAMPLER": "jaeger_remote"}),
+        (
+            "OTEL_TRACES_SAMPLER_ARG",
+            {"OTEL_TRACES_SAMPLER": "traceidratio", "OTEL_TRACES_SAMPLER_ARG": "1.5"},
+        ),
+    ],
+)
+def test_sampler_fails_on_an_unsupported_otel_traces_sampler_or_arg(
+    variable: str, env: dict[str, str]
+) -> None:
+    """sampler / fails on an unsupported OTEL_TRACES_SAMPLER or OTEL_TRACES_SAMPLER_ARG"""
+    _, tracing = _capture_from_env(env)
+    failed = fx.run_sync_exit(fx.void.pipe(layer.provide(tracing)))
+    assert isinstance(failed, fx.Failure)
+    assert f'at ["{variable}"]' in failed.cause.pretty()

@@ -50,8 +50,15 @@ metrics.
 `otlp.layer_json(base_url=..., resource=...)` (or `layer_protobuf`) exports logs, metrics and
 spans to `/v1/logs`, `/v1/metrics` and `/v1/traces` through the `HttpClient` you provide. Logs
 go out a second after the first one is buffered and spans five seconds after, or as soon as
-1,000 are waiting; metrics every ten seconds. An exporter with nothing buffered keeps no timer. `otlp_exporter.Flusher` exports everything now, and
-releasing the layer sends what is left, waiting up to three seconds.
+1,000 are waiting; metrics every ten seconds. An exporter with nothing buffered keeps no timer.
+`otlp_exporter.Flusher` exports everything now and waits for the exports already under way.
+Releasing the layer sends what is left, waiting up to three seconds, then interrupts it.
+
+The logger and the tracer each send up to four batches at a time (`concurrency=`, a number or
+`"unbounded"`), and hold up to 2,048 more logs or spans, or one batch if `max_batch_size` is
+larger (`max_queue_size=`). One pushed to a full queue is dropped, so a slow collector costs
+telemetry rather than memory. `on_drop=` is called with the number dropped, where you can count
+them; it runs where the log or span was made, so keep it quick.
 
 <include meta='title="otlp_exporters.py"'>../../snippets/observability/otlp_exporters.py</include>
 
@@ -62,8 +69,8 @@ pushed during the pause are dropped. The pause ends after the 60 seconds, with n
 needed, and later pushes are accepted as usual. At most 64 KiB of a collector's response is read.
 
 `otlp.layer_from_config()` reads the standard `OTEL_*` variables
-(`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_EXPORTER=otlp`, ...)
-and installs nothing unless a signal is switched on. In `OTEL_RESOURCE_ATTRIBUTES` keys and
+(`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_EXPORTER=otlp`,
+`OTEL_BSP_MAX_QUEUE_SIZE`, ...) and installs nothing unless a signal is switched on. In `OTEL_RESOURCE_ATTRIBUTES` keys and
 values are trimmed and percent-decoded once, and `key=` keeps an empty value; malformed
 percent-encoding is a defect here, while the OpenTelemetry bridge's
 `otel.resource.layer_from_env()` logs a warning and drops the variable. Unlike `layer_json`, it needs an encoding
@@ -77,8 +84,9 @@ Without a sampler every sampled span is exported. `otlp_tracer.Sampler(ratio)`, 
 share `ratio` of traces, decided from the trace ID so every span of a trace gets the same
 decision. With `parent_based=True`, the default, a span with a parent follows the parent's
 `sampled` flag and only root spans use `ratio`. A sampler only drops spans: one pyfect left
-unsampled is never exported. `layer_from_config` does not read `OTEL_TRACES_SAMPLER` until
-0.8.0.
+unsampled is never exported. `layer_from_config` takes its sampler from `OTEL_TRACES_SAMPLER`
+(`always_on`, `always_off`, `traceidratio`, or one of them after `parentbased_`) and
+`OTEL_TRACES_SAMPLER_ARG`, the ratio; any other value is a defect.
 
 ## Metrics
 

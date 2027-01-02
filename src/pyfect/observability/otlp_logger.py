@@ -4,7 +4,8 @@ cause, fiber id, log spans and the current trace and span ids."""
 
 from __future__ import annotations
 
-from typing import Any, Final, Never, NotRequired, TypedDict
+from collections.abc import Callable
+from typing import Any, Final, Literal, Never, NotRequired, TypedDict
 
 from pyfect import config
 from pyfect import layer as _layer
@@ -145,13 +146,17 @@ def make(
     compression: Compression = "none",
     export_interval: DurationInput | None = None,
     max_batch_size: int | None = None,
+    max_queue_size: int | None = None,
+    concurrency: int | Literal["unbounded"] = 4,
+    on_drop: Callable[[int], object] | None = None,
     shutdown_timeout: DurationInput | None = None,
     exclude_log_spans: bool = False,
 ) -> Effect[Logger[None], Never, Flusher | OtlpSerialization | HttpClient | Scope]:
     """A logger exporting each entry to ``url`` as an OTLP log record, in
     batches of ``max_batch_size`` (1000) every ``export_interval`` (1
     second), flushed for at most ``shutdown_timeout`` (3 seconds) when the
-    scope closes. ``exclude_log_spans`` leaves out the
+    scope closes. ``max_queue_size``, ``concurrency`` and ``on_drop`` are as in
+    ``otlp_exporter.make``. ``exclude_log_spans`` leaves out the
     ``effect.log_span.<label>`` attributes."""
 
     @gen
@@ -177,6 +182,9 @@ def make(
             headers=headers,
             compression=compression,
             max_batch_size=1000 if max_batch_size is None else max_batch_size,
+            max_queue_size=max_queue_size,
+            concurrency=concurrency,
+            on_drop=on_drop,
             export_interval="1 second" if export_interval is None else export_interval,
             body=body,
             shutdown_timeout="3 seconds" if shutdown_timeout is None else shutdown_timeout,
@@ -195,6 +203,9 @@ def layer(
     compression: Compression = "none",
     export_interval: DurationInput | None = None,
     max_batch_size: int | None = None,
+    max_queue_size: int | None = None,
+    concurrency: int | Literal["unbounded"] = 4,
+    on_drop: Callable[[int], object] | None = None,
     shutdown_timeout: DurationInput | None = None,
     exclude_log_spans: bool = False,
     merge_with_existing: bool = True,
@@ -209,6 +220,9 @@ def layer(
         compression=compression,
         export_interval=export_interval,
         max_batch_size=max_batch_size,
+        max_queue_size=max_queue_size,
+        concurrency=concurrency,
+        on_drop=on_drop,
         shutdown_timeout=shutdown_timeout,
         exclude_log_spans=exclude_log_spans,
     )
@@ -223,14 +237,16 @@ def layer_from_config(
     headers: _headers.Input | None = None,
     exclude_log_spans: bool = False,
     merge_with_existing: bool = True,
+    concurrency: int | Literal["unbounded"] = 4,
+    on_drop: Callable[[int], object] | None = None,
 ) -> Layer[Flusher, Never, HttpClient | OtlpSerialization]:
     """``layer`` configured from the OpenTelemetry environment: nothing
     but the flusher unless ``OTEL_LOGS_EXPORTER`` lists ``otlp``, an
     endpoint is set and ``OTEL_SDK_DISABLED`` is not true. Reads the
     compression, ``OTEL_EXPORTER_OTLP_(LOGS_)TIMEOUT`` /
-    ``OTEL_BLRP_EXPORT_TIMEOUT`` (shutdown), ``OTEL_BLRP_SCHEDULE_DELAY``
-    and ``OTEL_BLRP_MAX_EXPORT_BATCH_SIZE``. Invalid configuration is a
-    defect."""
+    ``OTEL_BLRP_EXPORT_TIMEOUT`` (shutdown), ``OTEL_BLRP_SCHEDULE_DELAY``,
+    ``OTEL_BLRP_MAX_EXPORT_BATCH_SIZE`` and ``OTEL_BLRP_MAX_QUEUE_SIZE``.
+    Invalid configuration is a defect."""
 
     @gen
     def build():
@@ -247,6 +263,7 @@ def layer_from_config(
         max_batch_size = yield from config.integer("OTEL_BLRP_MAX_EXPORT_BATCH_SIZE").with_default(
             None
         )
+        max_queue_size = yield from config.integer("OTEL_BLRP_MAX_QUEUE_SIZE").with_default(None)
         signal_headers = headers if headers is not None else (yield from env.headers("LOGS"))
         return layer(
             url=str(endpoint),
@@ -255,6 +272,9 @@ def layer_from_config(
             compression=compression,
             export_interval=schedule_delay,
             max_batch_size=max_batch_size,
+            max_queue_size=max_queue_size,
+            concurrency=concurrency,
+            on_drop=on_drop,
             shutdown_timeout=env.first_of(logs_timeout, base_timeout, export_timeout),
             exclude_log_spans=exclude_log_spans,
             merge_with_existing=merge_with_existing,

@@ -5,20 +5,23 @@ Each test's docstring is the Effect test title.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pyfect as fx
 from pyfect import config_provider, layer, metric, testing
 from pyfect.layer import Layer
-from pyfect.observability import otlp, otlp_serialization
+from pyfect.observability import otlp, otlp_exporter, otlp_serialization
 
 from ._otlp import Collector, client_layer, collector
 
 
-def _test_layer(env: dict[str, str]) -> tuple[Collector, Layer[Any]]:
+def _test_layer(
+    env: dict[str, str], on_drop: Callable[[int], object] | None = None
+) -> tuple[Collector, Layer[Any]]:
     seen, http = collector()
     built = (
-        otlp.layer_from_config(logger_merge_with_existing=False)
+        otlp.layer_from_config(logger_merge_with_existing=False, on_drop=on_drop)
         .pipe(layer.provide(otlp_serialization.layer_json))
         .pipe(layer.provide_merge(client_layer(http)))
         .pipe(layer.provide_merge(config_provider.layer(config_provider.from_env(env))))
@@ -107,6 +110,47 @@ def test_does_not_install_exporters_when_otel_sdk_disabled_is_true():
         yield from fx.void.with_span("disabled-span")
         yield from testing.adjust("1 second")
         assert seen.requests == []
+
+    yield from program.pipe(layer.provide(built))
+
+
+@testing.effect
+def test_applies_otel_queue_size_limits_and_on_drop_from_environment_config():
+    """Otlp.layerFromConfig applies OTEL queue size limits and onDrop from environment config"""
+    dropped: list[int] = []
+    seen, built = _test_layer(
+        {
+            "OTEL_SERVICE_NAME": "otel-config-test",
+            "OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector.example",
+            "OTEL_LOGS_EXPORTER": "otlp",
+            "OTEL_METRICS_EXPORTER": "none",
+            "OTEL_TRACES_EXPORTER": "otlp",
+            "OTEL_BLRP_SCHEDULE_DELAY": "3600000",
+            "OTEL_BLRP_MAX_EXPORT_BATCH_SIZE": "10",
+            "OTEL_BLRP_MAX_QUEUE_SIZE": "2",
+            "OTEL_BSP_SCHEDULE_DELAY": "3600000",
+            "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "10",
+            "OTEL_BSP_MAX_QUEUE_SIZE": "2",
+        },
+        dropped.append,
+    )
+
+    @fx.gen
+    def program():
+        for number in (1, 2, 3):
+            yield from fx.log(f"log-{number}")
+        for number in (1, 2, 3):
+            yield from fx.void.with_span(f"span-{number}")
+        assert dropped == [1, 1]
+
+        yield from (yield from otlp_exporter.Flusher()).flush
+        bodies = {
+            request.url: body for request, body in zip(seen.requests, seen.json(), strict=True)
+        }
+        logs = bodies["http://collector.example/v1/logs"]
+        traces = bodies["http://collector.example/v1/traces"]
+        assert len(logs["resourceLogs"][0]["scopeLogs"][0]["logRecords"]) == 2
+        assert len(traces["resourceSpans"][0]["scopeSpans"][0]["spans"]) == 2
 
     yield from program.pipe(layer.provide(built))
 

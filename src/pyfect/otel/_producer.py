@@ -25,7 +25,7 @@ from opentelemetry.sdk.metrics.export import (
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 
-from pyfect._js import js_number
+from pyfect._js import js_number, js_string
 from pyfect.context import Context
 from pyfect.metric import (
     CounterState,
@@ -196,7 +196,8 @@ class _Collection:
         return self.start_times.setdefault(name, self.interval_start)
 
     def add(self, snapshot: Snapshot) -> None:
-        attributes = dict(snapshot.attributes or {})
+        # Untyped callers can pass other values than text, which are reported as text.
+        attributes = {name: js_string(value) for name, value in (snapshot.attributes or {}).items()}
         key = _series_key(snapshot)
         match snapshot.state:
             case CounterState() as state:

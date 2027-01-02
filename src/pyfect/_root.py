@@ -65,6 +65,12 @@ def run_identity(run_scheduler: Scheduler) -> object:
     return run_scheduler._loop if isinstance(run_scheduler, AsyncioScheduler) else run_scheduler
 
 
+def run_has_ended(run_scheduler: Scheduler) -> bool:
+    """Whether the fibers of this run can never run again: its asyncio loop has
+    closed. (What any other run leaves goes on in the background.)"""
+    return isinstance(run_scheduler, AsyncioScheduler) and run_scheduler.loop.is_closed()
+
+
 def ambient_run(scheduler: Scheduler | None) -> tuple[Scheduler, bool]:
     """The run a root fiber started here joins, and whether it can start
     at once: the current fiber's (it can), else the running asyncio loop's

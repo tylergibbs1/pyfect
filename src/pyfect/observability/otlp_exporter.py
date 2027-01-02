@@ -1,41 +1,34 @@
 """The batch exporter every OTLP signal posts through (Effect's
-``OtlpExporter``): it buffers encoded telemetry, posts batches on an
-interval or when a batch is full, retries transient failures, stops
-exporting for 60 seconds after one it cannot handle, and flushes when its
-scope closes.
+``OtlpExporter``): it queues encoded telemetry, posts batches on an
+interval or when one is full, a limited number at a time, retries transient
+failures, stops exporting for 60 seconds after one it cannot handle, and
+flushes when its scope closes.
 
 ``Flusher`` drains every exporter sharing it on demand; the signal layers
 share ``layer_flusher``, so one ``flush`` drains traces, logs and metrics.
 """
+# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
-from collections import deque
+import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Final, Literal, Never, Self
 
 from pyfect import byte_size
 from pyfect import layer as _layer
-from pyfect._concurrency import for_each
+from pyfect._concurrency import _resolve_concurrency, for_each
+from pyfect._core import _WithFiber
 from pyfect._effect_args import require_effect
-from pyfect._fiber import Fiber
+from pyfect._fiber_collections import CapturedRuntime
 from pyfect._service_copy import replaced
 from pyfect._version import VERSION
-from pyfect.cause import Cause
-from pyfect.clock import Clock, now_millis_unsafe, sleep
+from pyfect.clock import Clock, now_millis_unsafe
 from pyfect.context import Tag
-from pyfect.duration import Duration, from_input_unsafe, zero
 from pyfect.duration import Input as DurationInput
-from pyfect.effect import (
-    Effect,
-    gen,
-    provide_service,
-    succeed,
-    suspend,
-    sync,
-)
-from pyfect.fiber_set import FiberSet
+from pyfect.duration import from_input_unsafe, zero
+from pyfect.effect import Effect, gen, provide_service, succeed, suspend, sync
 from pyfect.http import headers as _headers
 from pyfect.http import request as _request
 from pyfect.http.body import HttpBody
@@ -52,10 +45,11 @@ from pyfect.http.request import HttpClientRequest
 from pyfect.http.response import HttpClientResponse, with_body_limit
 from pyfect.latch import Latch
 from pyfect.layer import Layer
-from pyfect.logger import log_warning
+from pyfect.observability._otlp_batches import Batches, Timer
+from pyfect.observability._otlp_workers import Workers
 from pyfect.result import Ok
 from pyfect.schedule import Metadata, forever
-from pyfect.scope import CloseableScope, Scope, add_finalizer, provide
+from pyfect.scope import Scope, add_finalizer, provide
 
 __all__ = [
     "Compression",
@@ -91,11 +85,12 @@ class FlusherService:
 
     @property
     def flush(self) -> Effect[None]:
-        """Runs every registered export concurrently and waits for them;
-        never fails. It skips exporters in their 60-second disabled window
-        and waits only for the exports it starts; there is no built-in
-        timeout, so bound it with ``timeout_option``. A no-op when nothing
-        is registered."""
+        """Sends, from every registered exporter at once, what it accepted before
+        the call, and waits for that and for the exports already in flight; items
+        pushed meanwhile may join a batch, but it does not wait for them. Never
+        fails. An exporter in its 60-second disabled window starts nothing.
+        Interrupting it only ends the wait. There is no built-in timeout, so
+        bound it with ``timeout_option``. A no-op when nothing is registered."""
         return self._flush
 
     def register(self, run: Effect[None]) -> Effect[None, Never, Scope]:
@@ -158,13 +153,11 @@ def _delay(meta: Metadata[object, object]) -> Effect[DurationInput]:
 _POLICY: Final = forever.passthrough().add_delay(_delay)
 """Retry with a second's pause, or a 429's ``Retry-After``."""
 
-_DISABLED_MILLIS: Final = 60_000
-
 
 @dataclass(frozen=True, slots=True)
 class Exporter:
-    """``push`` buffers one item for the next batch (dropped while the
-    exporter is disabled)."""
+    """``push`` queues one item for the next batch (dropped while the exporter
+    is disabled or its queue is full)."""
 
     push: Callable[[Any], None]
 
@@ -203,79 +196,6 @@ def _post(url: str, headers: _headers.Input | None, label: str) -> HttpClientReq
     )
 
 
-@dataclass(slots=True, eq=False)
-class _Pause:
-    """One pause after a failed export. ``over`` only ever becomes true, so ending
-    a pause cannot end a newer one, nor can the clock going back restart it."""
-
-    until: Final[int]
-    over: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class _Timer:
-    """The export interval: ``armed`` is open while there is something to
-    export. A push from any thread buffers its item before opening it, and a
-    disarm checks the buffer again after closing it, so no push is stranded.
-    ``wake`` cuts a sleep short once a flush disarmed it."""
-
-    armed: Latch
-    keep_armed: bool
-    wake: Latch = field(default_factory=Latch)
-
-    def disarm_if_empty(self, buffered: Callable[[], bool]) -> None:
-        if self.keep_armed or buffered() or not self.armed.close_unsafe():
-            return
-        if buffered():
-            self.armed.open_unsafe()
-        else:
-            self.wake.open_unsafe()
-
-    def loop(
-        self,
-        interval: Duration,
-        export: Effect[Fiber[None, Never]],
-        buffered: Callable[[], bool],
-    ) -> Effect[Never]:
-        @gen
-        def run():
-            while True:
-                self.wake.close_unsafe()
-                yield from self.armed.wait()
-                yield from sleep(interval).race(self.wake.wait())
-                fiber = yield from export
-                yield from fiber.await_exit()
-                self.disarm_if_empty(buffered)
-
-        return run
-
-
-def _take(buffer: deque[Any]) -> list[Any]:
-    """Empty ``buffer`` of what it holds now, so pushes meanwhile cannot keep this going.
-    Each item goes to one caller, whichever threads call it."""
-    items: list[Any] = []
-    for _ in range(len(buffer)):
-        try:
-            items.append(buffer.popleft())
-        except IndexError:  # Another caller took the rest.
-            break
-    return items
-
-
-def _export_scope(outer: CloseableScope) -> Effect[tuple[CloseableScope, FiberSet[None, Never]]]:
-    """A sequential child of ``outer`` for the exporter's finalizers, and its exports: a
-    parallel ``outer`` would interrupt the exports while shutdown waits for them (Effect
-    #10887). Uninterruptible, so an interrupted build never leaves an empty child."""
-
-    @gen
-    def build():
-        inner = yield from outer.fork("sequential")
-        export_fibers = yield from FiberSet[None, Never].make().pipe(provide(inner))
-        return inner, export_fibers
-
-    return build.uninterruptible()
-
-
 def make(
     *,
     url: str,
@@ -285,57 +205,52 @@ def make(
     max_batch_size: int | Literal["disabled"],
     body: Callable[[list[Any]], tuple[HttpBody, Effect[None]]],
     shutdown_timeout: DurationInput,
+    max_queue_size: int | None = None,
+    concurrency: int | Literal["unbounded"] = 4,
+    on_drop: Callable[[int], object] | None = None,
     compression: Compression = "none",
     export_empty: bool = False,
 ) -> Effect[Exporter, Never, Flusher | HttpClient | Scope]:
     """A scoped batch exporter posting ``body(items)`` to ``url``.
 
-    It exports ``export_interval`` after the first item is buffered (each
+    It exports ``export_interval`` after the first item is queued (each
     export finishing before the next interval starts) and as soon as
-    ``max_batch_size`` items are buffered; with ``max_batch_size="disabled"``
-    only on the interval or a flush. An export that empties the buffer stops
-    the interval until the next push, so an idle exporter keeps no timer;
-    with ``export_empty`` and batching disabled it exports every interval.
-    Transient failures are retried three times. Any other failure drops the
-    buffer and disables exporting for 60 seconds; the window ends after
-    that, with no push or export needed. When the scope closes it exports
-    what is left and waits up to ``shutdown_timeout`` for its exports,
-    then interrupts them. ``"gzip"`` compression happens once, before the
-    retries; ``body``'s effect runs after a successful post. At most 64 KiB
-    of each response is read."""
+    ``max_batch_size`` items are queued; with ``max_batch_size="disabled"``
+    only on the interval or a flush. Batches go out in the order their items
+    came, at most ``concurrency`` at a time, retries included. At most
+    ``max_queue_size`` items (2048, or ``max_batch_size`` if that is more)
+    wait for a batch: one pushed to a full queue is dropped, and ``on_drop``
+    is called with the number dropped.
+
+    An export that empties the queue stops the interval until the next push,
+    so an idle exporter keeps no timer; with ``export_empty`` and batching
+    disabled it exports every interval. Transient failures are retried three
+    times. Any other failure drops the queue and disables exporting for 60
+    seconds; the window ends after that, with no push or export needed. When
+    the scope closes it exports what is left and waits up to
+    ``shutdown_timeout`` for its exports, then interrupts them without
+    waiting. ``"gzip"`` compression happens once, before the retries;
+    ``body``'s effect runs after a successful post. At most 64 KiB of each
+    response is read.
+
+    The exports of a full batch or the interval run on the run that made the
+    exporter, those a flush starts on the run of the flush."""
     interval = from_input_unsafe(export_interval).max(zero)
     timeout = from_input_unsafe(shutdown_timeout)
+    snapshots = max_batch_size == "disabled" and export_empty
+    batch_size = sys.maxsize if max_batch_size == "disabled" else max(max_batch_size, 1)
+    default_queue_size = 2048 if max_batch_size == "disabled" else max(2048, batch_size)
 
     @gen
     def build():
         clock = yield from Clock()
         client = _client((yield from HttpClient()))
         request = _post(url, headers, label)
+        flusher = yield from Flusher()
+        scope = yield from Scope()
+        runtime = yield from _WithFiber(lambda fiber: succeed(CapturedRuntime(fiber)))
 
-        exports_empty = max_batch_size == "disabled" and export_empty
-        pause: _Pause | None = None
-        # Pushed to and taken from by any thread, so never replaced: a push could
-        # add to the old one after its items were taken.
-        buffer: deque[Any] = deque()
-
-        def buffered() -> bool:
-            return bool(buffer)
-
-        def is_disabled() -> bool:
-            current = pause
-            if current is None or current.over:
-                return False
-            if now_millis_unsafe(clock) < current.until:
-                return True
-            current.over = True
-            return False
-
-        def export() -> Effect[None, Any]:
-            if is_disabled():
-                return succeed(None)
-            items = _take(buffer)
-            if not items and not exports_empty:
-                return succeed(None)
+        def send(items: list[Any]) -> Effect[None, Any]:
             payload, on_success = body(items)
             batch = request.set_body(payload)
             response = (
@@ -347,55 +262,45 @@ def make(
             delivered = response.tap(lambda _: on_success)
             return delivered.flat_map(_drain).with_tracer_enabled(False)
 
-        def disable(cause: Cause[object]) -> Effect[None]:
-            nonlocal pause
-            if is_disabled():
-                return succeed(None)
-            pause = _Pause(now_millis_unsafe(clock) + _DISABLED_MILLIS)
-            _take(buffer)
-            return log_warning("Disabling exporter for 60 seconds", cause)
-
-        run_export: Effect[None] = (
-            suspend(export)
-            .catch_cause(disable)
-            .annotate_logs({"package": "pyfect", "module": label})
+        batches = Batches(
+            batch_size=batch_size,
+            queue_size=default_queue_size if max_queue_size is None else max_queue_size,
+            concurrency=_resolve_concurrency(concurrency),
+            snapshots=snapshots,
         )
+        timer = Timer(batches, armed=Latch(snapshots), keep_armed=snapshots)
+        workers = Workers(batches, timer, send, label=label, runtime=runtime, clock=clock)
+        flush: Effect[None] = _WithFiber(workers.drain)
 
-        # Only the exporter's own finalizers go in ``inner``: its exports still run with the
-        # caller's services, so what the client or body adds to its ``Scope`` goes to the outer.
-        inner, export_fibers = yield from _export_scope((yield from Scope()))
-        fork_export = yield from export_fibers.runtime()
+        @gen
+        def install():
+            # Sequential whatever the caller's scope: the flusher forgets the exporter, the
+            # timer stops, then the last flush runs. Only these finalizers go in it: the
+            # exports run with the caller's services, so what the client or body adds to its
+            # ``Scope`` goes to the caller's.
+            inner = yield from scope.fork("sequential")
+            last_flush = flush.interruptible().timeout_option(timeout)
+            shut_down = last_flush.and_then(sync(workers.close))
+            yield from inner.add_finalizer(lambda _exit: shut_down)
+            # An infinite interval never fires: no loop waits for it (Effect #10556).
+            if interval.is_finite():
+                yield from timer.loop(interval, flush).fork_in(inner)
+            yield from flusher.register(flush).pipe(provide(inner))
 
-        def shut_down() -> Effect[None]:
-            if is_disabled():
-                return succeed(None)
-            fork_export(run_export)
-            return export_fibers.await_empty()
-
-        yield from inner.add_finalizer(
-            lambda _exit: suspend(shut_down).ignore().interruptible().timeout_option(timeout)
-        )
-
-        timer = _Timer(armed=Latch(exports_empty), keep_armed=exports_empty)
-        # Forked after the shutdown finalizer, so the loop stops before the
-        # shutdown flush.
-        # An infinite interval never fires: no loop waits for it (Effect #10556).
-        if interval.is_finite():
-            yield from timer.loop(interval, export_fibers.run(run_export), buffered).fork_in(inner)
-        export_now = run_export.and_then(sync(lambda: timer.disarm_if_empty(buffered)))
-
-        flusher = yield from Flusher()
-        yield from flusher.register(export_now).pipe(provide(inner))
+        # An interrupted build leaves no part of it in the scope.
+        yield from install.uninterruptible()
 
         def push(item: Any) -> None:
             # With no idle timer, the next push ends the disabled window.
-            if is_disabled():
+            if workers.is_stopped():
                 return
-            buffer.append(item)
-            if max_batch_size != "disabled" and len(buffer) >= max_batch_size:
-                fork_export(export_now)
-            else:
+            pushed = batches.push(item)
+            if pushed == "full batch":
+                workers.start_full_batches()
+            elif pushed == "queued":
                 timer.armed.open_unsafe()
+            elif on_drop is not None:
+                on_drop(1)
 
         return Exporter(push)
 

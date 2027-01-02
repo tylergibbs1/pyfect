@@ -11,7 +11,8 @@ URL with one shared configuration::
 
 from __future__ import annotations
 
-from typing import Never
+from collections.abc import Callable
+from typing import Literal, Never
 
 from pyfect import layer as _layer
 from pyfect.duration import Input as DurationInput
@@ -36,6 +37,9 @@ def layer(
     headers: _headers.Input | None = None,
     compression: Compression = "none",
     max_batch_size: int | None = None,
+    max_queue_size: int | None = None,
+    concurrency: int | Literal["unbounded"] = 4,
+    on_drop: Callable[[int], object] | None = None,
     tracer_context: SpanContextHook | None = None,
     logger_export_interval: DurationInput | None = None,
     logger_exclude_log_spans: bool = False,
@@ -47,7 +51,9 @@ def layer(
     shutdown_timeout: DurationInput | None = None,
 ) -> Layer[Flusher, Never, HttpClient | OtlpSerialization]:
     """The OTLP logger, metrics exporter and tracer, posting below
-    ``base_url``; they share one ``Flusher``. ``tracer_sampler`` is the tracer's
+    ``base_url``; they share one ``Flusher``. ``max_queue_size``,
+    ``concurrency`` and ``on_drop`` are as in ``otlp_exporter.make``, for the
+    logger and the tracer each. ``tracer_sampler`` is the tracer's
     ``sampler``."""
     base = _request.get(base_url)
 
@@ -62,6 +68,9 @@ def layer(
             compression=compression,
             export_interval=logger_export_interval,
             max_batch_size=max_batch_size,
+            max_queue_size=max_queue_size,
+            concurrency=concurrency,
+            on_drop=on_drop,
             shutdown_timeout=shutdown_timeout,
             exclude_log_spans=logger_exclude_log_spans,
             merge_with_existing=logger_merge_with_existing,
@@ -82,6 +91,9 @@ def layer(
             compression=compression,
             export_interval=tracer_export_interval,
             max_batch_size=max_batch_size,
+            max_queue_size=max_queue_size,
+            concurrency=concurrency,
+            on_drop=on_drop,
             context=tracer_context,
             shutdown_timeout=shutdown_timeout,
             sampler=tracer_sampler,
@@ -96,6 +108,8 @@ def layer_from_config(
     tracer_context: SpanContextHook | None = None,
     logger_exclude_log_spans: bool = False,
     logger_merge_with_existing: bool = True,
+    concurrency: int | Literal["unbounded"] = 4,
+    on_drop: Callable[[int], object] | None = None,
 ) -> Layer[Flusher, Never, HttpClient | OtlpSerialization]:
     """Each signal's ``layer_from_config``, merged."""
     return _layer.merge(
@@ -104,9 +118,17 @@ def layer_from_config(
             headers=headers,
             exclude_log_spans=logger_exclude_log_spans,
             merge_with_existing=logger_merge_with_existing,
+            concurrency=concurrency,
+            on_drop=on_drop,
         ),
         otlp_metrics.layer_from_config(resource=resource, headers=headers),
-        otlp_tracer.layer_from_config(resource=resource, headers=headers, context=tracer_context),
+        otlp_tracer.layer_from_config(
+            resource=resource,
+            headers=headers,
+            context=tracer_context,
+            concurrency=concurrency,
+            on_drop=on_drop,
+        ),
     )
 
 
@@ -117,6 +139,9 @@ def layer_json(
     headers: _headers.Input | None = None,
     compression: Compression = "none",
     max_batch_size: int | None = None,
+    max_queue_size: int | None = None,
+    concurrency: int | Literal["unbounded"] = 4,
+    on_drop: Callable[[int], object] | None = None,
     tracer_context: SpanContextHook | None = None,
     logger_export_interval: DurationInput | None = None,
     logger_exclude_log_spans: bool = False,
@@ -134,6 +159,9 @@ def layer_json(
         headers=headers,
         compression=compression,
         max_batch_size=max_batch_size,
+        max_queue_size=max_queue_size,
+        concurrency=concurrency,
+        on_drop=on_drop,
         tracer_context=tracer_context,
         logger_export_interval=logger_export_interval,
         logger_exclude_log_spans=logger_exclude_log_spans,
@@ -153,6 +181,9 @@ def layer_protobuf(
     headers: _headers.Input | None = None,
     compression: Compression = "none",
     max_batch_size: int | None = None,
+    max_queue_size: int | None = None,
+    concurrency: int | Literal["unbounded"] = 4,
+    on_drop: Callable[[int], object] | None = None,
     tracer_context: SpanContextHook | None = None,
     logger_export_interval: DurationInput | None = None,
     logger_exclude_log_spans: bool = False,
@@ -170,6 +201,9 @@ def layer_protobuf(
         headers=headers,
         compression=compression,
         max_batch_size=max_batch_size,
+        max_queue_size=max_queue_size,
+        concurrency=concurrency,
+        on_drop=on_drop,
         tracer_context=tracer_context,
         logger_export_interval=logger_export_interval,
         logger_exclude_log_spans=logger_exclude_log_spans,
