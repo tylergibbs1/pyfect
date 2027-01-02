@@ -148,6 +148,17 @@ def test_from_files_rejects_a_skill_md_that_is_not_utf_8_or_has_no_frontmatter()
     assert 'Invalid skill file path "a//b"' in str(unsafe)
 
 
+@testing.effect
+def test_from_files_refuses_frontmatter_whose_aliases_multiply():
+    """(pyfect) each line repeats the one before ten times, so seven short lines hold a million
+    values once written as JSON, which has no aliases."""
+    lines = ["x0: &x0 [a]"]
+    lines += [f"x{i}: &x{i} [{', '.join([f'*x{i - 1}'] * 10)}]" for i in range(1, 7)]
+    frontmatter = "\n".join(["name: refunds", "description: Refund", *lines])
+    refused = yield from skill.from_files({"SKILL.md": f"---\n{frontmatter}\n---\n"}).flip()
+    assert str(refused) == "SKILL.md is missing valid YAML frontmatter"
+
+
 def _refunds() -> skill.Skill:
     return skill.make(
         frontmatter={"name": "refunds", "description": "Process refunds"}, instructions=""

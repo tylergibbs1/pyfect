@@ -38,31 +38,46 @@ def is_skill_name(name: str) -> bool:
     return len(name) <= 64 and _SKILL_NAME.fullmatch(name) is not None
 
 
-def _as_json(value: object) -> object:
-    """``value`` as JSON carries it: ``.inf`` and ``.nan`` become ``None``."""
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, dict):
-        return {key: _as_json(item) for key, item in cast("dict[str, object]", value).items()}
-    if isinstance(value, list):
-        return [_as_json(item) for item in cast("list[object]", value)]
-    return value
+_MAX_VALUES = 100_000
+"""The most values a frontmatter may hold. JSON has no aliases, so a few lines of YAML whose
+aliases repeat each other could otherwise become gigabytes."""
+
+
+class _ToJson:
+    """A YAML value as JSON carries it: ``.inf`` and ``.nan`` become ``None``. Raises
+    ``ValueError`` past ``_MAX_VALUES`` values."""
+
+    def __init__(self) -> None:
+        self._left = _MAX_VALUES
+
+    def convert(self, value: object) -> object:
+        self._left -= 1
+        if self._left < 0:
+            raise ValueError(f"more than {_MAX_VALUES} values")
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        if isinstance(value, dict):
+            entries = cast("dict[str, object]", value).items()
+            return {key: self.convert(item) for key, item in entries}
+        if isinstance(value, list):
+            return [self.convert(item) for item in cast("list[object]", value)]
+        return value
 
 
 def split_skill_md(markdown: str) -> tuple[SkillFrontmatter, str] | None:
     """The YAML frontmatter of a ``SKILL.md`` and the instructions after it,
     or ``None`` when the file does not begin with a frontmatter block holding
-    a YAML mapping."""
+    a YAML mapping of at most 100,000 values."""
     found = _FRONTMATTER.match(markdown)
     if found is None:
         return None
     try:
         parsed = yaml.parse(found.group(1))
+        if not isinstance(parsed, dict):
+            return None
+        frontmatter = cast("SkillFrontmatter", _ToJson().convert(cast("object", parsed)))
     except ValueError:
         return None
-    if not isinstance(parsed, dict):
-        return None
-    frontmatter = cast("SkillFrontmatter", _as_json(cast("dict[str, object]", parsed)))
     return frontmatter, _LEADING_NEWLINE.sub("", markdown[found.end() :], count=1)
 
 
