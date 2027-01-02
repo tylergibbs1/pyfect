@@ -216,7 +216,8 @@ file is read only as fast as the connection takes it, and an interrupted request
 `with_cookies_ref(ref)` keeps the cookies responses set in a `Ref[tuple[Cookie, ...]]` and
 sends them back the way a browser does (RFC 6265): only to the host that set them, or the
 hosts their `Domain` covers, on their `Path`, over https when they're `Secure`, and not after
-they expire. `cookies.merge_into_array` and `cookies.to_request_cookie_header` are the same
+they expire. Cookies are told apart by name, domain and path, so two with one name can live on
+different paths, in the jar and in a `Cookies`. `cookies.merge_into_array` and `cookies.to_request_cookie_header` are the same
 rules on a plain tuple, for seeding a jar or reading one.
 
 <CodeOutput>

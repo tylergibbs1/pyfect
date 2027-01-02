@@ -1,8 +1,8 @@
 """Cookies (Effect's ``Cookies``): what a response's ``Set-Cookie`` headers
 set, and what a ``Cookie`` request header sends.
 
-A ``Cookies`` maps names to ``Cookie`` values and is immutable. Cookie
-options are keyword arguments (``CookieOptionsInput``)::
+A ``Cookies`` is immutable and holds one ``Cookie`` per name, domain and
+path. Cookie options are keyword arguments (``CookieOptionsInput``)::
 
     cookies = empty.set_unsafe("session", "abc", path="/", http_only=True)
     cookies.to_set_cookie_headers()   # ["session=abc; Path=/; HttpOnly"]
@@ -24,7 +24,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal, TypedDict, Unpack, final
 from urllib.parse import quote, unquote
 
-from pyfect import _js_date as js_date
 from pyfect._digits import is_digits, parse_digits
 from pyfect._js import text_encode, trim
 from pyfect.date_time._epoch import to_epoch_millis
@@ -136,6 +135,12 @@ _NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _DOMAIN = re.compile(r"[\t\x20-\x3a\x3c-\x7e\x80-\xff]+")
 _PATH = re.compile(r"[\x20-\x3a\x3c-\x7e]+")
 _COOKIE_WHITESPACE = re.compile(r"^[\t ]+|[\t ]+$")
+# RFC 6265 section 5.1.1's ``cookie-date``.
+_DATE_DELIMITERS = re.compile(r"[\t\x20-\x2f\x3b-\x40\x5b-\x60\x7b-\x7e]+")
+_TIME = re.compile(r"([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(?![0-9])")
+_DAY = re.compile(r"[0-9]{1,2}(?![0-9])")
+_YEAR = re.compile(r"[0-9]{2,4}(?![0-9])")
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _MAX_SECONDS = int(sys.float_info.max)
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
@@ -244,6 +249,35 @@ def _parse_max_age(value: str) -> Duration | None:
     return duration_seconds(-seconds if negative else seconds)
 
 
+def _parse_date(value: str) -> datetime | None:
+    """RFC 6265 section 5.1.1: each token fills the first missing field it
+    matches, and the rest, a time zone included, is ignored. ``None`` for a date
+    that lacks a field or that no calendar has (``31 Feb``)."""
+    time = day = year = None
+    month = 0
+    for token in _DATE_DELIMITERS.split(value):
+        if time is None and (time := _TIME.match(token)):
+            continue
+        if day is None and (day := _DAY.match(token)):
+            continue
+        if not month and token[:3].lower() in _MONTHS:
+            month = _MONTHS.index(token[:3].lower()) + 1
+        elif year is None:
+            year = _YEAR.match(token)
+    if time is None or day is None or not month or year is None:
+        return None
+    full_year = int(year[0])
+    if full_year < 100:
+        full_year += 2000 if full_year < 70 else 1900
+    if full_year < 1601:
+        return None
+    hour, minute, second = map(int, time.groups())
+    try:
+        return datetime(full_year, month, int(day[0]), hour, minute, second, tzinfo=UTC)
+    except ValueError:
+        return None
+
+
 def _parse_set_cookie(header: str) -> Cookie | None:  # noqa: PLR0912
     parts = [trimmed for p in header.split(";") if (trimmed := trim(p))]
     if not parts:
@@ -264,8 +298,7 @@ def _parse_set_cookie(header: str) -> Cookie | None:  # noqa: PLR0912
                 if domain:
                     options["domain"] = domain
             case "expires" if attribute is not None:
-                # A cookie date is UTC (RFC 6265 section 5.1.1).
-                date = js_date.to_datetime(js_date.parse_input(attribute, rollover=False))
+                date = _parse_date(attribute)
                 if date is not None:
                     options["expires"] = date
             case "max-age" if attribute is not None:
@@ -297,17 +330,30 @@ def _parse_set_cookie(header: str) -> Cookie | None:  # noqa: PLR0912
     return Cookie(name, value, value_encoded, _options(options))
 
 
+def _identity(cookie: Cookie) -> tuple[str, str | None, str | None]:
+    """What tells a cookie from another. A missing path is not read as ``/``: the
+    default path depends on the request URL (``merge_into_array``)."""
+    path = None if cookie.options is None else cookie.options.path
+    return cookie.name, _cookie_domain(cookie), path
+
+
 @final
 class Cookies:
-    """Cookies by name. Updates give a new ``Cookies``."""
+    """One cookie per name, domain and path, in the order they were last set.
+    Updates give a new ``Cookies``. Looked up by name, the last one set wins."""
 
     __slots__ = ("cookies",)
 
-    def __init__(self, cookies: Mapping[str, Cookie] | None = None) -> None:
-        self.cookies: Mapping[str, Cookie] = dict(cookies or {})
+    def __init__(self, cookies: Iterable[Cookie] = ()) -> None:
+        latest: dict[tuple[str, str | None, str | None], Cookie] = {}
+        for cookie in cookies:
+            key = _identity(cookie)
+            latest.pop(key, None)
+            latest[key] = cookie
+        self.cookies: tuple[Cookie, ...] = tuple(latest.values())
 
     def __iter__(self) -> Iterator[Cookie]:
-        return iter(self.cookies.values())
+        return iter(self.cookies)
 
     def __len__(self) -> int:
         return len(self.cookies)
@@ -315,35 +361,36 @@ class Cookies:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Cookies):
             return NotImplemented
-        return dict(self.cookies) == dict(other.cookies)
+        return self.cookies == other.cookies
 
     def __hash__(self) -> int:
-        return hash(tuple(self.cookies.items()))
+        return hash(self.cookies)
 
     def __repr__(self) -> str:
-        return f"Cookies({list(self.cookies)!r})"
+        return f"Cookies({[cookie.name for cookie in self.cookies]!r})"
 
     def is_empty(self) -> bool:
         return not self.cookies
 
     def get(self, name: str) -> Cookie | None:
-        return self.cookies.get(name)
+        return next((cookie for cookie in reversed(self.cookies) if cookie.name == name), None)
 
     def get_value(self, name: str) -> str | None:
-        cookie = self.cookies.get(name)
+        cookie = self.get(name)
         return None if cookie is None else cookie.value
 
     def set_cookie(self, cookie: Cookie) -> Cookies:
-        return Cookies({**self.cookies, cookie.name: cookie})
+        return Cookies((*self.cookies, cookie))
 
     def set_all_cookie(self, cookies: Iterable[Cookie]) -> Cookies:
-        return Cookies({**self.cookies, **{c.name: c for c in cookies}})
+        return Cookies((*self.cookies, *cookies))
 
     def merge(self, that: Cookies) -> Cookies:
-        return Cookies({**self.cookies, **that.cookies})
+        return self.set_all_cookie(that)
 
     def remove(self, name: str) -> Cookies:
-        return Cookies({k: v for k, v in self.cookies.items() if k != name})
+        """Without every cookie called ``name``, whatever its domain and path."""
+        return Cookies(cookie for cookie in self.cookies if cookie.name != name)
 
     def set(
         self, name: str, value: str, **options: Unpack[CookieOptionsInput]
@@ -367,15 +414,15 @@ class Cookies:
     ) -> Result[Cookies, CookiesError]:
         """Set each ``(name, value[, options])``; the first invalid cookie's
         error stops it."""
-        out = dict(self.cookies)
+        added: list[Cookie] = []
         for entry in cookies:
             options: CookieOptionsInput = entry[2] if len(entry) == 3 else {}
             match make_cookie(entry[0], entry[1], **options):
                 case Ok(cookie):
-                    out[cookie.name] = cookie
+                    added.append(cookie)
                 case Err(error):
                     return Err(error)
-        return Ok(Cookies(out))
+        return Ok(self.set_all_cookie(added))
 
     def set_all_unsafe(
         self, cookies: Iterable[tuple[str, str] | tuple[str, str, CookieOptionsInput]]
@@ -387,19 +434,21 @@ class Cookies:
                 raise error
 
     def to_cookie_header(self) -> str:
-        """The ``Cookie`` request header value."""
-        return "; ".join(f"{c.name}={c.value_encoded}" for c in self.cookies.values())
+        """The ``Cookie`` request header value: one value per name, the last set."""
+        latest = {c.name: c.value_encoded for c in self.cookies}
+        return "; ".join(f"{name}={value}" for name, value in latest.items())
 
     def to_record(self) -> dict[str, str]:
-        return {c.name: c.value for c in self.cookies.values()}
+        """The value last set for each name."""
+        return {c.name: c.value for c in self.cookies}
 
     def to_set_cookie_headers(self) -> list[str]:
-        return [serialize_cookie(c) for c in self.cookies.values()]
+        return [serialize_cookie(c) for c in self.cookies]
 
     def to_json(self) -> dict[str, object]:
         return {
             "_id": "effect/Cookies",
-            "cookies": {k: c.to_json() for k, c in self.cookies.items()},
+            "cookies": [c.to_json() for c in self.cookies],
         }
 
 
@@ -409,11 +458,12 @@ EMPTY: Cookies = Cookies()
 
 
 def from_record(cookies: Mapping[str, Cookie]) -> Cookies:
-    return Cookies(cookies)
+    """The mapping's cookies; its keys are not read."""
+    return Cookies(cookies.values())
 
 
 def from_iterable(cookies: Iterable[Cookie]) -> Cookies:
-    return Cookies({c.name: c for c in cookies})
+    return Cookies(cookies)
 
 
 def from_set_cookie(headers: Iterable[str] | str) -> Cookies:

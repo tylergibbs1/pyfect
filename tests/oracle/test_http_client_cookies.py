@@ -112,6 +112,26 @@ def test_each_redirect_hop():
 
 
 @testing.effect
+def test_same_name_cookies_of_one_response():
+    """withCookiesRef stores same-name cookies set for different paths in one response"""
+    jar = yield from Ref[Jar].make(())
+    seen: list[str | None] = []
+
+    def handle(request: req.HttpClientRequest) -> res.HttpClientResponse:
+        seen.append(request.headers.get("cookie"))
+        headers = [("set-cookie", "token=root; Path=/"), ("set-cookie", "token=api; Path=/api")]
+        return res.make(request, headers=headers)
+
+    client = c.make(
+        lambda request, _url, _signal, _fiber: fx.sync(lambda: handle(request))
+    ).with_cookies_ref(jar)
+    yield from client.get("https://example.com/login")
+    yield from client.get("https://example.com/api/users")
+    yield from client.get("https://example.com/")
+    assert seen == [None, "token=api; token=root", "token=root"]
+
+
+@testing.effect
 def test_with_scope_still_aborts():
     """keeps withScope aborting a request that withCookiesRef adds cookies to"""
     jar = yield from Ref[Jar].make(_seeded("https://api.example.com/", "session=abc"))

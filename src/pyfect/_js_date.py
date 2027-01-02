@@ -447,10 +447,10 @@ def _local_offset_ms(local_ms: int) -> int:
     return offset // timedelta(milliseconds=1)
 
 
-def parse(text: str, *, rollover: bool = True) -> int | None:
+def parse(text: str) -> int | None:
     """``Date.parse(text)``: epoch milliseconds, ``None`` for an Invalid Date.
     ``Date`` reads a day its month does not have (``31 Feb``) as one of the
-    next month; without ``rollover`` that is ``None`` too."""
+    next month."""
     fields = _Legacy(text).fields()
     if fields is None:
         return None
@@ -464,8 +464,6 @@ def parse(text: str, *, rollover: bool = True) -> int | None:
     if abs(year) > _MAX_YEAR:
         return None
     days = _days_from_civil(year, month) + day_of_month - 1
-    if not rollover and _civil_from_days(days)[1] != month:
-        return None
     date = days * _MS_PER_DAY + millis_of_day
     if offset is not None:
         date -= offset * 1000
@@ -530,16 +528,16 @@ def _names_zone(text: str) -> bool:
     return _OFFSET_SIGN.search(date) is not None or _ZONE_WORD.search(date) is not None
 
 
-def parse_input(text: str, *, rollover: bool = True) -> int | None:
+def parse_input(text: str) -> int | None:
     """A ``DateTime.Input`` string, as Effect's ``DateTime.makeUnsafe``
     reads it: ``parse``, with a ``Z`` added when ``text`` names no zone,
     so a date-time without an offset is UTC rather than local time. V8
     rejects a ``Z`` right after a 12-hour time (``10:00 PMZ``), so then it
     adds `` UTC`` instead."""
     if _names_zone(text) or _DATE_ONLY.fullmatch(text) is not None:
-        return parse(text, rollover=rollover)
-    utc = parse(text + "Z", rollover=rollover)
-    return parse(text + " UTC", rollover=rollover) if utc is None else utc
+        return parse(text)
+    utc = parse(text + "Z")
+    return parse(text + " UTC") if utc is None else utc
 
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)

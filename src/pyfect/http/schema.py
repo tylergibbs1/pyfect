@@ -106,6 +106,10 @@ def _set_cookies(value: Sequence[str]) -> _cookies.Cookies:
     return _cookies.from_set_cookie(value)
 
 
+def _cookies_in(value: _cookies.Cookies) -> Sequence[_cookies.Cookie]:
+    return value.cookies
+
+
 def _set_cookie_headers(value: _cookies.Cookies) -> Sequence[str]:
     return value.to_set_cookie_headers()
 
@@ -117,6 +121,9 @@ Cookies: Bottom[_cookies.Cookies] = declare(
     to_code=_to_code("HS.Cookies", "cookies.Cookies", "cookies"),
     to_codec_json=_codec(
         lambda: link(Array(String), T.transform(decode=_set_cookies, encode=_set_cookie_headers))
+    ),
+    to_codec_iso=_codec(
+        lambda: link(Array(Cookie), T.transform(decode=_cookies.from_iterable, encode=_cookies_in))
     ),
 )
 """``pyfect.http.cookies.Cookies``, written in JSON as its ``Set-Cookie``

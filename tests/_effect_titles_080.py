@@ -17,10 +17,8 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     # sit between a flow key and its `:`, where 0.7.x reads `{a:'b'}` as a JSON-like pair and
     # continues a plain flow scalar after a comment.
     #
-    # Cookies are keyed by name alone today (a Mapping), so a later same-name cookie for
-    # another domain or path replaces the first. Effect keys them by name, domain and path and
-    # makes ``Cookies.cookies`` an ordered array. Effect also builds each ``toHttpEffect`` app
-    # and ``serve`` with a fresh router, where today a sub-app's routes land on the outer one.
+    # Effect builds each ``toHttpEffect`` app and ``serve`` with a fresh router, where today a
+    # sub-app's routes land on the outer one.
     #
     # OtlpTracer.layerFromConfig reads OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG: a deployment
     # that sets them for other SDKs starts dropping spans, and an unsupported value fails the layer.
@@ -49,16 +47,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "rejects content that does not match %s in %j",
             "counts a sequence item's mapping before its first value",
             "rejects deeper %s nesting",
-        ),
-        "effect/test/http/Cookies.test.ts": (
-            "keeps same-name cookies with a different domain or path, in the order they were last set",  # noqa: E501
-            "set, expireCookie and merge replace only the cookie with the same domain and path",
-            "serializerIso round trips an ordered array of scoped cookies",
-            "deletes every scope of a cookie cleared in one response",
-            "toCodecJson",
-        ),
-        "effect/test/http/HttpClient.test.ts": (
-            "withCookiesRef stores same-name cookies set for different paths in one response",
         ),
         "effect/test/http/HttpRouter.test.ts": (
             "mounts a sub-app at one of its own routes",
