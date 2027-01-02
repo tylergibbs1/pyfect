@@ -101,7 +101,11 @@ def _full_queue() -> list[str]:
     scope = fx.CloseableScope()
     exporter, _ = _make(scope, 1_000, batches.append, max_queue_size=20, on_drop=dropped.append)
 
-    problems = on_threads(lambda i: [exporter.push(i * ITEMS + n) for n in range(ITEMS)])
+    def work(i: int) -> None:
+        for n in range(ITEMS):
+            exporter.push(i * ITEMS + n)
+
+    problems = on_threads(work)
     fx.run_blocking(scope.close(fx.Success(None)))
     times = Counter(item for batch in batches for item in batch)
     return (

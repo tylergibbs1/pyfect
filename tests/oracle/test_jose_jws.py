@@ -16,7 +16,6 @@ from pyfect import schema as S
 from pyfect import testing
 from pyfect.crypto.crypto_error import (
     CryptoError,
-    CryptoErrorReason,
     InvalidKey,
     Unsupported,
 )
@@ -377,7 +376,7 @@ def _chain(error: BaseException) -> str:
     return "\n".join(parts)
 
 
-def _mac_failing_with(reason: CryptoErrorReason) -> fx.Layer[Mac]:
+def _mac_failing_with(reason: InvalidKey | Unsupported) -> fx.Layer[Mac]:
     def failure(method: str) -> fx.Effect[Any, CryptoError]:
         return fx.fail(CryptoError(module="Mac", method=method, reason=reason))
 
