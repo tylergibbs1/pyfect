@@ -7,7 +7,8 @@ Fails when HEAD changes a file under src/ since its merge-base with origin/main 
 since adds a file to changes/: an entry, ``<slug>.<section>.md``, or ``<slug>.none.md`` giving
 the reason a change needs none. On main, or a release tag of it, HEAD is its own merge-base, so
 there is nothing to check. A fragment counts when the commit adding it is in the range, so a
-merge train whose release commit moved fragments into CHANGELOG.md still passes.
+merge train whose release commit moved fragments into CHANGELOG.md still passes. That needs
+``--full-history``: git log leaves out a merged branch that ends with changes/ as main has it.
 """
 
 import subprocess
@@ -56,6 +57,7 @@ def unrecorded_source_changes(repo: Path, main: str = "origin/main") -> list[str
     added = _git(
         repo,
         "log",
+        "--full-history",
         "-z",
         "--format=",
         "--name-only",

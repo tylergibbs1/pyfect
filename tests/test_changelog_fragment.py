@@ -52,7 +52,14 @@ class _Repo:
         self.git("commit", "-qm", message)
 
     def unrecorded(self) -> list[str]:
-        return check.unrecorded_source_changes(self.path, "main")
+        """What the check finds on HEAD, and on HEAD merged into main, which is the commit CI
+        checks for a pull request."""
+        alone: list[str] = check.unrecorded_source_changes(self.path, "main")
+        head = self.git("rev-parse", "HEAD").strip()
+        self.git("switch", "-q", "--detach", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "a pull request's merge", head)
+        assert check.unrecorded_source_changes(self.path, "main") == alone
+        return alone
 
 
 @pytest.fixture
