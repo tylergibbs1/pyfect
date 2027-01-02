@@ -54,12 +54,16 @@ def _metadata(error: E.AiError) -> dict[str, Any]:
 
 @testing.effect
 def test_compat_quota_error_type_substring():
-    """A 429 whose error type contains ``exhausted`` (lower-cased) is a
-    QuotaExhaustedError."""
-    body = json.dumps({"error": {"message": "m", "type": "RESOURCE_EXHAUSTED"}})
-    error = yield from _compat_error(429, body)
-    assert isinstance(error.reason, E.QuotaExhaustedError)
-    assert _metadata(error)["errorType"] == "resource_exhausted"
+    """A 429 whose error type contains ``quota`` (lower-cased) is a QuotaExhaustedError, and
+    Gemini's ``RESOURCE_EXHAUSTED`` a RateLimitError."""
+    for type, reason in (
+        ("EXCEEDED_CURRENT_QUOTA_ERROR", E.QuotaExhaustedError),
+        ("RESOURCE_EXHAUSTED", E.RateLimitError),
+    ):
+        body = json.dumps({"error": {"message": "m", "type": type}})
+        error = yield from _compat_error(429, body)
+        assert isinstance(error.reason, reason)
+        assert _metadata(error)["errorType"] == type.lower()
 
 
 @testing.effect

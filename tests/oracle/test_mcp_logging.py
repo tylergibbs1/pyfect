@@ -188,8 +188,7 @@ def test_starts_sessions_at_the_servers_current_log_level(protocol: P.AnyProtoco
     meta = {"_meta": _METADATA} if protocol.is_stateless else {}
     call: Json = {"name": "LogLevelTool", "arguments": {}, **meta}
     text = _tool_text((yield from harness.send_request("tools/call", call)))
-    # 2026-07-28 lists the result as JSON text.
-    assert text == ('"Debug"' if protocol.is_stateless else "Debug")
+    assert text == "Debug"
     if not protocol.is_stateless:
         yield from server.notify("notifications/message", {"level": "debug", "data": "sent"})
         assert (yield from _message(harness))["params"] == {"level": "debug", "data": "sent"}

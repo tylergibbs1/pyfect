@@ -8969,6 +8969,22 @@ def check_mcp_test_calls(client: mcp_test_module.McpTestClient) -> None:
     client.call_tool({"name": "t", "requestState": "s", "inputResponses": {"go": {"roots": []}}})
 
 
+def check_mcp_handlers_use_the_request(
+    registrations: layer.Layer[
+        Never,
+        Never,
+        mcp_schema_module.McpRequestContext | mcp_schema_module.McpServerClient | Port,
+    ],
+) -> None:
+    from pyfect.ai import mcp_protocol as mcp_p
+
+    # The server provides what belongs to a request, and nothing else a handler needs.
+    client = mcp_test_module.make_client(registrations, protocols=(mcp_p.v2026_07_28,))
+    assert_type(
+        client, fx.Effect[mcp_test_module.McpTestClient, fx.IllegalArgumentError, Port | Scope]
+    )
+
+
 def check_mcp_content(
     handled: layer.Layer[ai_toolkit.Handlers[Literal["Weather", "preview"]]],
 ) -> None:

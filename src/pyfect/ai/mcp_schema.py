@@ -1281,14 +1281,13 @@ def _input_required_fields(value: InputRequired) -> _InputRequiredFields:
     return fields
 
 
-_INPUT_REQUIRED_FIELDS: S.Codec[_InputRequiredFields, object] = cast(
-    "Any",
-    S.Struct(_InputRequiredFields, inputRequests=S.Record(S.String, MCP_INPUT_REQUEST)).check(
-        S.make_filter(
-            _has_input_or_state,
-            message="InputRequired requires at least one of inputRequests or requestState",
-        )
-    ),
+_INPUT_REQUIRED_FIELDS = S.Struct(
+    _InputRequiredFields, inputRequests=S.Record(S.String, MCP_INPUT_REQUEST)
+).check(
+    S.make_filter(
+        _has_input_or_state,
+        message="InputRequired requires at least one of inputRequests or requestState",
+    )
 )
 _check_input_required = S.decode_unknown_sync(_INPUT_REQUIRED_FIELDS)
 

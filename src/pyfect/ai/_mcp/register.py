@@ -74,6 +74,7 @@ from pyfect.context import Context
 from pyfect.effect import fail, fail_cause, gen, succeed, suspend, sync
 from pyfect.errors import TaggedError
 from pyfect.http.find_my_way import Router, RouterConfig
+from pyfect.json_schema import JsonSchema
 
 INTERNAL_TOOL_ERROR_MESSAGE = "Tool execution failed due to an internal server error."
 
@@ -167,7 +168,7 @@ def _object_schema(tool: Tool.AnyTool, *, strict: bool) -> Effect[JsonObject]:
         )
     else:
         problem = 'its raw JSON Schema must have an object root (type: "object").'
-    return _checked(tool, TOOL_JSON, schema, problem)
+    return cast("Effect[JsonObject]", _checked(tool, TOOL_JSON, schema, problem))
 
 
 def _checked[A](
@@ -337,14 +338,14 @@ def _json_encoder(tool: Tool.AnyTool, schema: S.Top) -> Callable[[object], Effec
     return encoded
 
 
-def _success_json_schema(tool: Tool.AnyTool) -> JsonObject | None:
+def _success_json_schema(tool: Tool.AnyTool) -> JsonSchema | None:
     """``None`` for a tool whose success has no value."""
     if is_absent_result(tool.success_schema):
         return None
     return tool_json_schema(tool.success_schema, strict=False)
 
 
-def _is_text(schema: JsonObject | None) -> bool:
+def _is_text(schema: JsonSchema | None) -> bool:
     return schema is not None and schema.get("type") == "string"
 
 

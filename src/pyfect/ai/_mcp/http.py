@@ -338,6 +338,10 @@ def _parse(text: str | None) -> object:
         return Unparsable()
 
 
+def _batched(message: object) -> list[object] | None:
+    return cast("list[object]", message) if isinstance(message, list) else None
+
+
 def _post(sessions: _Sessions, request: ServerRequest) -> Effect[HttpServerResponse]:
     table = sessions.sessions
     admitter = Admitter(sessions.registry)
@@ -363,9 +367,9 @@ def _post(sessions: _Sessions, request: ServerRequest) -> Effect[HttpServerRespo
         if connection is not None and session_id is not None:
             hold.take(session_id)
         headers = {} if isinstance(session, str) else {VERSION_HEADER: session.protocol_version}
-        if isinstance(message, list) and connection is not None:  # admitted: names a session
-            batch = cast("list[object]", message)
-            return (yield from _batch(connection, batch, admission.acknowledge, headers))
+        messages = _batched(message)
+        if messages is not None and connection is not None:  # admitted: names a session
+            return (yield from _batch(connection, messages, admission.acknowledge, headers))
         classified = classify(message)
         if classified.kind == "invalid_params":
             return response.json_unsafe(invalid_params_response(classified.id), headers=headers)

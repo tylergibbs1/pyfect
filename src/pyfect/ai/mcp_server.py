@@ -39,6 +39,7 @@ from pyfect.ai._mcp.core import (
     McpServer,
     McpServerService,
     PromptEntry,
+    RequestServices,
     ResourceEntry,
     ResourceTemplateEntry,
     ToolEntry,
@@ -79,7 +80,7 @@ from pyfect.ai._mcp.register_tool_source import ToolSourceCall, register_tool_so
 from pyfect.ai._mcp.routing_header import decode_routing_header
 from pyfect.ai._mcp.skills import SkillFile, SkillFileInput
 from pyfect.ai.mcp_protocol import AnyProtocolAdapter, ProtocolAdapter, make_registry
-from pyfect.ai.mcp_schema import CompletionContext, Icon, McpServerClient, PromptMessage, Role
+from pyfect.ai.mcp_schema import CompletionContext, Icon, PromptMessage, Role
 from pyfect.ai.skill import Skill
 from pyfect.ai.toolkit import Handlers, Toolkit
 from pyfect.context import Context
@@ -192,7 +193,7 @@ def run_stdio[RE = Never, RR = Never](
     instructions: str | None = None,
     extensions: Mapping[str, Any] | None = None,
     cache_hints: CacheHints | None = None,
-    registrations: Layer[Any, RE, RR | McpServer | McpServerClient] | None = None,
+    registrations: Layer[Any, RE, RR | McpServer | RequestServices] | None = None,
     on_stdin_end: OnStdinEnd = "drain",
     max_buffer_size: MaxBufferSize = DEFAULT_MAX_BUFFER_SIZE,
 ) -> Effect[None, IllegalArgumentError | PlatformError | RE, McpServer | Stdio | RR]:
@@ -243,7 +244,7 @@ def layer_stdio[RE = Never, RR = Never](
     instructions: str | None = None,
     extensions: Mapping[str, Any] | None = None,
     cache_hints: CacheHints | None = None,
-    registrations: Layer[Any, RE, RR | McpServer | McpServerClient] | None = None,
+    registrations: Layer[Any, RE, RR | McpServer | RequestServices] | None = None,
     on_stdin_end: OnStdinEnd = "drain",
     max_buffer_size: MaxBufferSize = DEFAULT_MAX_BUFFER_SIZE,
 ) -> Layer[McpServer, IllegalArgumentError | RE, Stdio | RR]:
@@ -330,7 +331,7 @@ def layer_rpc_protocol[RE = Never, RR = Never](
     instructions: str | None = None,
     extensions: Mapping[str, Any] | None = None,
     cache_hints: CacheHints | None = None,
-    registrations: Layer[Any, RE, RR | McpServer | McpServerClient] | None = None,
+    registrations: Layer[Any, RE, RR | McpServer | RequestServices] | None = None,
 ) -> Layer[McpServer, IllegalArgumentError | RE, ServerProtocol | RR]:
     """``run`` in the background of a layer providing the ``McpServer``
     (Effect's ``McpServer.layer``): the server over the RPC
@@ -379,7 +380,7 @@ def layer_http[RE = Never, RR = Never](
     max_message_bytes: byte_size.Input = _sessions.DEFAULT_MAX_MESSAGE_BYTES,
     max_initialize_bytes: byte_size.Input = _sessions.DEFAULT_MAX_INITIALIZE_BYTES,
     cache_hints: CacheHints | None = None,
-    registrations: Layer[Any, RE, RR | McpServer | McpServerClient] | None = None,
+    registrations: Layer[Any, RE, RR | McpServer | RequestServices] | None = None,
 ) -> Layer[McpServer, IllegalArgumentError | RE, HttpRouter | RR]:
     """Serve MCP's Streamable HTTP transport at ``path`` of the router.
 
@@ -442,7 +443,7 @@ def layer_http_request_scoped[RE = Never, RR = Never](
     allowed_origins: Sequence[str] | None = None,
     max_message_bytes: byte_size.Input = _sessions.DEFAULT_MAX_MESSAGE_BYTES,
     cache_hints: CacheHints | None = None,
-    registrations: Layer[Any, RE, RR | McpServer | McpServerClient] | None = None,
+    registrations: Layer[Any, RE, RR | McpServer | RequestServices] | None = None,
 ) -> Layer[McpServer, IllegalArgumentError | RE, HttpRouter | RR]:
     """Serve sessionless MCP at ``path`` with each POST's execution belonging
     to that request: nothing keeps running after its response, and handlers see

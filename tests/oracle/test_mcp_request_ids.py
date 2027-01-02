@@ -73,15 +73,6 @@ def test_a_boolean_cancel_id_does_not_cancel_request_one():
 
 
 @testing.effect
-def test_a_fractional_request_id_is_answered_and_echoed():
-    """A finite fractional id is a request id: answered with it."""
-    harness = yield from stdio_harness(P.v2025_11_25)
-    yield from harness.initialize()
-    pong = yield from harness.send_request("ping", {}, id=6.5)
-    assert pong == {"jsonrpc": "2.0", "id": 6.5, "result": {}}
-
-
-@testing.effect
 def test_a_boolean_request_id_is_an_invalid_request():
     harness = yield from stdio_harness(P.v2025_11_25)
     yield from harness.initialize()

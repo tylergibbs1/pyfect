@@ -20,6 +20,7 @@ from pyfect.exit import Failure
 _decode_input = S.decode_unknown_sync(A.RUN_AGENT_INPUT)
 
 _USAGE = R.Usage()
+_NO_PARAMS: dict[str, object] = {}
 
 
 def _with_sequential_ids[T, E, RR](eff: fx.Effect[T, E, RR]) -> fx.Effect[T, E, Any]:
@@ -348,7 +349,7 @@ def test_generates_unique_message_ids_when_part_ids_repeat_across_rounds_and_run
             R.TextStartPart(id="0"),
             R.TextDeltaPart(id="0", delta=text),
             R.TextEndPart(id="0"),
-            R.ToolCallPart(id=call, name="GetWeather", params={}),
+            R.ToolCallPart(id=call, name="GetWeather", params=_NO_PARAMS),
             R.FinishPart(reason="stop", usage=_USAGE),
         ]
 
@@ -390,7 +391,7 @@ def test_opens_and_closes_messages_for_deltas_streamed_without_start_and_end_par
         R.ReasoningDeltaPart(id="0", delta="Thinking"),
         R.TextDeltaPart(id="0", delta="a"),
         R.TextDeltaPart(id="0", delta="b"),
-        R.ToolCallPart(id="call-1", name="GetWeather", params={}),
+        R.ToolCallPart(id="call-1", name="GetWeather", params=_NO_PARAMS),
         R.FinishPart(reason="tool-calls", usage=_USAGE),
         R.TextDeltaPart(id="0", delta="c"),
         R.FinishPart(reason="stop", usage=_USAGE),

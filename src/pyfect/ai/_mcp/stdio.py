@@ -116,24 +116,24 @@ def serve(
             lambda line: unreadable() if isinstance(line, LineTooLongError) else receive(line)
         )
         finished = suspend(lambda: for_each(list(batches), _await_batch)).as_void()
-        ended: Effect[None] = (
-            # Nothing written after the queued output: the interrupted requests answer nothing.
-            lines.end().and_then(writer.await_exit()).and_then(connection.close())
-            if on_stdin_end == "interrupt"
-            else connection.drain(complete_subscriptions=True)
+        drained = (
+            connection.drain(complete_subscriptions=True)
             .and_then(finished)
             .and_then(connection.settled)
         )
+        flushed = lines.end().and_then(writer.await_exit()).as_void()
+        stops = on_stdin_end == "interrupt"
         serving = yield from (
-            reading.and_then(ended)
+            (reading if stops else reading.and_then(drained))
+            # A dead writer would leave every writer waiting on the bounded output.
+            .race_first(writer.await_exit())
+            # Nothing written after the queued output: the interrupted requests answer nothing.
+            .and_then(flushed if stops else _VOID)
             .ensuring(
                 sync(lambda: server.disconnect(connection.client_id)).and_then(connection.close())
             )
             .fork()
         )
-        # A dead writer would leave every writer waiting on the bounded output. Only a writer
-        # that ended early can interrupt anything: the output ends after serving has exited.
-        yield from writer.await_exit().and_then(serving.interrupt()).fork()
         yield from serving.await_exit()
         yield from lines.end()
         yield from writer.join()

@@ -36,7 +36,7 @@ from pyfect._js import or_default
 from pyfect._layer_core import require_layer
 from pyfect.ai import mcp_server
 from pyfect.ai._mcp import frames
-from pyfect.ai._mcp.core import McpServer, McpServerService
+from pyfect.ai._mcp.core import McpServer, McpServerService, RequestServices
 from pyfect.ai._mcp.dispatch import (
     CLIENT_CAPABILITIES_META,
     CLIENT_INFO_META,
@@ -73,7 +73,6 @@ from pyfect.ai.mcp_schema import (
     ListResourceTemplatesResult,
     ListToolsResult,
     McpError,
-    McpServerClient,
     MethodNotFound,
     ParseError,
     ProtocolError,
@@ -264,7 +263,7 @@ class McpTestClient:
 
 
 def make_client[RE = Never, RR = Never](
-    registrations: Layer[Any, RE, RR | McpServer | McpServerClient],
+    registrations: Layer[Any, RE, RR | McpServer | RequestServices],
     *,
     protocols: Sequence[AnyProtocolAdapter],
     protocol_version: str | None = None,
@@ -298,7 +297,7 @@ def make_client[RE = Never, RR = Never](
                 )
             )
         registry = yield from make_registry(protocols)
-        # ``McpServerClient`` is provided per request, not to the build.
+        # ``RequestServices`` are provided per request, not to the build.
         registering: Layer[Any, Any, Any] = registrations
         built: Context[Any] = yield from registering.pipe(provide_merge(mcp_server.layer)).build()
         server = built.get_unsafe(McpServer)

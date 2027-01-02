@@ -60,7 +60,7 @@ def test_find_posts_compares_payloads_as_json_true_is_not_1_and_a_tuple_is_a_lis
 
 @testing.effect
 def test_every_read_knows_a_custom_author_post_as_the_apps_own():
-    custom = {
+    custom: dict[str, Any] = {
         "ts": "1794509110.000001",
         "subtype": "bot_message",
         "bot_id": BOT_ID,

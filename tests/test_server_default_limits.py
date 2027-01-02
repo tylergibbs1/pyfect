@@ -22,8 +22,8 @@ from collections.abc import Callable, Mapping
 import pytest
 from _pyfect_modules import modules
 
+from pyfect.ai import mcp_server
 from pyfect.ai._mcp import sessions as mcp_sessions
-from pyfect.ai._mcp import stdio as mcp_stdio
 from pyfect.context import Reference
 from pyfect.http import multipart
 from pyfect.http.incoming_message import MaxBodySize
@@ -121,7 +121,8 @@ def _mcp_http() -> Limits:
 
 
 def _mcp_stdio() -> Limits:
-    return {"line_bytes": mcp_stdio.DEFAULT_MAX_BUFFER_SIZE}
+    default = inspect.signature(mcp_server.layer_stdio).parameters["max_buffer_size"].default
+    return {"line_bytes": default}
 
 
 def _mcp_rpc_protocol() -> Limits:

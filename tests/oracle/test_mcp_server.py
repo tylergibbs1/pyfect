@@ -58,6 +58,7 @@ from pyfect.http.server_response import HttpServerResponse
 from pyfect.platform_error import PlatformError, system_error
 from pyfect.queue import Queue
 from pyfect.run import default_teardown
+from pyfect.scope import Scope
 
 from ._mcp import CLIENT_INFO, in_memory_http, stdio_harness
 from ._mcp_http import (
@@ -228,7 +229,7 @@ _handlers = _toolkit.to_layer(
 )
 
 
-def _registered() -> fx.Effect[M.McpServerService]:
+def _registered() -> fx.Effect[M.McpServerService, Never, Scope]:
     @fx.gen
     def run():
         server = yield from M.make()
@@ -416,6 +417,21 @@ def test_should_interrupt_active_tool_handlers_when_stdin_ends_with_on_stdin_end
 
 
 @testing.effect
+def test_run_stdio_returns_when_stdin_ends_with_on_stdin_end_interrupt():
+    """Not an Effect title: the session ends by itself once its output has gone out. It ended
+    as interrupted, so ``run_main`` exited 130."""
+    output: list[str] = []
+    session = M.run_stdio(
+        name="s", version="1", protocols=[P.v2025_06_18], on_stdin_end="interrupt"
+    ).pipe(fx.provide(M.layer))
+    stdin = stream.make(_line(_INITIALIZE_2025_06_18))
+    write = _output_to(lambda chunk: fx.sync(lambda: output.append(chunk)))
+    exit = yield from session.pipe(fx.provide(stdio.layer_test(stdin=stdin, stdout=write))).exit()
+    assert exit == fx.Success(None)
+    assert [m["id"] for m in _written(output)] == [1]
+
+
+@testing.effect
 def test_should_finalize_interrupted_tool_handlers_without_replying_when_interrupted():
     """McpServer / stdio / should finalize interrupted tool handlers without replying when the server is interrupted"""  # noqa: E501
     stdin = Queue[bytes, Done]()
@@ -479,7 +495,7 @@ def test_omits_output_schema_for_absent_results():
     )
     listed = {tool["name"]: tool for tool in (yield from client.list_tools({}))["tools"]}
 
-    def call(name: str) -> fx.Effect[MS.CallToolResult, MS.McpError]:
+    def call(name: str) -> fx.Effect[MS.CallToolResult, MS.McpError | MS.InputRequired]:
         return client.call_tool({"name": name, "arguments": {}})
 
     for name in ("VoidTool", "UndefinedTool", "SuspendedVoidTool", "AbsentUnionTool"):
@@ -1083,7 +1099,7 @@ def test_keeps_an_http_session_with_an_in_flight_stream_alive_past_max_sessions(
         server_layer("SessionLimit", (protocol,), registration, max_sessions=1)
     )
     active = yield from initialize_session(harness, protocol, {"elicitation": {"url": {}}})
-    call = {"name": "Authorize", "arguments": {}}
+    call: dict[str, Any] = {"name": "Authorize", "arguments": {}}
     response = yield from harness.post(
         {"jsonrpc": "2.0", "id": "authorize-tool", "method": "tools/call", "params": call}, active
     )
@@ -1160,7 +1176,7 @@ def test_does_not_pin_a_legacy_http_session_from_a_stateless_subscription():
         server_layer("MixedSessionLimit", (P.v2026_07_28, protocol), max_sessions=1)
     )
     legacy = yield from initialize_session(harness, protocol)
-    metadata = {
+    metadata: dict[str, Any] = {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {},
     }
@@ -1861,7 +1877,7 @@ def test_should_build_run_stdio_registrations_once_per_registry_and_retry_a_fail
 def test_layer_stdio_registrations_log_to_standard_error():
     """Not an Effect title: ``McpServer.layerStdio`` sets ``LogToStderr`` for its
     ``registrations`` too, as standard output is the protocol's."""
-    registrations = layer.effect_discard(fx.log("registering"))
+    registrations = layer.effect_discard(M.McpServer().and_then(fx.log("registering")))
     io = stdio.layer_test(stdin=stream.never)
     yield from (
         M.layer_stdio(name="s", version="1", protocols=[P.v2025_06_18], registrations=registrations)

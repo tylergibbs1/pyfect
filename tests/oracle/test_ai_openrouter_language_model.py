@@ -1340,7 +1340,7 @@ def test_stream_ends_the_params_of_a_call_sent_as_empty():
     }
     events = [
         _chunk(choices=[{"index": 0, "delta": {"tool_calls": [call]}}]),
-        _chunk(choices=[{"index": 0, "finish_reason": "tool_calls", "delta": {}}]),
+        _chunk(choices=[{"index": 0, "finish_reason": "tool_calls", "delta": {}}], usage=_USAGE),
     ]
     toolkit = K.make(T.make("ProbeTool", success=S.String))
     parts = yield from _stream(

@@ -81,6 +81,7 @@ def test_fails_with_the_mcp_error_a_middleware_returns():
     client = yield from mcp_test.make_client(registrations, protocols=(P.v2025_11_25,))
 
     error = yield from client.call_tool({"name": "WhoAmI"}).flip()
+    assert isinstance(error, MS.McpError)
     assert (error.code, error.message) == (-32001, "Unauthorized")
 
 

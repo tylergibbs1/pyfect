@@ -37,6 +37,8 @@ from pyfect.ai._mcp.core import PromptEntry, ResourceEntry, ResourceTemplateEntr
 from pyfect.context import Context, Tag
 from pyfect.redacted import Redacted
 from pyfect.result import Err, Ok, Result
+from pyfect.schema import transformation as Tr
+from pyfect.scope import Scope
 
 from ._mcp import StdioHarness, stdio_harness
 
@@ -152,7 +154,7 @@ _owner_tool = (
 _owner_kit = K.make(_owner_tool)
 
 
-def _registered_server() -> fx.Effect[M.McpServerService, Any]:
+def _registered_server() -> fx.Effect[M.McpServerService, Any, Scope]:
     @fx.gen
     def run():
         server = yield from M.make()
@@ -626,9 +628,14 @@ def test_dies_when_a_raw_json_schema_is_not_object_rooted():
 @testing.effect
 def test_dies_when_a_custom_json_schema_fragment_or_title_annotation_is_invalid():
     """McpServer / registerToolkit / dies with a message naming the tool when parameters are not object-rooted / invalid custom JSON Schema fragment or title annotation (Effect main, #10982)"""  # noqa: E501
-    accepts_all = S.make_filter(
-        lambda _: True, to_json_schema=lambda _: {"type": "object", "required": [None]}
-    )
+
+    def accepts(_: object) -> bool:
+        return True
+
+    def json_schema(_: object) -> dict[str, object]:
+        return {"type": "object", "required": [None]}
+
+    accepts_all = S.make_filter(accepts, to_json_schema=json_schema)
     required = yield from _not_object_rooted(
         T.make("bad-required", parameters=S.Any.check(accepts_all), success=S.String)
     )
@@ -997,7 +1004,7 @@ def test_distinguishes_failures_from_decoding_failures(origin: str, failure_mode
 
 def _rejects(
     tool: Any, protocol: P.AnyProtocolAdapter
-) -> fx.Effect[Result[MS.CallToolResult, MS.McpError], Any, Any]:
+) -> fx.Effect[Result[MS.CallToolResult, MS.McpError | MS.InputRequired], Any, Any]:
     """The answer to a call of ``tool``, whose handler fails with ``InvalidParams``."""
 
     def reject(_: object, __: object) -> fx.Effect[Never, Any]:
@@ -1015,7 +1022,27 @@ def _rejects(
     return run
 
 
+class _InvalidParamsFields(TypedDict):
+    _tag: str
+    code: int
+    message: str
+
+
+def _invalid_params_of(fields: _InvalidParamsFields) -> MS.InvalidParams:
+    return MS.InvalidParams(fields["message"])
+
+
+def _fields_of(error: MS.InvalidParams) -> _InvalidParamsFields:
+    return {"_tag": error._tag, "code": error.code, "message": error.message}
+
+
 _INVALID_PARAMS: S.Codec[Any, Any, Any, Any] = S.instance_of(MS.InvalidParams)
+_INVALID_PARAMS_JSON: S.Codec[Any, Any, Any, Any] = S.Struct(_InvalidParamsFields).pipe(
+    S.decode_to(
+        S.instance_of(MS.InvalidParams),
+        Tr.transform(decode=_invalid_params_of, encode=_fields_of),
+    )
+)
 _REJECTING = [
     T.make("Undeclared", success=S.String),
     T.make("Declared", success=S.String, failure=_INVALID_PARAMS),
@@ -1027,15 +1054,22 @@ def test_reports_handler_invalid_params_as_a_protocol_error_on_2025_06_18():
     """McpServer / registerToolkit / reports handler InvalidParams as -32602 on 2025-06-18 while preserving return mode"""  # noqa: E501
     for tool in _REJECTING:
         failed = yield from _rejects(tool, P.v2025_06_18)
-        assert isinstance(failed, Err), tool.name
+        assert isinstance(failed, Err) and isinstance(failed.error, MS.McpError), tool.name
         assert (failed.error.code, failed.error.message) == (-32602, "id must be numeric")
 
-    returning = T.make("ReturnMode", success=S.String, failure=S.Any, failure_mode="return")
+    returning = T.make(
+        "ReturnMode", success=S.String, failure=_INVALID_PARAMS_JSON, failure_mode="return"
+    )
     returned = yield from _rejects(returning, P.v2025_06_18)
     assert isinstance(returned, Ok)
     assert returned.value.get("isError") is True
     assert _tool_error(returned.value) == {"kind": "failure", "tag": "InvalidParams"}
     assert "structuredContent" not in returned.value
+    assert json.loads(_text(returned.value)) == {
+        "_tag": "InvalidParams",
+        "code": -32602,
+        "message": "id must be numeric",
+    }
 
 
 @testing.effect

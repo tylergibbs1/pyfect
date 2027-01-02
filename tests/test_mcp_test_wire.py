@@ -58,7 +58,7 @@ def test_a_request_reaches_the_server_as_a_wire_server_reads_it():
     client = yield from mcp_test.make_client(REGISTRATIONS, protocols=(P.v2026_07_28,))
     arguments: Any = {"value": ("a", "b")}
     result = yield from client.call_tool({"name": "echo", "arguments": arguments})
-    assert result["content"] == [{"type": "text", "text": '"list"'}]
+    assert result["content"] == [{"type": "text", "text": "list"}]
 
 
 @testing.effect

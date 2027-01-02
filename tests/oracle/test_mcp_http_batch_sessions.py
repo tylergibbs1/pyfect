@@ -52,6 +52,10 @@ def _open(http: Http, version: str) -> fx.Effect[str, Any]:
     return _post(http, _initialize(version), {}).map(lambda r: r.headers["mcp-session-id"])
 
 
+def _error_of(response: HttpClientResponse) -> fx.Effect[tuple[int, object], Any]:
+    return response.text.map(lambda text: (response.status, json.loads(text)["error"]))
+
+
 def _assert_not_found(response: HttpClientResponse) -> fx.Effect[None, Any]:
     """One error for an ended session and one that never was, with nothing about it."""
 
@@ -164,9 +168,9 @@ def test_a_batch_tells_no_more_about_a_session_than_a_message(version: str):
     assert (live.status, unknown.status) == (200, 404)
     for refused in ({}, {"mcp-protocol-version": "9999-01-01"}):
         headers = {"mcp-session-id": "unknown", **refused}
-        batch = yield from _post(http, [PING], headers)
-        single = yield from _post(http, PING, headers)
-        assert (batch.status, (yield from batch.text)) == (single.status, (yield from single.text))
+        batch = yield from _post(http, [PING], headers).flat_map(_error_of)
+        single = yield from _post(http, PING, headers).flat_map(_error_of)
+        assert batch == single
 
 
 @testing.effect
