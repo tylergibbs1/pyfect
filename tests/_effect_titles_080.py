@@ -16,23 +16,7 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     # It also reads a quote after a `:` inside a plain flow scalar as text and lets a comment
     # sit between a flow key and its `:`, where 0.7.x reads `{a:'b'}` as a JSON-like pair and
     # continues a plain flow scalar after a comment.
-    #
-    # OtlpTracer.layerFromConfig reads OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG: a deployment
-    # that sets them for other SDKs starts dropping spans, and an unsupported value fails the layer.
-    #
-    # FileSystem.glob reads a string pattern as a PathFilter input (Effect-TS/effect@a366aea):
-    # a `..` segment, a UNC path or an escaped separator dies, absolute patterns, `exclude` and
-    # `dot` go away and the root is never a result. pyfect 0.7 keeps its string patterns, so
-    # those programs still run; PathFilter and pattern-list inputs follow Effect 4.2 already.
     10149: {
-        "effect/test/FileSystem.test-utils.ts": (
-            "glob dies on a UNC path, a .. segment or an escaped separator",
-            "glob follows a named symlink but not through **",
-        ),
-        "effect/test/observability/OtlpTracer.test.ts": (
-            "follows OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG",
-            "fails on an unsupported OTEL_TRACES_SAMPLER or OTEL_TRACES_SAMPLER_ARG",
-        ),
         "effect/test/encoding/Yaml.test.ts": (
             "rejects block keys with content after their closing quote",
             "rejects a plain scalar continuing after a comment on a document start line",
@@ -55,21 +39,9 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "layerMemory resumes a waiting parent when a child's compensation defects",
         ),
     },
-    # Today a running non-detached child that leads its own group can have that whole group
-    # signalled. Effect signals only the child, so its children could keep running.
-    10846: {
-        "platform/node-shared/test/NodeChildProcessSpawner.test.ts": (
-            "does not signal or poll the process group when terminating a running child",
-        ),
-    },
     10868: {
         "effect/test/cluster/ClusterWorkflowEngine.test.ts": (
             "fails an awaited self-execution with a stored defect while allowing discarded self-execution",  # noqa: E501
-        ),
-    },
-    10887: {
-        "effect/test/observability/OtlpExporter.test.ts": (
-            "normalizes fractional maxBatchSize and NaN limits without wedging or unbounding",
         ),
     },
     10909: {
@@ -81,18 +53,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "layerMemory isolates RetryingExecution when a child started inside Activity.retry wakes its parent",  # noqa: E501
             "layerMemory parks an exhausted Activity.retry under SuspendOnFailure and replays stored failures on resume",  # noqa: E501
             "layerMemory retries a failing activity under SuspendOnFailure",
-        ),
-    },
-    10922: {
-        "effect/test/jose/Jws.test.ts": (
-            "maps crypto backend failures without exposing diagnostics",
-        ),
-    },
-    # An unref'ed child that exits non-zero, or whose scope closes, has its whole process group
-    # signalled today. Effect leaves the group alone, so the child's descendants keep running.
-    10931: {
-        "effect/test/process/ChildProcessSpawnerTest.ts": (
-            "should not cleanup descendants after an unrefed parent exits non-zero",
         ),
     },
     10942: {
@@ -116,19 +76,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     10982: {
         "effect/test/ai/McpServer/McpServer.test.ts": (
             "invalid custom JSON Schema fragment or title annotation",
-        ),
-    },
-    10987: {
-        "opentelemetry/test/OtelMetrics.test.ts": (
-            "keeps series of one metric apart by their attributes across collections",
-        ),
-    },
-    # A non-empty directory that remove refuses is tagged DirectoryNotEmpty (BadResource today), and
-    # ENOTEMPTY from other calls too (Unknown today); SystemErrorTag gains a member, so an
-    # exhaustive match on it stops type checking.
-    11075: {
-        "effect/test/FileSystem.test-utils.ts": (
-            "remove deletes empty directories, requires recursive for non-empty ones and force for missing paths",  # noqa: E501
         ),
     },
     # A toolkit tool whose success JSON Schema is a string lists no outputSchema and answers
@@ -204,13 +151,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     11401: {
         "sql/pg/test/PgPool.in-process.test.ts": (
             "opens a session without a connection span only for untraced checkouts",
-        ),
-    },
-    # An invalid primary value fails the parse instead of falling back to the alternate or its
-    # default, so input a CLI accepted before is rejected.
-    11527: {
-        "effect/test/cli/Param.test.ts": (
-            "orElse and orElseResult keep the primary error when the alternate is absent",
         ),
     },
     # On 2026-07-28, McpTest's call_tool and get_prompt fail with an InputRequired instead of

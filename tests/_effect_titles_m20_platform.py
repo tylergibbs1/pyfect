@@ -19,19 +19,4 @@ TITLES: dict[str, tuple[str, ...]] = {
         "runFork runs on the default scheduler of the Scheduler reference",
     ),
     "effect/test/encoding/Hex.test.ts": ("accepts exactly the hexadecimal digits in either case",),
-    "effect/test/observability/OtlpConfig.test.ts": (
-        "applies OTEL queue size limits and onDrop from environment config",
-    ),
-    "effect/test/observability/OtlpExporter.test.ts": (
-        "allows unbounded concurrency when explicitly configured",
-        "bounds pending queue separately from in-flight batches and caps concurrency including retries",  # noqa: E501
-        "drains in-flight and pre-flush items across out-of-order completion without cancelling",
-        "drains pushed items and still exports empty snapshots when exportEmpty is enabled",
-        "returns from scope close at shutdownTimeout even with an uninterruptible client",
-        "serializes overlapping timer and threshold exports when concurrency is 1",
-        "waits for a healthy in-flight sibling on flush and shutdown \x00 cooldown",
-    ),
-    "effect/test/observability/OtlpMetrics.test.ts": (
-        "serializes overlapping flushes and sends a fresh delta snapshot",
-    ),
 }

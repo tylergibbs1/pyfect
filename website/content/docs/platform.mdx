@@ -17,13 +17,12 @@ says what went wrong (`NotFound`, `PermissionDenied`, `AlreadyExists`, ...).
 reads one as a stream of byte chunks, so memory stays bounded however large it is, and
 `fs.sink` writes one from a stream. `make_temp_directory_scoped` gives a directory that is
 removed, with everything in it, when its scope closes. `fs.glob` finds the paths under a
-root that match a pattern (`**` crosses directories, `{a,b}` and `[a-z]` choose, `dot=True`
-includes names starting with `.`). `exclude=` takes patterns of paths to leave out; a
-directory that matches one is not read at all, so excluding `.venv` or `node_modules` saves
-walking them. `pyfect.glob` matches the same patterns against a path string. `fs.copy` copies
-a directory tree with each symbolic link's target as written, so a relative link in the copy
-points into the copy. `fs.remove` removes a file or an empty directory; a directory with entries
-needs `recursive=True`.
+root that match a pattern (`**` crosses directories, `{a,b}` and `[a-z]` choose) or a list of
+them, where `!` leaves paths out. A directory left out is not read at all, so `"!**/.venv"` or
+`"!**/node_modules"` saves walking it. `pyfect.glob` matches patterns against a path string.
+`fs.copy` copies a directory tree with each symbolic link's target as written, so a relative link
+in the copy points into the copy. `fs.remove` removes a file or an empty directory; a directory
+with entries needs `recursive=True`, and fails with `DirectoryNotEmpty` without it.
 
 Interrupting or timing out a read on a FIFO (named pipe) does not stop that read: it keeps its
 worker thread and the file's descriptor until it ends, and it can take bytes that arrive later,
@@ -58,11 +57,12 @@ rule, or `None`) test a path.
 for a pattern Docker would read as regular expression syntax. You find and read the files;
 combine several `.gitignore` files with `concat`, from the lowest precedence to the highest.
 
-`fs.glob` takes a filter, or a list of patterns and rules, in place of a pattern string. The
-results are relative to `root` and never `root` itself, a directory is read only where a rule
-could keep something inside, rules see each entry's own type (so `link/` never matches a link),
-and an invalid pattern makes the effect die. Such a filter takes no `exclude` or `dot`; restrict
-it instead. A string pattern keeps its meaning, with `exclude` and `dot`, until 0.8.0.
+`fs.glob` takes a filter, or a list of patterns and rules, as well as one pattern, which is read
+as a filter too. The results are relative to `root` and never `root` itself, a directory is read
+only where a rule could keep something inside, rules see each entry's own type (so `link/` never
+matches a link), and an invalid pattern, such as one with a `..` segment, makes the effect die.
+One absolute pattern on its own, such as `"/etc/*.conf"`, is matched from the root of the file
+system and gives absolute paths.
 
 <CodeOutput>
 
@@ -126,8 +126,14 @@ and gives a handle whose `stdout` and `stderr` are byte streams and whose `stdin
 As in Node, `stdin` closes as soon as the process exits, before `exit_code` reports the exit,
 and a write still in progress then fails, as does any write after it. `exit_code` fails for a
 process a signal ended; `exit_status` gives `process.Exited(code)` or `process.Signaled(signal)`
-instead. When the scope closes, a process still running is killed. The spawner's `string`, `lines`
-and `stream_lines` start a command, read its output and clean up in one call.
+instead. The spawner's `string`, `lines` and `stream_lines` start a command, read its output and
+clean up in one call.
+
+When the scope closes, a process still running is killed, and its output closes: reading it
+afterwards fails, so read what you need inside the scope. Killing a process signals the process
+group it leads; one made with `detached=False` shares yours, so only the process itself is
+signalled and what it started keeps running. `handle.unref` leaves a process, its group and its
+output alone when the scope closes.
 
 <CodeOutput>
 

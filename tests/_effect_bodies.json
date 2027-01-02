@@ -2238,9 +2238,11 @@
   "copy with overwrite false preserves an existing destination": "fc7a86b4d91d",
   "glob applies dot per rule and lists every path for an empty filter": "71698f58c430",
   "glob converts an iterable input once per call": "01118c696594",
+  "glob dies on a UNC path, a .. segment or an escaped separator": "fb2c91d87dfa",
   "glob drops paths a `!` pattern excludes": "1c1a85c198d7",
   "glob filter evaluates directory rules against the entry's own type": "fc3adbe62d7e",
   "glob filter reaches inclusions below inherited exclusions, with or without hints": "e266fc547098",
+  "glob follows a named symlink but not through **": "05a540053321",
   "glob includes a dangling symlink named by a literal or wildcard": "8a34b6280ba8",
   "glob resolves .. segments in root": "d918510468cd",
   "glob restricts a selection without the restriction adding paths": "ff663e2f66fa",
@@ -2262,6 +2264,7 @@
   "readAlloc(0) returns None without moving the cursor": "82223a7a97cf",
   "readDirectoryEntries reports the type of each entry itself": "e71f264f29d2",
   "readFile": "199823c09013",
+  "remove deletes empty directories, requires recursive for non-empty ones and force for missing paths": "f7f372f87d21",
   "rename moves directories and replaces existing files": "f6b4d9f30d7b",
   "reports BadResource when a file is used as a directory": "2340772a754b",
   "scoped temporary resources honor prefixes and are removed when the scope fails": "e5533fe55311",
@@ -6258,6 +6261,7 @@
   "does not prompt for invalid argument values": "2b345021d1a8",
   "does not prompt for invalid flag values": "05eaffa93a57",
   "does not prompt when flag value is provided": "d02c76cfe8c3",
+  "orElse and orElseResult keep the primary error when the alternate is absent": "3b3fb6b79e0a",
   "prefers defaults over fallback prompts": "9f65c2883ac8",
   "prompts for missing arguments": "f9d40c435f43",
   "prompts for missing boolean flags": "a34afb8148a1",
@@ -8714,6 +8718,7 @@
  },
  "effect/test/jose/Jws.test.ts": {
   "interoperates with jose for every supported algorithm and carries the key id": "5fbb93dbb027",
+  "maps crypto backend failures without exposing diagnostics": "c6c4a87ca67f",
   "preserves extension headers when signing, verifying, and resolving a key": "b914cf09066b",
   "rejects a resolved key whose algorithm differs from the token's": "c320db9daf44",
   "rejects forged, malformed, and algorithm-confused tokens": "5242222d4d28",
@@ -8866,6 +8871,7 @@
   "retries reuse the identical compressed request body": "7a2d3e8bbb24"
  },
  "effect/test/observability/OtlpConfig.test.ts": {
+  "applies OTEL queue size limits and onDrop from environment config": "c7259a12acbf",
   "configures exporters from OTEL environment variables": "c45927fb1491",
   "does not install exporters when OTEL_SDK_DISABLED is true": "986a320b88a0",
   "does not install exporters when only the endpoint is set": "caf60ca97299"
@@ -8877,13 +8883,17 @@
   "Otlp.layerFromConfig flushes enabled signals when one is disabled": "4e686cc87b9f",
   "allows an in-flight batch export to finish during shutdown": "c1d2513245bb",
   "allows an in-flight timer export to finish during shutdown": "5d6ac1680ec0",
+  "allows unbounded concurrency when explicitly configured": "932aeb75ee27",
   "appends the versioned exporter User-Agent to a user-supplied value": "615f50091563",
+  "bounds pending queue separately from in-flight batches and caps concurrency including retries": "8a10ddfaabf6",
   "bounds shutdown waiting and interrupts remaining requests": "f148cbf4cad7",
   "deregisters an exporter when its scope closes": "2bdf72780d28",
   "does not export empty payloads when batching is disabled": "f42d54f8af6e",
   "does not fail when the collector returns 500": "959543b5bd0e",
   "does not initiate or wait for delivery when disabled": "91ec97afc8f1",
   "drains a 429 response before retrying\u0000": "cf20189269a1",
+  "drains in-flight and pre-flush items across out-of-order completion without cancelling": "51fc89759375",
+  "drains pushed items and still exports empty snapshots when exportEmpty is enabled": "fec5fdb7250f",
   "exports again once the disabled window has passed": "a62a87b9fd9b",
   "exports buffered items once when batching is disabled": "9d6e057c4ec9",
   "exports buffered items without advancing to the export interval": "c0dd91fb24e3",
@@ -8893,13 +8903,17 @@
   "keeps an export timer pending only while telemetry is buffered": "779950de9810",
   "keeps exporting when reading a successful response body fails": "f09167d3bed3",
   "keeps no background fiber with an infinite interval": "9ef8beda8a61",
+  "normalizes fractional maxBatchSize and NaN limits without wedging or unbounding": "705cce0ce86e",
   "retries status 429 with HTTP-date retry-after delay": "742b588642c8",
   "retries status 429 with numeric retry-after delay": "f01f87b67350",
+  "returns from scope close at shutdownTimeout even with an uninterruptible client": "3ec776476095",
+  "serializes overlapping timer and threshold exports when concurrency is 1": "5d5867e384ad",
   "shares one registry across traces, logs and metrics": "8c43672d0cb0",
   "succeeds with no registered exporters": "fb913b9bfad7",
   "uses fallback retry-after delay when header is missing": "0637dbead7c9",
   "uses fallback retry-after delay when header is negative": "b2c75f6199c7",
   "uses fallback retry-after delay when header is non-numeric": "af2eb246bd61",
+  "waits for a healthy in-flight sibling on flush and shutdown \u0000 cooldown": "3a0934fe25cb",
   "waits for each periodic export before starting the next interval": "5e7fd81962aa"
  },
  "effect/test/observability/OtlpLogger.test.ts": {
@@ -8922,7 +8936,8 @@
   "reports histogram buckets above the last boundary": "4890545ad8f8",
   "reports histogram count and sum across export intervals": "0fd3bed5af65",
   "reports histogram count and sum deltas across export intervals": "f6c14fec7c33",
-  "retains delta checkpoints after a failed export": "77db15304d74"
+  "retains delta checkpoints after a failed export": "77db15304d74",
+  "serializes overlapping flushes and sends a fresh delta snapshot": "672090a0b302"
  },
  "effect/test/observability/OtlpProxy.test.ts": {
   "accepts a body at maxBodySize and rejects larger ones with 413 without contacting upstream": "71b936db8830",
@@ -8955,6 +8970,8 @@
   "layerProtobuf omits absent metric start timestamps": "2d0ce62821c3"
  },
  "effect/test/observability/OtlpTracer.test.ts": {
+  "fails on an unsupported OTEL_TRACES_SAMPLER or OTEL_TRACES_SAMPLER_ARG": "7734a3d10cd5",
+  "follows OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG": "e9068c2bbbd0",
   "keeps the parent's decision by default": "2ba5eab76763",
   "keeps trace IDs that are not hex unless the ratio is 0": "a2599b5bc65f",
   "leaves $name status Unset": "9130edcb6f5b",
@@ -9266,6 +9283,7 @@
   "should merge environment variables with setEnv": "579d6bb0f956",
   "should not block on large unforwarded fds from an earlier stage": "1047567ec86f",
   "should not block on large unforwarded output from earlier stages": "151cd055f379",
+  "should not cleanup descendants after an unrefed parent exits non-zero": "b18da50023f2",
   "should not deadlock on large stdout output": "38309aebe28f",
   "should not expand variables without shell": "49ced9230b07",
   "should not expose Redacted values in errors": "d1723f722517",
@@ -11997,6 +12015,7 @@
   "histogram buckets above the last custom boundary": "03d89596ad89",
   "histogram extrema with %s temporality": "bff2b0bb9f79",
   "keeps counter deltas across a failed collection": "f552aae786e2",
+  "keeps series of one metric apart by their attributes across collections": "cd94fe532464",
   "reports a removed and recreated series from zero with delta temporality": "ffdaaeff3ab4",
   "reports the same delta to every registered reader": "f69745659565",
   "rolls back bound readers and preserves the binding defect (shutdown rejects: %s)": "ac25cb195b8b"
@@ -12052,6 +12071,7 @@
   "allows windowsHide to be configured independently of detached": "1b3b5bd22897",
   "defaults to hiding non-detached Windows children": "3b1177f827a6",
   "does not crash the host when \u0000 is interrupted": "622f6e6bf40d",
+  "does not signal or poll the process group when terminating a running child": "bbaadf3cec54",
   "does not signal the process group of a \u0000 child during exit, kill or scope release": "d536c5ac8750",
   "forceKillAfter escalation does not depend on the Effect clock": "aaeea82e72bd",
   "kill escalates and waits for a process group whose exited leader left only zombies": "45af66fa78e4",

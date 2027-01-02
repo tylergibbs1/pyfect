@@ -157,7 +157,7 @@
   },
   "observability": {
     "date": "2027-01-02",
-    "sha256": "f7d1b72cde302e9cbcc8924a7a1b4ba94e1a1b495964cddc6b0fe9335d0ef3d6"
+    "sha256": "bc84d8a564a999e4b7ece219a3af0257ba93d0eba483a53e43d26fbea5f556ba"
   },
   "optics": {
     "date": "2026-11-25",
@@ -173,7 +173,7 @@
   },
   "platform": {
     "date": "2027-01-02",
-    "sha256": "99acbfb689c89057e535575e00f425697b40fef6db486d4e5a1d041c2e5b473a"
+    "sha256": "06044a1f06d652ea50f8feb20e7fef67df525fceda8ad1d7901c7ecb10080ae4"
   },
   "postgres": {
     "date": "2027-01-01",
