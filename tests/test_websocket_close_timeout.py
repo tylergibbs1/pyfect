@@ -3,7 +3,7 @@ timeout (Effect-TS/effect#11697).
 
 Ports that change's tests, "shuts down $peer WebSockets ($timeout)" of ``NodeHttpServer.test.ts``
 and "releases a WebSocket that does not answer the close frame" of ``NodeSocket.test.ts``, and
-holds the servers Effect does not have to the same. Effect's default is 500 ms, which these set.
+holds the servers Effect does not have to the same.
 """
 
 from __future__ import annotations
@@ -36,7 +36,6 @@ from pyfect.socket import CloseEvent, SocketCloseError, SocketError, SocketServi
 from pyfect.socket.server import make_web_socket
 
 CLOSE_FRAME = b"\x88\x05\x0f\xa0bye"
-SHORT = "500 millis"
 
 
 def _silent(port: int) -> socket.socket:
@@ -123,22 +122,11 @@ def test_shuts_down_web_sockets(client: Callable[[int], Any], timeout: str) -> N
         held.enter_context((yield from effect.blocking(lambda: client(port))))
 
     with ExitStack() as held:
-        _serve(read, program, graceful_shutdown_timeout=timeout, websocket_close_timeout=SHORT)
+        _serve(read, program, graceful_shutdown_timeout=timeout)
 
 
-@pytest.mark.parametrize(
-    ("server", "options"),
-    [
-        (live_server, {"websocket_close_timeout": SHORT}),
-        (hypercorn_server, {"websocket_close_timeout": SHORT}),
-        # Reports the close as soon as it has sent it.
-        (uvicorn_server, {}),
-    ],
-    ids=["live", "hypercorn", "uvicorn"],
-)
-def test_a_handler_that_closed_is_not_left_reading_a_silent_peer(
-    server: Any, options: dict[str, Any]
-) -> None:
+@pytest.mark.parametrize("server", [live_server, hypercorn_server, uvicorn_server])
+def test_a_handler_that_closed_is_not_left_reading_a_silent_peer(server: Any) -> None:
     ended: Deferred[Exit[Any, Any]] = Deferred()
 
     @fx.fn
@@ -150,16 +138,12 @@ def test_a_handler_that_closed_is_not_left_reading_a_silent_peer(
     def handle(sock: SocketService) -> fx.Effect[Any, Any, Any]:
         return scoped(_close_then_read(sock)).on_exit(ended.succeed)
 
-    assert _serve(handle, program, server, **options) == CLOSE_FRAME
+    assert _serve(handle, program, server) == CLOSE_FRAME
 
 
 @pytest.mark.parametrize("server", [live_server, hypercorn_server])
-@pytest.mark.parametrize(
-    "options", [{}, {"websocket_close_timeout": "1 hour"}], ids=["default", "1h"]
-)
-def test_a_slow_peer_has_until_the_close_timeout(server: Any, options: dict[str, Any]) -> None:
-    """By default more than Effect's 500 ms, in which a slow link may not deliver what was sent
-    before the close."""
+def test_a_slow_peer_has_until_the_close_timeout(server: Any) -> None:
+    """In 500 ms a slow link may not deliver what was sent before the close."""
     ended: Deferred[None] = Deferred()
 
     @fx.fn
@@ -170,7 +154,7 @@ def test_a_slow_peer_has_until_the_close_timeout(server: Any, options: dict[str,
     def handle(sock: SocketService) -> fx.Effect[Any, Any, Any]:
         return scoped(_close_then_read(sock)).on_exit(lambda _: ended.succeed(None))
 
-    assert _serve(handle, program, server, **options) is None
+    assert _serve(handle, program, server, websocket_close_timeout="1 hour") is None
 
 
 def test_a_peer_that_stopped_reading_is_dropped_once_the_handler_is_done() -> None:
@@ -207,7 +191,6 @@ def test_a_peer_that_stopped_reading_is_dropped_once_the_handler_is_done() -> No
     _serve(
         lambda sock: scoped(flood(sock)).ensuring(done.succeed(None)),
         program,
-        websocket_close_timeout=SHORT,
     )
 
 
@@ -216,7 +199,7 @@ def test_releases_a_web_socket_that_does_not_answer_the_close_frame() -> None:
 
     @fx.fn
     def program():
-        server = yield from make_web_socket(0, "127.0.0.1", close_timeout=0.5)
+        server = yield from make_web_socket(0, "127.0.0.1")
         assert isinstance(server.address, InetAddressV4)
         port = server.address.port
         ended = yield from Queue[SocketError, Any].unbounded()

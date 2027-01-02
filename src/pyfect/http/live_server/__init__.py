@@ -99,7 +99,7 @@ class Options(TypedDict):
     Effect's ``websocket.highWaterMark``; an empty message counts as one byte)."""
     websocket_close_timeout: NotRequired[DurationInput]
     """How long a WebSocket client may take to answer the server's close frame, and end its
-    side, before its connection is dropped (``ws``'s ``closeTimeout``, 30 seconds)."""
+    side, before its connection is dropped (``ws``'s ``closeTimeout``, 500 ms by default)."""
     websocket_per_message_deflate: NotRequired[bool | PerMessageDeflate]
     """Accept WebSocket clients' ``permessage-deflate`` offers (off by default, as
     ``ws``'s ``perMessageDeflate``); ``True`` takes ``ws``'s defaults."""

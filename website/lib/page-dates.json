@@ -128,8 +128,8 @@
     "sha256": "6c4eae8a601750e50c3c858cee171c930a532a0c75ec96e1885d9d2414b61125"
   },
   "http-server": {
-    "date": "2026-12-22",
-    "sha256": "1bcf86730996cda970009de18f072e6f34394ff1555beee06938bfab3e476958"
+    "date": "2027-01-02",
+    "sha256": "23880f09501b4ca3585676060ec0dcf55d3f9ccb6d8e64eff6a42f139114ab22"
   },
   "installation": {
     "date": "2026-11-25",
@@ -172,8 +172,8 @@
     "sha256": "576dc576113c80942d25d33dacba4b2a9f7ee3ae9e32646eb5168d8beb8aca61"
   },
   "platform": {
-    "date": "2026-12-22",
-    "sha256": "c1e2359ffea8a05344bf8aa0dcbae8a70add4c9d3b1b7048c83791abcfc9ebfc"
+    "date": "2027-01-02",
+    "sha256": "99acbfb689c89057e535575e00f425697b40fef6db486d4e5a1d041c2e5b473a"
   },
   "postgres": {
     "date": "2027-01-01",

@@ -146,16 +146,15 @@ def test_disabled_span_is_encoded_as_its_propagating_ancestor():
         annotations=disabled,
     )
     assert trace_context.to_headers(grandchild) == trace_context.to_headers(server)
+    root = yield from fx.make_span("root", annotations=disabled)
+    assert dict(trace_context.to_headers(root)) == {}
 
 
 @testing.effect
-def test_disabled_span_without_a_propagating_ancestor():
-    """(pyfect) A disabled root span still has both headers, with ids that are none, where
-    Effect gives no headers: ``to_headers(span)["traceparent"]`` works in 0.7.x with tracing off."""
+def test_a_span_made_with_tracing_off_has_no_headers():
+    """(pyfect) Such a span has no ids to send."""
     root = yield from fx.current_span().with_span("root").with_tracer_enabled(False)
-    headers = trace_context.to_headers(root)
-    assert set(headers) == {"b3", "traceparent"}
-    assert trace_context.from_headers(headers) is None
+    assert dict(trace_context.to_headers(root)) == {}
 
 
 # --- baggage ------------------------------------------------------------------------

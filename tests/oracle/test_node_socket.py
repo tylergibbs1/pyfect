@@ -34,7 +34,7 @@ import select
 import socket
 import ssl
 import threading
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Never
@@ -241,6 +241,80 @@ def test_closes_a_tcp_connection_when_its_handler_ends_without_opening_the_socke
         lambda client, _: sync(client.close),
     )
     assert (yield from blocking(lambda: client.recv(1))) == b""
+
+
+@live
+def test_destroys_connections_still_open_after_close_timeout():
+    """destroys connections still open after closeTimeout"""
+    scope = CloseableScope()
+    srv = yield from server.make_tls(
+        cert=CERT, key=KEY, host="127.0.0.1", close_timeout="10 millis"
+    ).pipe(provide_service(Scope, scope))
+    # A plain TCP client never completes the TLS handshake.
+    client = yield from _tcp_client(port_of(srv))
+    yield from scope.close(Success(None)).timeout("2 seconds")
+    assert (yield from blocking(lambda: _ended(client)))
+
+
+def _tcp_client(port: int) -> Effect[socket.socket, Never, Scope]:
+    return acquire_release(
+        sync(lambda: socket.create_connection(("127.0.0.1", port), timeout=5)),
+        lambda client, _: sync(client.close),
+    )
+
+
+def _ended(client: socket.socket) -> bool:
+    """Read what ``client`` was sent, until its connection is over."""
+    with contextlib.suppress(ConnectionResetError):
+        while client.recv(1 << 20):
+            pass
+    return True
+
+
+def _sending(data: bytes) -> Callable[[SocketService], Effect[None, SocketError]]:
+    """A handler that writes ``data`` and is done."""
+
+    def handle(sock: SocketService) -> Effect[None, SocketError]:
+        write = sock.writer.flat_map(lambda writer: writer.write(data))
+        return scoped(sock.reader.and_then(write))
+
+    return handle
+
+
+@live
+def test_a_peer_that_stopped_reading_does_not_outlive_its_server():
+    """(pyfect) The unsent bytes used to keep the connection after the server had closed."""
+    scope = CloseableScope()
+    srv = yield from server.make(0, "127.0.0.1", close_timeout="50 millis").pipe(
+        provide_service(Scope, scope)
+    )
+    yield from srv.run(_sending(b"x" * (32 * 1024 * 1024))).fork_in(scope)
+    client = yield from _tcp_client(port_of(srv))
+    first = yield from blocking(lambda: client.recv(1))
+    yield from scope.close(Success(None))
+    assert first == b"x"
+    assert list(local_ends_connected_to(client.getsockname())) == []
+
+
+@live
+def test_a_closing_server_sends_what_was_written():
+    """(pyfect) A peer that is still reading has ``close_timeout`` to take it all."""
+    scope = CloseableScope()
+    srv = yield from server.make(0, "127.0.0.1", close_timeout="1 hour").pipe(
+        provide_service(Scope, scope)
+    )
+    size = 8 * 1024 * 1024
+    yield from srv.run(_sending(b"x" * size)).fork_in(scope)
+    client = yield from _tcp_client(port_of(srv))
+    received = len((yield from blocking(lambda: client.recv(1))))
+    closing = yield from scope.close(Success(None)).fork()
+
+    def rest() -> int:
+        return sum(map(len, iter(lambda: client.recv(1 << 20), b"")))
+
+    received += yield from blocking(rest)
+    yield from closing.join()
+    assert received == size
 
 
 @live

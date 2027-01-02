@@ -17,9 +17,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     # sit between a flow key and its `:`, where 0.7.x reads `{a:'b'}` as a JSON-like pair and
     # continues a plain flow scalar after a comment.
     #
-    # Effect builds each ``toHttpEffect`` app and ``serve`` with a fresh router, where today a
-    # sub-app's routes land on the outer one.
-    #
     # OtlpTracer.layerFromConfig reads OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG: a deployment
     # that sets them for other SDKs starts dropping spans, and an unsupported value fails the layer.
     #
@@ -47,10 +44,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "rejects content that does not match %s in %j",
             "counts a sequence item's mapping before its first value",
             "rejects deeper %s nesting",
-        ),
-        "effect/test/http/HttpRouter.test.ts": (
-            "mounts a sub-app at one of its own routes",
-            "serve does not reuse an HttpRouter.layer memoized outside it",
         ),
     },
     10818: {

@@ -26,9 +26,10 @@ type FromHeaders = Callable[[Headers], ExternalSpan | None]
 def to_headers(span: Span) -> Headers:
     """``b3`` and ``traceparent`` headers naming ``span``, or the nearest
     ancestor that propagates of a span with ``DisablePropagation``. With no such
-    ancestor they hold the ids of ``span``, ``noop``, which receivers ignore."""
-    propagated = propagated_span(span)
-    sent = span if propagated is None else propagated
+    ancestor there are none."""
+    sent = propagated_span(span)
+    if sent is None:
+        return Headers()
     above = None if isinstance(sent, ExternalSpan) else sent.parent
     parent = "" if above is None else f"-{above.span_id}"
     b3_flag, w3c_flags = ("1", "01") if sent.sampled else ("0", "00")

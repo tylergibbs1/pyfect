@@ -29,6 +29,7 @@ from pyfect.scope import Scope, acquire_release
 from pyfect.socket._accepted import Accepted, Handler
 from pyfect.socket._loop import run
 from pyfect.socket._web_socket import (
+    DEFAULT_CLOSE_TIMEOUT,
     DEFAULT_MAX_MESSAGE_SIZE,
     WebSocket,
     WebSocketLike,
@@ -83,9 +84,15 @@ def make_web_socket(
 def _serve_options(options: dict[str, Any]) -> dict[str, Any]:
     """``websockets.serve``'s options: as a paused ``ws`` socket, an unread
     connection holds about one message (websockets queues 16 frames by
-    default, each up to ``max_size``), and no permessage-deflate, which
-    ``ws`` servers leave off."""
-    return {"max_size": DEFAULT_MAX_MESSAGE_SIZE, "max_queue": 1, "compression": None, **options}
+    default, each up to ``max_size``), no permessage-deflate, which
+    ``ws`` servers leave off, and Effect's close timeout."""
+    return {
+        "max_size": DEFAULT_MAX_MESSAGE_SIZE,
+        "max_queue": 1,
+        "compression": None,
+        "close_timeout": DEFAULT_CLOSE_TIMEOUT.to_seconds(),
+        **options,
+    }
 
 
 def _make(

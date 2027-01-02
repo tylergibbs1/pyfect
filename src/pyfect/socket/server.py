@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, Any, Never
 from pyfect._core import Effect
 from pyfect.cause import Cause
 from pyfect.context import Tag
+from pyfect.duration import Duration, from_input_unsafe
+from pyfect.duration import Input as DurationInput
 from pyfect.effect import fail, gen, succeed, suspend, sync
 from pyfect.errors import TaggedError
 from pyfect.exit import Success
@@ -38,6 +40,7 @@ from pyfect.socket._loop import get_loop, run
 from pyfect.socket._net import from_connection
 from pyfect.socket._socket import PemInput, TlsUpgradeOptions
 from pyfect.socket._tls import ServerSide, server_context
+from pyfect.socket._web_socket import DEFAULT_CLOSE_TIMEOUT
 
 if TYPE_CHECKING:
     # The websockets extra is imported only by ``make_web_socket``; ruff misses the
@@ -182,16 +185,16 @@ def _address(server: asyncio.Server) -> SocketAddress:
 
 
 def _listen(
-    listen: Listen, tls: ssl.SSLContext | None = None
+    listen: Listen, close_timeout: DurationInput, tls: ssl.SSLContext | None = None
 ) -> Effect[SocketServerService, SocketServerError, Scope]:
     """Each run listens anew, with connections accepted of its own."""
-    return suspend(lambda: _listen_with(Accepted(), listen, tls))
+    timeout = from_input_unsafe(close_timeout)
+    return suspend(lambda: _listen_with(Accepted(), listen, timeout, tls))
 
 
 def _listen_with(
-    accepted: Accepted, listen: Listen, tls: ssl.SSLContext | None
+    accepted: Accepted, listen: Listen, close_timeout: Duration, tls: ssl.SSLContext | None
 ) -> Effect[SocketServerService, SocketServerError, Scope]:
-
     def made(conn: Connection) -> None:
         accepted.add(_NetIncoming(conn))
 
@@ -210,6 +213,11 @@ def _listen_with(
             await asyncio.sleep(0)
             server.close()
             accepted.close()
+            try:
+                await asyncio.wait_for(server.wait_closed(), close_timeout.to_seconds())
+            except TimeoutError:
+                server.abort_clients()
+                await server.wait_closed()
 
         return run(close).ignore()
 
@@ -221,16 +229,23 @@ def _listen_with(
 
 
 def make(
-    port: int = 0, host: str | None = None
+    port: int = 0,
+    host: str | None = None,
+    *,
+    close_timeout: DurationInput = DEFAULT_CLOSE_TIMEOUT,
 ) -> Effect[SocketServerService, SocketServerError, Scope]:
     """A TCP server listening on ``host:port`` (port 0: any free port; no
-    host: every interface), closed with the scope."""
-    return _listen(lambda factory: get_loop().create_server(factory, host, port))
+    host: every interface), closed with the scope. Connections still open
+    then have ``close_timeout`` to finish writing before they are dropped, so a
+    peer that stopped reading cannot hold up a shutdown."""
+    return _listen(lambda factory: get_loop().create_server(factory, host, port), close_timeout)
 
 
-def make_unix(path: str) -> Effect[SocketServerService, SocketServerError, Scope]:
-    """A server listening on the Unix socket at ``path``."""
-    return _listen(lambda factory: get_loop().create_unix_server(factory, path))
+def make_unix(
+    path: str, *, close_timeout: DurationInput = DEFAULT_CLOSE_TIMEOUT
+) -> Effect[SocketServerService, SocketServerError, Scope]:
+    """``make`` on the Unix socket at ``path``."""
+    return _listen(lambda factory: get_loop().create_unix_server(factory, path), close_timeout)
 
 
 def make_tls(
@@ -240,9 +255,10 @@ def make_tls(
     port: int = 0,
     host: str | None = None,
     passphrase: Redacted[str] | None = None,
+    close_timeout: DurationInput = DEFAULT_CLOSE_TIMEOUT,
 ) -> Effect[SocketServerService, SocketServerError, Scope]:
-    """A TLS server listening on ``host:port``; a connection reaches the
-    handler once its handshake is done."""
+    """``make`` over TLS; a connection reaches the handler once its handshake is
+    done."""
     redacted_key = key if isinstance(key, Redacted) else Redacted(key)
     options = TlsUpgradeOptions(cert=cert, key=redacted_key, passphrase=passphrase)
 
@@ -251,7 +267,9 @@ def make_tls(
             context = server_context(options)
         except (OSError, ValueError) as cause:
             return fail(SocketServerError(SocketServerOpenError(cause)))
-        return _listen(lambda factory: get_loop().create_server(factory, host, port), context)
+        return _listen(
+            lambda factory: get_loop().create_server(factory, host, port), close_timeout, context
+        )
 
     return suspend(body)
 
@@ -265,7 +283,8 @@ def make_web_socket(
     the native socket as ``WebSocket`` and the upgrade request as
     ``IncomingMessage``. ``serve_options`` go to ``websockets``' ``serve``
     (``process_request``, ``subprotocols``, ``max_size``, 100 MiB by
-    default, ...). A handshake whose ``Origin`` ``AllowedOrigins`` does not
+    default, ``close_timeout``, the seconds a peer has to answer a close frame,
+    0.5 by default, ...). A handshake whose ``Origin`` ``AllowedOrigins`` does not
     allow (same-origin by default; a client without ``Origin``, such as
     the DevTools client, is allowed) is refused with 403 before
     ``process_request`` runs."""
@@ -274,14 +293,27 @@ def make_web_socket(
     return make_on_websockets(port, host, **serve_options)
 
 
-def layer(port: int = 0, host: str | None = None) -> Layer[SocketServer, SocketServerError]:
-    return layer_effect(SocketServer, make(port, host))
+def layer(
+    port: int = 0,
+    host: str | None = None,
+    *,
+    close_timeout: DurationInput = DEFAULT_CLOSE_TIMEOUT,
+) -> Layer[SocketServer, SocketServerError]:
+    return layer_effect(SocketServer, make(port, host, close_timeout=close_timeout))
 
 
 def layer_tls(
-    *, cert: PemInput, key: Redacted[PemInput] | PemInput, port: int = 0, host: str | None = None
+    *,
+    cert: PemInput,
+    key: Redacted[PemInput] | PemInput,
+    port: int = 0,
+    host: str | None = None,
+    close_timeout: DurationInput = DEFAULT_CLOSE_TIMEOUT,
 ) -> Layer[SocketServer, SocketServerError]:
-    return layer_effect(SocketServer, make_tls(cert=cert, key=key, port=port, host=host))
+    return layer_effect(
+        SocketServer,
+        make_tls(cert=cert, key=key, port=port, host=host, close_timeout=close_timeout),
+    )
 
 
 def layer_web_socket(

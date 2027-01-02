@@ -29,7 +29,7 @@ from pyfect.channel import Channel
 from pyfect.channel import unwrap as unwrap_channel
 from pyfect.context import Tag
 from pyfect.duration import Input as DurationInput
-from pyfect.duration import seconds
+from pyfect.duration import millis
 from pyfect.effect import fail, gen, succeed, suspend, sync, void
 from pyfect.exit import Exit, Success
 from pyfect.layer import Layer
@@ -63,10 +63,9 @@ DEFAULT_MAX_MESSAGE_SIZE = 100 * 1024 * 1024
 """The longest message pyfect's WebSocket servers and clients take (uvicorn's
 ``ws_max_size``); a longer one closes the connection with 1009."""
 
-DEFAULT_CLOSE_TIMEOUT = seconds(30)
-"""How long pyfect's HTTP servers wait for a WebSocket peer to answer their close frame before
-they drop the connection (``ws``'s ``closeTimeout``). Effect's became 500 ms after 4.2.1, which
-cuts off a peer slow to take what was sent before the close: it waits for a minor release."""
+DEFAULT_CLOSE_TIMEOUT = millis(500)
+"""How long pyfect's servers wait for a peer to take what was sent, and answer a WebSocket's close
+frame, before they drop the connection (Effect's ``closeTimeout``)."""
 
 CONNECTING, OPEN, CLOSING, CLOSED = 0, 1, 2, 3
 

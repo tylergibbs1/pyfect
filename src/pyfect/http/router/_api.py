@@ -268,15 +268,16 @@ def to_http_effect[
     ],
 ) -> Effect[_Routed[E | GE, R | GR], LE, Scope | X]: ...
 def to_http_effect(app_layer: Layer[Any, Any, Any]) -> Effect[Any, Any, Any]:
-    """Build ``app_layer`` with a router (into the current scope) and give
-    the app serving its routes. The layer's other services are the outer
-    effect's requirements (Effect's ``Exclude<R, HttpRouter>``)."""
+    """Build ``app_layer`` with a router of its own (into the current scope) and
+    give the app serving its routes, to be mounted on another router, behind
+    its checks. The layer's other services are the outer effect's requirements
+    (Effect's ``Exclude<R, HttpRouter>``)."""
     require_layer(app_layer, "app_layer")
 
     def body(fiber: Fiber[Any, Any]) -> Effect[Any, Any, Any]:
         context = fiber._context
         built: Effect[Context[Any], Any, Any] = _with_router(app_layer, None).build_with_memo_map(
-            fork_or_create(context), context.get_unsafe(Scope)
+            fork_or_create(context, fresh=(layer,)), context.get_unsafe(Scope)
         )
         return built.map(lambda ctx: ctx.get_unsafe(HttpRouter).as_http_effect())
 
@@ -371,7 +372,7 @@ def serve(
     def body(fiber: Fiber[Any, Any]) -> Effect[Layer[Any, Any, Any], Any, Any]:
         context = fiber._context
         built: Effect[Context[Any], Any, Any] = with_router.build_with_memo_map(
-            fork_or_create(context), context.get_unsafe(Scope)
+            fork_or_create(context, fresh=(layer,)), context.get_unsafe(Scope)
         )
 
         def serving(ctx: Context[Any]) -> Layer[Any, Any, Any]:

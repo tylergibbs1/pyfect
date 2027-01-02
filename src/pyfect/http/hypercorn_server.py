@@ -66,7 +66,7 @@ class Options(ListenOptions):
     ``alpn_protocols``, ``h2_max_concurrent_streams``...)."""
     websocket_close_timeout: NotRequired[DurationInput]
     """How long a WebSocket connection the server closed waits for the client
-    to end it before it is dropped (``ws``'s ``closeTimeout``, 30 seconds)."""
+    to end it before it is dropped (``ws``'s ``closeTimeout``, 500 ms by default)."""
 
 
 def _close_timeout(options: Options) -> Duration:

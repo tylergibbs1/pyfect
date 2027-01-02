@@ -13,20 +13,22 @@ from typing import Any, Never
 import pytest
 
 import pyfect as fx
-from pyfect import effect, layer
+from pyfect import effect, layer, testing
 from pyfect.context import Context
 from pyfect.exit import Failure
-from pyfect.http import find_my_way, router, server_response
+from pyfect.http import find_my_way, router, server, server_response
 from pyfect.http.http_effect import append_pre_response_handler
 from pyfect.http.middleware import decompression
 from pyfect.http.router import HttpRouter, HttpRouterService, RouterConfig
-from pyfect.http.server_error import HttpServerError, RouteNotFound
+from pyfect.http.server import HttpServer
+from pyfect.http.server_error import HttpServerError, RouteNotFound, cause_response
 from pyfect.http.server_request import HttpServerRequest, ServerRequest
 from pyfect.http.server_response import HttpServerResponse
 from pyfect.http.url_params import CurrentRedactedNames
 from pyfect.http.web import WebRequest
 from pyfect.http.web_handler import request_from_web
 from pyfect.logger import CurrentLogAnnotations, CurrentLoggers, Logger
+from pyfect.net.net_address import inet_address_unsafe, ipv4_loopback
 from pyfect.scope import add_finalizer, scoped
 from pyfect.tracer import CurrentTracer, NativeSpan, SpanRequest, Tracer
 
@@ -257,6 +259,104 @@ def test_routes_a_query_only_url_to_the_root_of_a_router_mounted_under_a_prefix(
         return _fetch_text(routes, "/admin?tab=1")
 
     assert fx.run_blocking(scoped(program())) == "/?tab=1"
+
+
+_ADMIN = router.add("GET", "/admin/stats", server_response.text("admin stats"))
+
+
+def _mounted(
+    sub_app: fx.Layer[Never, Never, HttpRouter], method: Any, path: str, guard: Any
+) -> fx.Layer[Never, Never, HttpRouter]:
+    """A router with ``sub_app`` at ``path``, behind ``guard``."""
+
+    def add(service: HttpRouterService) -> fx.Effect[None, Any, Any]:
+        return router.to_http_effect(sub_app).flat_map(
+            lambda admin: service.add(method, path, guard(admin.or_die()))
+        )
+
+    return router.use(add)
+
+
+def _fetch_admin(app: Any, headers: dict[str, str]) -> tuple[int, str]:
+    async def main() -> tuple[int, str]:
+        made = router.to_web_handler(app, disable_logger=True)
+        try:
+            request = WebRequest("http://localhost/admin/stats", headers=headers)
+            response = await made.handler(request)
+            return response.status, await response.text()
+        finally:
+            await made.dispose()
+
+    return asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    "sub_app",
+    [
+        pytest.param(_ADMIN, id="only serves sub-app routes through the mount"),
+        pytest.param(
+            _ADMIN.pipe(layer.provide(router.layer)),
+            id="only serves routes of a sub-app that provides HttpRouter.layer through the mount",
+        ),
+    ],
+)
+def test_only_serves_sub_app_routes_through_the_mount(
+    sub_app: fx.Layer[Never, Never, HttpRouter],
+) -> None:
+    """(pyfect) toHttpEffect sub-apps, Effect's two titles taken from a table: a sub-app's routes
+    are reached only through the handler that mounts it, never around its check."""
+
+    def guard(admin: Any) -> Any:
+        def check(request: ServerRequest) -> Any:
+            if request.headers.get("authorization") != "Bearer admin":
+                return effect.succeed(server_response.text("unauthorized", status=401))
+            return admin
+
+        return HttpServerRequest().flat_map(check)
+
+    app = _mounted(sub_app, "*", "/admin/*", guard)
+    assert _fetch_admin(app, {}) == (401, "unauthorized")
+    assert _fetch_admin(app, {"authorization": "Bearer admin"}) == (200, "admin stats")
+
+
+def test_mounts_a_sub_app_at_one_of_its_own_routes() -> None:
+    """toHttpEffect sub-apps / mounts a sub-app at one of its own routes"""
+    app = _mounted(_ADMIN, "GET", "/admin/stats", lambda admin: admin)
+    assert _fetch_admin(app, {}) == (200, "admin stats")
+
+
+@testing.effect
+def test_serve_does_not_reuse_a_router_layer_memoized_outside_it() -> Any:
+    """serve does not reuse an HttpRouter.layer memoized outside it"""
+    served: list[Any] = []
+    http_server = server.make(
+        address=inet_address_unsafe(ipv4_loopback, 0),
+        serve=lambda app, _middleware: effect.sync(lambda: served.append(app)),
+    )
+    outside = router.add("GET", "/outside", server_response.text("outside")).pipe(
+        layer.provide(router.layer)
+    )
+    app = router.serve(
+        router.add("GET", "/inside", server_response.text("inside")),
+        disable_logger=True,
+        disable_listen_log=True,
+    ).pipe(layer.provide_merge(outside))
+    yield from app.pipe(layer.provide(layer.succeed(HttpServer, http_server))).build()
+
+    def status(path: str) -> Any:
+        return (
+            served[0]
+            .catch_cause(lambda cause: cause_response(cause).map(lambda found: found[0]))
+            .map(lambda response: response.status)
+            .pipe(
+                fx.provide_service(
+                    HttpServerRequest, request_from_web(WebRequest(f"http://localhost{path}"))
+                )
+            )
+        )
+
+    assert (yield from status("/inside")) == 200
+    assert (yield from status("/outside")) == 404
 
 
 @pytest.mark.parametrize("ignore_duplicate_slashes", [True, False])
