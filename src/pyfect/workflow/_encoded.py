@@ -219,9 +219,20 @@ def make_unsafe(options: Encoded) -> WorkflowEngineService:
             yield from annotate_current_span({"executionId": execution_id})
             result: list[Result[Any, Any]] = []
 
-            # Link interruption with the parent workflow.
             parent = yield from service_option(WorkflowInstance)
             parent_instance = None if parent is None else parent.value
+            if (
+                not discard
+                and parent_instance is not None
+                and parent_instance.workflow.tag == workflow.tag
+                and parent_instance.execution_id == execution_id
+            ):
+                return (
+                    yield from die(
+                        f'{workflow.tag}.execute: execution "{execution_id}" cannot await itself'
+                    )
+                )
+            # Link interruption with the parent workflow.
             if parent_instance is not None and not detached:
                 linked = parent_instance
 
@@ -252,15 +263,7 @@ def make_unsafe(options: Encoded) -> WorkflowEngineService:
                 result[:] = [wrapped]
                 if isinstance(wrapped, Suspended):
                     return (yield from suspend_run(parent_instance))
-                # A child's interrupt is an outcome for the parent, not an
-                # interrupt of the parent's run: the parent sees a defect.
-                if isinstance(wrapped.exit, Failure) and wrapped.exit.cause.has_interrupts_only:
-                    return (
-                        yield from die(
-                            f'{workflow.tag}.execute: execution "{execution_id}" was interrupted'
-                        )
-                    )
-                return (yield from from_exit(wrapped.exit))
+                return (yield from _child_outcome(workflow, execution_id, wrapped))
 
             step: Callable[[Any], Effect[Any, Any, Any]] | None = None
             while True:
@@ -359,6 +362,16 @@ def make_unsafe(options: Encoded) -> WorkflowEngineService:
         deferred_done=deferred_done,
         schedule_clock=schedule_clock,
     )
+
+
+def _child_outcome(
+    workflow: AnyWorkflow, execution_id: str, result: Complete[Any, Any]
+) -> Effect[Any, Any]:
+    # A child's interrupt is an outcome for the parent, not an interrupt of
+    # the parent's run: the parent sees a defect.
+    if isinstance(result.exit, Failure) and result.exit.cause.has_interrupts_only:
+        return die(f'{workflow.tag}.execute: execution "{execution_id}" was interrupted')
+    return from_exit(result.exit)
 
 
 def _sleep_step(

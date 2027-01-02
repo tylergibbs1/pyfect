@@ -86,6 +86,42 @@ test_workflow_layer = (
 )
 
 
+class SelfPayload(TypedDict):
+    key: str
+    discard: bool
+
+
+@testing.effect
+def test_fails_an_awaited_self_execution_with_a_stored_defect():
+    """fails an awaited self-execution with a stored defect while allowing discarded self-execution"""  # noqa: E501
+    Self = workflow.make(
+        "SelfExecute",
+        payload=S.Struct(SelfPayload),
+        success=S.String,
+        idempotency_key=lambda payload: payload["key"],
+    )
+
+    def handler(payload: SelfPayload, _id: str):
+        again: SelfPayload = {"key": payload["key"], "discard": not payload["discard"]}
+        return Self.execute(again, discard=True) if payload["discard"] else Self.execute(again)
+
+    @fx.gen
+    def body():
+        discarded_id = yield from Self.execute({"key": "discard", "discard": True}, discard=True)
+        discarded = yield from poll_until(Self, discarded_id, Complete)
+        assert discarded == Complete(Exit.succeed(discarded_id))
+
+        awaited_id = yield from Self.execute({"key": "await", "discard": False}, discard=True)
+        awaited = yield from poll_until(Self, awaited_id, Complete)
+        assert isinstance(awaited.exit, fx.Failure)
+        defect = str(awaited.exit.cause.defects[0])
+        assert Self.tag in defect
+        assert awaited_id in defect
+
+    layer = Self.to_layer(handler).pipe(fx.layer.provide_merge(W.make_test_workflow_engine()))
+    yield from body.pipe(fx.provide(layer))
+
+
 @testing.effect
 def test_executes_resumes_deduplicates_and_polls_a_suspended_workflow():
     """executes, resumes, deduplicates, and polls a suspended workflow"""
@@ -324,6 +360,81 @@ def test_suspend_on_failure():
     yield from body.pipe(fx.provide(test_workflow_layer))
 
 
+class StepFailed(S.TaggedError, identifier="StepFailed"):
+    pass
+
+
+@testing.effect
+def test_retries_a_failing_activity_under_suspend_on_failure():
+    """retries a failing activity under SuspendOnFailure"""
+    attempts: list[int] = []
+    wf = workflow.make(
+        "SuspendOnFailureRetry",
+        payload=W.ID,
+        error=StepFailed,
+        idempotency_key=lambda payload: payload["id"],
+    ).annotate(SuspendOnFailure, True)
+
+    def execute():
+        attempts.append((yield from activity.CurrentAttempt()))
+        if len(attempts) <= 2:
+            yield from fx.fail(StepFailed())
+
+    def handler(_p: W.IdPayload, _id: str):
+        step = activity.make(name="step", error=StepFailed, execute=fx.gen(execute))
+        return step.pipe(activity.retry(times=3))
+
+    @fx.gen
+    def body():
+        execution_id = yield from wf.execute({"id": "a"}, discard=True)
+        result = yield from poll_until(wf, execution_id, Complete)
+        assert result == Complete(Exit.succeed(None))
+        assert attempts == [1, 2, 3]
+
+    layer = wf.to_layer(handler).pipe(fx.layer.provide_merge(W.make_test_workflow_engine()))
+    yield from body.pipe(fx.provide(layer))
+
+
+@testing.effect
+def test_parks_an_exhausted_activity_retry_and_replays_stored_failures_on_resume():
+    """parks an exhausted Activity.retry under SuspendOnFailure and replays stored failures on resume"""  # noqa: E501
+    runs = [0]
+    attempts: list[int] = []
+    wf = workflow.make(
+        "SuspendOnFailureRetryExhausted",
+        payload=W.ID,
+        error=StepFailed,
+        idempotency_key=lambda payload: payload["id"],
+    ).annotate(SuspendOnFailure, True)
+
+    def execute():
+        attempts.append((yield from activity.CurrentAttempt()))
+        yield from fx.fail(StepFailed())
+
+    def handler(_p: W.IdPayload, _id: str):
+        runs[0] += 1
+        step = activity.make(name="step", error=StepFailed, execute=fx.gen(execute))
+        return step.pipe(activity.retry(times=2))
+
+    @fx.gen
+    def body():
+        execution_id = yield from wf.execute({"id": "a"}, discard=True)
+        suspended = yield from poll_until(wf, execution_id, Suspended)
+        assert suspended.failed
+        assert runs == [1]
+        assert attempts == [1, 2, 3]
+
+        yield from wf.resume(execution_id)
+        yield from advance_until(lambda: runs[0] >= 2, "resume must replay the workflow body")
+        replayed = yield from poll_until(wf, execution_id, Suspended)
+        assert replayed.failed
+        assert runs == [2]
+        assert attempts == [1, 2, 3]
+
+    layer = wf.to_layer(handler).pipe(fx.layer.provide_merge(W.make_test_workflow_engine()))
+    yield from body.pipe(fx.provide(layer))
+
+
 @testing.effect
 def test_catch_cause_activity():
     """catchCause activity"""
@@ -368,10 +479,10 @@ def test_activity_when_its_reply_is_redelivered(transactional: bool):
 
     # The ownership check for the activity's reply is inconclusive once.
     def wrap(storage: Any) -> Any:
-        def refresh(address: Any, shard_ids: Any) -> fx.Effect[Any, Any]:
+        def refresh(address: Any, shard_ids: Any, *, heartbeat: bool) -> fx.Effect[Any, Any]:
             shards = list(shard_ids)
             if calls[0] == 0 or fenced[0] or len(shards) != 1:
-                return storage.refresh(address, shards)
+                return storage.refresh(address, shards, heartbeat=heartbeat)
             fenced[0] = True
             return fx.fail(PersistenceError(cause=RuntimeError("inconclusive lock refresh")))
 
@@ -2918,10 +3029,10 @@ def test_reacquires_shards_after_a_forced_release_abandons_a_parent_waking_from_
     probe = workflow.make("AbandonedWakeProbe", payload=W.EMPTY, idempotency_key=lambda _: "probe")
 
     def wrap(storage: Any) -> Any:
-        def refresh(address: Any, shard_ids: Any) -> fx.Effect[Any, Any]:
+        def refresh(address: Any, shard_ids: Any, *, heartbeat: bool) -> fx.Effect[Any, Any]:
             if storage_down[0]:
                 return fx.fail(PersistenceError(cause=RuntimeError("runner storage outage")))
-            return storage.refresh(address, shard_ids)
+            return storage.refresh(address, shard_ids, heartbeat=heartbeat)
 
         return copy.replace(storage, refresh=refresh)
 
@@ -3005,10 +3116,10 @@ def test_reacquires_shards_after_a_forced_release_interrupts_a_parent_resume_wai
     )
 
     def wrap(storage: Any) -> Any:
-        def refresh(address: Any, shard_ids: Any) -> fx.Effect[Any, Any]:
+        def refresh(address: Any, shard_ids: Any, *, heartbeat: bool) -> fx.Effect[Any, Any]:
             if storage_down[0]:
                 return fx.fail(PersistenceError(cause=RuntimeError("runner storage outage")))
-            return storage.refresh(address, shard_ids)
+            return storage.refresh(address, shard_ids, heartbeat=heartbeat)
 
         return copy.replace(storage, refresh=refresh)
 

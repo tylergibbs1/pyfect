@@ -38,6 +38,7 @@ from pyfect.cause import Cause, Fail
 from pyfect.clock import current_time_millis
 from pyfect.context import Context, Reference, TagLike
 from pyfect.effect import (
+    context,
     die,
     fail,
     fail_cause,
@@ -73,6 +74,7 @@ from pyfect.tracer import annotate_current_span
 from pyfect.workflow._activity_hook import ActivityHook, RunningActivity
 from pyfect.workflow._crypto import make_hash_digest
 from pyfect.workflow._result import Result, Suspended
+from pyfect.workflow._retrying import RetryingExecution
 from pyfect.workflow._seeded_random import Mulberry32
 from pyfect.workflow._services import WorkflowEngine, WorkflowInstance
 from pyfect.workflow._suspension import suspend as suspend_run
@@ -424,8 +426,10 @@ class _Retry:
     def __call__[A, E, R](self, effect: Effect[A, E, R]) -> Effect[A, E, R]:
         options = self.options
 
-        def body() -> Effect[A, E, R]:
+        def with_context(ctx: Context[Any]) -> Effect[A, E, R]:
             attempt = 1
+            instance = ctx.get_option(WorkflowInstance)
+            execution_id = None if instance is None else instance.value.execution_id
 
             def next_attempt() -> Effect[A, E, R]:
                 nonlocal attempt
@@ -433,9 +437,13 @@ class _Retry:
                 attempt += 1
                 return effect.pipe(provide_service(CurrentAttempt, current))
 
-            return suspend(next_attempt).retry(**options)
+            return (
+                suspend(next_attempt)
+                .pipe(provide_service(RetryingExecution, execution_id))
+                .retry(**options)
+            )
 
-        return suspend(body)
+        return context().flat_map(with_context)
 
 
 class _NamedDurableRetry[EE, RR]:
@@ -482,6 +490,7 @@ def _retry_durable(
             exit: Exit[Any, Any] = yield from (
                 effect.pipe(provide_service(CurrentAttempt, attempt))
                 .pipe(provide_service(CurrentMetadata, meta))
+                .pipe(provide_service(RetryingExecution, execution_id))
                 .exit()
             )
             if isinstance(exit, Success):
@@ -558,7 +567,14 @@ def retry(
     randomness. ``name`` identifies the retry within the workflow; it
     defaults to the activity's name, so only an activity may go without.
     Effects in the schedule run again on replay: read the time from its
-    metadata, not the clock."""
+    metadata, not the clock.
+
+    Under ``workflow.SuspendOnFailure``, a failed attempt goes to the retry
+    policy instead of suspending the execution. Once the policy is exhausted
+    and the error escapes, the workflow suspends, and ``resume`` replays the
+    stored failures: it does not run the effect again. To allow another
+    round, handle the failure, wait on a ``durable_deferred``, then run an
+    activity with another name."""
     if schedule is None:
         if name is not None:
             raise TypeError("name= goes with schedule=")

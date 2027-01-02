@@ -2,6 +2,8 @@
 ``test/workflow/WorkflowEngine.test.ts`` and
 ``test/cluster/ClusterWorkflowEngine.test.ts``."""
 
+# pyright: reportPrivateUsage=false
+
 from __future__ import annotations
 
 import gc
@@ -44,17 +46,25 @@ def _settle(wf: Any, execution_id: str, tag: Any, *, cluster: bool) -> Generator
     return result
 
 
-@pytest.mark.parametrize("cluster", [False, True], ids=["memory", "cluster"])
 @testing.effect
-def test_releases_what_superseded_runs_held(cluster: bool):
-    """Not an Effect title: the superseded instance and wait set parts of Effect #10913's
-    retention tests. Its empty scope part needs runs to share a scope, which changes the
-    exit late finalizers see, so it waits for 0.8.0."""
+def test_layer_memory_releases_what_suspended_replays_no_longer_need():
+    """layerMemory releases empty scopes, superseded instances, and wait sets across suspended replays"""  # noqa: E501
+    yield from _releases_what_replays_no_longer_need(cluster=False)
+
+
+@testing.effect
+def test_releases_what_suspended_replays_no_longer_need():
+    """releases empty scopes, superseded instances, and wait sets across suspended replays"""
+    yield from _releases_what_replays_no_longer_need(cluster=True)
+
+
+def _releases_what_replays_no_longer_need(*, cluster: bool) -> Generator[Any, Any]:
     gates = [durable_deferred.make(f"Retention/{name}") for name in ("First", "Second")]
     wf = workflow.make("Retention", payload=W.EMPTY, idempotency_key=lambda _: "one")
     runs = [0]
     first: list[weakref.ref[WorkflowInstanceService]] = []
     first_awaits: list[dict[str, int]] = []
+    execution_scopes: list[CloseableScope | None] = []
 
     def handler(_: Any, __: str):
         @fx.gen
@@ -64,6 +74,7 @@ def test_releases_what_superseded_runs_held(cluster: bool):
             if runs[0] == 1:
                 first.append(weakref.ref(instance))
                 first_awaits.append(instance.awaited_deferreds)
+            execution_scopes.append(instance.scope._parent)
             del instance
             for gate in gates:
                 yield from gate.wait()
@@ -99,6 +110,10 @@ def test_releases_what_superseded_runs_held(cluster: bool):
         assert first[0]() is None
         # Separate: something else, such as a finalizer, may still hold the wait set.
         assert first_awaits[0] == {}
+        # Both runs registered nothing, so they share one scope.
+        execution_scope = execution_scopes[1]
+        assert execution_scope is not None
+        assert execution_scope.finalizer_count == 1
 
         yield from complete(gates[1])
         result = yield from _settle(wf, execution_id, Complete, cluster=cluster)
@@ -217,10 +232,9 @@ def test_a_held_race_settles_after_its_runs_waits_were_cleared():
 
 @pytest.mark.parametrize("cluster", [False, True], ids=["memory", "cluster"])
 @testing.effect
-def test_a_late_registration_on_an_earlier_run_does_not_see_the_final_runs_failure(cluster: bool):
-    """Not an Effect title: a finalizer or compensation registered late through an earlier
-    run's instance sees a success, so the compensation does not run. Effect #10913 lets
-    them see the final run's exit, which waits for 0.8.0."""
+def test_a_late_registration_on_an_earlier_run_sees_the_final_runs_failure(cluster: bool):
+    """(pyfect) Runs that registered nothing share a scope (Effect #10913), so a finalizer or
+    compensation registered late through an earlier run's instance sees the final exit."""
     gate = durable_deferred.make("LateRegistration/Gate")
     wf = workflow.make(
         "LateRegistration",
@@ -267,6 +281,6 @@ def test_a_late_registration_on_an_earlier_run_does_not_see_the_final_runs_failu
             if seen:
                 break
             yield from testing.adjust("1 millis")
-        assert seen == ["Success"]
+        assert seen == ["comp", "Failure"]
 
     yield from program.pipe(fx.provide(wf.to_layer(handler).pipe(fx.layer.provide_merge(engine))))

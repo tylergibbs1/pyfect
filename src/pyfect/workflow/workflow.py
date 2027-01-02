@@ -60,8 +60,9 @@ from pyfect.scope import CloseableScope, Scope, scoped
 from pyfect.tracer import annotate_current_span
 from pyfect.workflow._crypto import make_hash_digest
 from pyfect.workflow._result import Complete, Result, Suspended, is_result
-from pyfect.workflow._run_scope import is_run_abandoned
-from pyfect.workflow._services import WorkflowEngine, WorkflowInstance, WorkflowInstanceService
+from pyfect.workflow._retrying import RetryingExecution
+from pyfect.workflow._run_scope import is_run_abandoned, mark_run_abandoned
+from pyfect.workflow._services import WorkflowEngine, WorkflowInstance
 from pyfect.workflow._suspension import suspend as suspend_run
 from pyfect.workflow._suspension import with_pending_activity, wrap_activity_result
 
@@ -82,7 +83,9 @@ class SuspendOnFailure(Reference[bool], key="effect/workflow/Workflow/SuspendOnF
     execution, to be replayed by ``resume`` (default ``False``). An
     activity that fails inside ``durable_deferred.race_all`` does not hold
     the execution for ``resume``: another branch can still win the race, so
-    the next wake runs the activity again."""
+    the next wake runs the activity again. Inside ``activity.retry`` a failed
+    attempt goes to the retry policy; once the policy is exhausted the
+    execution suspends, and ``resume`` replays the stored failures."""
 
     @classmethod
     def default(cls) -> bool:
@@ -417,12 +420,18 @@ def into_result[A, E, R](
     its ``Result``: ``Suspended`` when it suspended, else ``Complete``. A
     run interrupted from outside (not a workflow interrupt) fails with the
     interruption; with ``CaptureDefects`` off, a defect fails it too. The
-    execution's scope closes once the result is ``Complete``."""
+    execution's scope closes once the result is ``Complete``, and a defect of
+    its finalizers (a compensation, say) is part of the result, as a defect
+    of ``effect`` is."""
     require_effect(effect, "effect")
 
-    def with_instance(instance: WorkflowInstanceService) -> Effect[Result[A, E], Never, R]:
+    def with_context(ctx: Context[Any]) -> Effect[Result[A, E], Never, R]:
+        instance = ctx.get_unsafe(WorkflowInstance)
         capture_defects = instance.workflow.annotations.get_unsafe(CaptureDefects)
-        suspend_on_failure = instance.workflow.annotations.get_unsafe(SuspendOnFailure)
+        suspend_on_failure = (
+            instance.workflow.annotations.get_unsafe(SuspendOnFailure)
+            and ctx.get_unsafe(RetryingExecution) != instance.execution_id
+        )
 
         # Run on a child, so an external interrupt can suspend the workflow.
         # The outer uninterruptible region protects the fork and the
@@ -451,6 +460,8 @@ def into_result[A, E, R](
             filtered: Cause[E] = cause if not reasons else from_reasons(reasons)
             abandoned = instance.abandoned and not instance.interrupted and interrupts_only
             instance.abandoned = abandoned
+            if abandoned:
+                mark_run_abandoned(instance.scope)
             if instance.suspended and interrupts_only and not abandoned:
                 if instance.failed:
                     return succeed(Suspended(cause=instance.cause, failed=True))
@@ -465,22 +476,32 @@ def into_result[A, E, R](
         def on_success(value: A) -> Effect[Result[A, E]]:
             return succeed(Complete(Success(value)))
 
-        def close_scope(ex: Exit[Result[A, E], Never]) -> Effect[None]:
-            scope = instance.scope
-            if isinstance(ex, Failure):
-                return scope.close(ex)
-            if isinstance(ex.value, Complete):
-                return scope.close(ex.value.exit)
-            return succeed(None)
+        def close_without_result(ex: Exit[Result[A, E], Never]) -> Effect[None]:
+            return instance.scope.close(ex) if isinstance(ex, Failure) else succeed(None)
+
+        def close_completed(result: Result[A, E]) -> Effect[Result[A, E]]:
+            if isinstance(result, Suspended):
+                return succeed(result)
+            closed = instance.scope.close(result.exit).as_(result)
+            if not capture_defects:
+                return closed
+
+            def captured(cause: Cause[Never]) -> Effect[Result[A, E]]:
+                ex = result.exit
+                both = ex.cause + cause if isinstance(ex, Failure) else cause
+                return succeed(Complete(Failure(both)))
+
+            return closed.catch_cause_if(lambda cause: cause.has_dies, captured)
 
         return (
             scoped(body)
             .match_cause_effect(on_failure=on_failure, on_success=on_success)
-            .on_exit(close_scope)
+            .on_exit(close_without_result)
+            .flat_map(close_completed)
             .uninterruptible()
         )
 
-    return WorkflowInstance().flat_map(with_instance)
+    return context().flat_map(with_context)
 
 
 # --- the workflow scope and compensation -------------------------------------------------

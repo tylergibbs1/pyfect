@@ -28,6 +28,7 @@ from pyfect.workflow._encoded import (
     make_unsafe,
 )
 from pyfect.workflow._result import Complete, Result, Suspended
+from pyfect.workflow._retrying import RetryingExecution
 from pyfect.workflow._run_scope import RunScope
 from pyfect.workflow._services import (
     WorkflowEngine,
@@ -186,15 +187,13 @@ class _MemoryEngine:
 
     def _start_run(self, state: _Execution) -> Effect[_Run]:
         entry = self.workflows[state.instance.workflow.tag]
-        # Each run gets a fresh scope, so a replay rebuilds its compensations
-        # instead of registering them again.
         execution_scope = state.run_scope()
         # A superseded instance a finalizer retains no longer needs its waits.
         state.instance.awaited_deferreds.clear()
         instance = WorkflowInstanceService.initial(
             state.instance.workflow,
             state.instance.execution_id,
-            scope=execution_scope.fork_unsafe(),
+            scope=execution_scope.for_replay_of(state.instance.scope),
         )
         state.instance = instance
         suspend_on_failure = instance.workflow.annotations.get_unsafe(SuspendOnFailure)
@@ -243,9 +242,10 @@ class _MemoryEngine:
 
         tracked: Effect[Result[Any, Any], Never, Any] = self.deferred_state.track_run(
             instance,
-            into_result(
-                state.execute(state.payload, instance.execution_id).on_exit(on_run_exit)
-            ).pipe(provide_service(WorkflowEngine, self.service)),
+            into_result(state.execute(state.payload, instance.execution_id).on_exit(on_run_exit))
+            # The caller or the child that started or woke this run can be inside a retry.
+            .pipe(provide_service(RetryingExecution, None))
+            .pipe(provide_service(WorkflowEngine, self.service)),
         )
         return (
             tracked.on_exit(lambda ex: finish(_read_run_exit(ex, instance)))

@@ -48,6 +48,11 @@ one at once with a fresh attempt (`activity.CurrentAttempt` counts them from 1),
 `activity.idempotency_key(name)` gives a key, stable across replays, to send to the system
 it calls.
 
+A workflow annotated `workflow.SuspendOnFailure` suspends when it fails instead of finishing
+with the failure, and `resume` runs it again. An activity that fails on its own suspends it at
+once and runs again on `resume`; under `activity.retry` the failure goes to the retries first,
+and once they are used up their stored failures are what `resume` replays.
+
 `activity.retry(schedule=..., name=...)` retries on a [schedule](/docs/schedules), and the
 waits are durable: each is a `durable_clock.sleep`, so a wait over 60 seconds suspends the
 workflow instead of holding it in memory. The time of each attempt is stored, so a replay
@@ -109,7 +114,8 @@ produced. Compensations run in reverse order, after the failure, and like activi
 run at least once: a replay does not add them twice, but a runner that loses the shard
 while they run leaves them to run again on the next owner, so make them safe to repeat
 (refund by the charge's idempotency key, not by amount). Only top-level steps are compensated, not effects inside an activity. In
-`orders.py`, the rejected order is refunded.
+`orders.py`, the rejected order is refunded. A compensation that dies adds its defect to the
+execution's result, next to the failure it was undoing.
 
 `workflow.add_finalizer(f)` runs `f(exit)` when the execution completes, not each time a
 run suspends. Each run that registered it runs it then, as in Effect: a workflow that

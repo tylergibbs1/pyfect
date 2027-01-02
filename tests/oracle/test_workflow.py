@@ -11,13 +11,14 @@ and the body.
 from __future__ import annotations
 
 import functools
-from typing import TypedDict, cast
+from typing import Any, TypedDict, cast
 
 import pyfect as fx
 from pyfect import schema as S
 from pyfect import testing
+from pyfect.cause import Cause, Die, Fail
 from pyfect.crypto import web_crypto
-from pyfect.workflow import activity, workflow
+from pyfect.workflow import Complete, activity, workflow
 from pyfect.workflow.workflow_engine import WorkflowInstance, WorkflowInstanceService
 
 BUDGETS = range(1, 40)
@@ -112,6 +113,64 @@ def test_into_result_runs_handler_cleanup_first_whichever_op_the_run_pauses_at()
     for budget in BUDGETS:
         order = yield from _interrupt_right_after_startup(budget)
         assert order == ["interrupt", "handler-finalizer", "workflow-finalizer"], budget
+
+
+CompensationDefect = workflow.make(
+    "CompensationDefect",
+    payload=S.Struct(Empty),
+    error=S.String,
+    idempotency_key=lambda _: "one",
+)
+
+
+def _defects(cause: Cause[Any]) -> list[object]:
+    return [reason.defect for reason in cause.reasons if isinstance(reason, Die)]
+
+
+def _refused_with(compensation: fx.Effect[Any], wf: workflow.Workflow[Any, Any, str]):
+    """The result of a run that fails with ``"refused"`` after adding ``compensation``."""
+    return (
+        workflow.add_finalizer(lambda _: compensation)
+        .and_then(fx.fail("refused"))
+        .pipe(workflow.into_result)
+        .pipe(fx.provide_service(WorkflowInstance, WorkflowInstanceService.initial(wf, "one")))
+    )
+
+
+@testing.effect
+def test_captures_compensation_defects_in_complete_results_by_default():
+    """Workflow.intoResult / captures compensation defects in Complete results by default"""
+    failed = yield from _refused_with(fx.die("compensation failed"), CompensationDefect)
+    assert isinstance(failed, Complete) and isinstance(failed.exit, fx.Failure)
+    cause = failed.exit.cause
+    assert [reason.error for reason in cause.reasons if isinstance(reason, Fail)] == ["refused"]
+    assert _defects(cause) == ["compensation failed"]
+
+    instance = WorkflowInstanceService.initial(CompensationDefect, "succeeded")
+    succeeded = yield from (
+        workflow.add_finalizer(lambda _: fx.die("compensation failed"))
+        .pipe(workflow.into_result)
+        .pipe(fx.provide_service(WorkflowInstance, instance))
+    )
+    assert isinstance(succeeded, Complete) and isinstance(succeeded.exit, fx.Failure)
+    assert _defects(succeeded.exit.cause) == ["compensation failed"]
+
+
+@testing.effect
+def test_lets_compensation_defects_escape_when_capture_defects_is_disabled():
+    """Workflow.intoResult / lets compensation defects escape when CaptureDefects is disabled"""
+    uncaptured = CompensationDefect.annotate(workflow.CaptureDefects, False)
+    ex = yield from _refused_with(fx.die("compensation failed"), uncaptured).exit()
+    assert isinstance(ex, fx.Failure)
+    assert _defects(ex.cause) == ["compensation failed"]
+
+
+@testing.effect
+def test_propagates_finalizer_interruption_without_producing_a_complete_result():
+    """Workflow.intoResult / propagates finalizer interruption without producing a Complete result"""  # noqa: E501
+    ex = yield from _refused_with(fx.interrupt(), CompensationDefect).exit()
+    assert ex.has_interrupts
+    assert isinstance(ex, fx.Failure) and not ex.cause.has_dies
 
 
 @testing.effect

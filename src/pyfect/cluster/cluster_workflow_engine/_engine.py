@@ -92,6 +92,7 @@ from pyfect.tracer import annotate_current_span, current_span
 from pyfect.workflow._encoded import DeferredState, Encoded, Handler, make_deferred_state
 from pyfect.workflow._encoded import make_unsafe as make_engine_unsafe
 from pyfect.workflow._result import Result, Suspended
+from pyfect.workflow._retrying import RetryingExecution
 from pyfect.workflow._run_scope import RunScope
 from pyfect.workflow._services import (
     WorkflowEngine,
@@ -218,7 +219,7 @@ class _ActivationState:
     workflow_name: str
     execution_id: str
     results: dict[str, Exit[Any, Any]]
-    # Every run forks its scope from here, so runs that suspended keep their
+    # The parent of every run's scope, so runs that suspended keep their
     # resources and durable finalizers until the execution finishes.
     scope: RunScope
     # Opens when this activation retires. Paired with ``idle``, so in-flight
@@ -587,8 +588,6 @@ class ClusterEngine:
         registered ones, and the one in the run's payload, which an older
         caller did not register."""
         own = [] if started_by is None or started_by.get("detached", False) else [started_by]
-        if not self.storage.lists_requests:
-            return succeed(own)
 
         def merge(saved: Sequence[PartialRequestEncoded]) -> list[Parent]:
             parents = [cast("Parent", request["payload"]) for request in saved]
@@ -836,7 +835,7 @@ class ClusterEngine:
                 if group != "default":
                     parent_key["shardGroup"] = group
                 itself = Parent(workflowName=workflow.tag, executionId=execution_id)
-                if self.storage.lists_requests and not _same_parent(parent_key, itself):
+                if not _same_parent(parent_key, itself):
                     registration = ParentPayload(
                         workflowName=parent.workflow.tag,
                         executionId=parent.execution_id,
@@ -1127,15 +1126,15 @@ class _Handlers:
         workflow = self.workflow
         execution_id = self.execution_id
         pending = self.pending
-        if self.current_run is not None:
+        if self.current_run is None:
+            scope = pending.scope.fork_unsafe()
+        else:
+            superseded = self.current_run.instance
             # A superseded instance a finalizer retains no longer needs its waits.
-            self.current_run.instance.awaited_deferreds.clear()
-            self.current_run.instance.completed_deferreds.clear()
-        # Each run gets a fresh scope under the activation's parent, so
-        # replays rebuild compensations while suspended runs keep theirs.
-        instance = WorkflowInstanceService.initial(
-            workflow, execution_id, scope=pending.scope.fork_unsafe()
-        )
+            superseded.awaited_deferreds.clear()
+            superseded.completed_deferreds.clear()
+            scope = pending.scope.for_replay_of(superseded.scope)
+        instance = WorkflowInstanceService.initial(workflow, execution_id, scope=scope)
         current = _CurrentRun(request, instance, {})
         self.current_run = current
         parent = request.payload.parent
@@ -1250,6 +1249,7 @@ class _Handlers:
 
         effect = (
             into_result(entry.activity.execute_encoded.pipe(provide_context(services)))
+            .pipe(provide_service(RetryingExecution, entry.context.get_unsafe(RetryingExecution)))
             .tap(lambda result: sync(lambda: record(result)))
             .catch_cause(on_cause)
             .pipe(provide_service(WorkflowInstance, instance))

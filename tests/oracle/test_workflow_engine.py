@@ -22,9 +22,9 @@ from typing import Any, Never, TypedDict
 import pytest
 
 import pyfect as fx
+from pyfect import schedule, testing
 from pyfect import schema as S
-from pyfect import testing
-from pyfect.cause import Fail
+from pyfect.cause import Die, Fail
 from pyfect.workflow import (
     Complete,
     Suspended,
@@ -1657,3 +1657,208 @@ def test_layer_memory_retains_finalizers_through_an_active_timer_wake():
         assert finalized == [], "timer wake must not finalize the workflow"
 
     yield from fx.gen(program).pipe(_with_engine(TimerWake.to_layer(handler)))
+
+
+@testing.effect
+def test_layer_memory_resumes_a_waiting_parent_when_a_childs_compensation_defects():
+    """WorkflowEngine / layerMemory resumes a waiting parent when a child's compensation defects"""
+    gate = durable_deferred.make("WorkflowEngine/CompensationDefectParent/Gate")
+    Parent = workflow.make(
+        "WorkflowEngine/CompensationDefectParent",
+        payload=EMPTY,
+        error=S.String,
+        idempotency_key=lambda _: "parent",
+    )
+    Child = workflow.make(
+        "WorkflowEngine/CompensationDefectChild",
+        payload=EMPTY,
+        error=S.String,
+        idempotency_key=lambda _: "child",
+    )
+
+    def child(_p: Empty, _id: str):
+        return (
+            gate.wait()
+            .and_then(workflow.add_finalizer(lambda _: fx.die("compensation failed")))
+            .and_then(fx.fail("refused"))
+        )
+
+    def program():
+        parent_id = yield from Parent.execute({}, discard=True)
+        child_id = yield from Child.execution_id({})
+        yield from _poll_until_suspended(Parent, parent_id)
+
+        token = gate.token_from_execution_id(workflow=Child, execution_id=child_id)
+        yield from gate.succeed(token=token, value=None)
+
+        result = yield from Parent.poll(parent_id)
+        for _ in range(1000):
+            if isinstance(result, Complete):
+                break
+            yield from fx.yield_now()
+            result = yield from Parent.poll(parent_id)
+        assert isinstance(result, Complete), "parent must complete"
+        assert isinstance(result.exit, fx.Failure)
+        reasons = result.exit.cause.reasons
+        assert [r.error for r in reasons if isinstance(r, Fail)] == ["refused"]
+        assert [r.defect for r in reasons if isinstance(r, Die)] == ["compensation failed"]
+
+    yield from fx.gen(program).pipe(
+        _with_engine(Parent.to_layer(lambda _p, _id: Child.execute({})), Child.to_layer(child))
+    )
+
+
+class StepFailed(S.TaggedError, identifier="StepFailed"):
+    pass
+
+
+@testing.effect
+def test_layer_memory_retries_a_failing_activity_under_suspend_on_failure():
+    """WorkflowEngine / layerMemory retries a failing activity under SuspendOnFailure"""
+    attempts: list[int] = []
+    wf = workflow.make(
+        "WorkflowEngine/SuspendOnFailureRetry",
+        payload=S.Struct(Id),
+        error=StepFailed,
+        idempotency_key=lambda payload: payload["id"],
+    ).annotate(workflow.SuspendOnFailure, True)
+
+    def execute():
+        attempts.append((yield from activity.CurrentAttempt()))
+        if len(attempts) <= 2:
+            yield from fx.fail(StepFailed())
+
+    def handler(_p: Id, _id: str):
+        step = activity.make(name="step", error=StepFailed, execute=fx.gen(execute))
+        return step.pipe(activity.retry(times=3))
+
+    def program():
+        execution_id = yield from wf.execute({"id": "a"}, discard=True)
+        result = yield from _poll_until_complete(wf, execution_id)
+        assert result == Complete(fx.Success(None))
+        assert attempts == [1, 2, 3]
+
+    yield from fx.gen(program).pipe(_with_engine(wf.to_layer(handler)))
+
+
+@testing.effect
+def test_layer_memory_parks_an_exhausted_activity_retry_and_replays_stored_failures_on_resume():
+    """WorkflowEngine / layerMemory parks an exhausted Activity.retry under SuspendOnFailure and replays stored failures on resume"""  # noqa: E501
+    replayed = yield from fx.Latch.make()
+    runs = 0
+    attempts: list[int] = []
+    wf = workflow.make(
+        "WorkflowEngine/SuspendOnFailureRetryExhausted",
+        payload=S.Struct(Id),
+        error=StepFailed,
+        idempotency_key=lambda payload: payload["id"],
+    ).annotate(workflow.SuspendOnFailure, True)
+
+    def execute():
+        attempts.append((yield from activity.CurrentAttempt()))
+        yield from fx.fail(StepFailed())
+
+    def handler(_p: Id, _id: str):
+        nonlocal runs
+        runs += 1
+        if runs == 2:
+            replayed.open_unsafe()
+        step = activity.make(name="step", error=StepFailed, execute=fx.gen(execute))
+        return step.pipe(activity.retry(times=2))
+
+    def program():
+        execution_id = yield from wf.execute({"id": "a"}, discard=True)
+        suspended = yield from _poll_until_suspended(wf, execution_id)
+        assert suspended.failed
+        assert runs == 1
+        assert attempts == [1, 2, 3]
+
+        yield from wf.resume(execution_id)
+        yield from replayed.wait()
+        again = yield from _poll_until_suspended(wf, execution_id)
+        assert again.failed
+        assert runs == 2
+        assert attempts == [1, 2, 3]
+
+    yield from fx.gen(program).pipe(_with_engine(wf.to_layer(handler)))
+
+
+@testing.effect
+def test_layer_memory_retries_on_a_durable_schedule_under_suspend_on_failure():
+    """(pyfect) a failed attempt goes to ``activity.retry``'s durable schedule too, which is a
+    path of its own."""
+    attempts: list[int] = []
+    wf = workflow.make(
+        "WorkflowEngine/SuspendOnFailureDurableRetry",
+        payload=S.Struct(Id),
+        error=StepFailed,
+        idempotency_key=lambda payload: payload["id"],
+    ).annotate(workflow.SuspendOnFailure, True)
+
+    def execute():
+        attempts.append((yield from activity.CurrentAttempt()))
+        if len(attempts) <= 2:
+            yield from fx.fail(StepFailed())
+
+    def handler(_p: Id, _id: str):
+        step = activity.make(name="step", error=StepFailed, execute=fx.gen(execute))
+        return step.pipe(activity.retry(schedule=schedule.spaced("1 second"), times=3))
+
+    def program():
+        execution_id = yield from wf.execute({"id": "a"}, discard=True)
+        for _ in range(3):
+            yield from _settle_fibers
+            yield from testing.adjust("1 second")
+        result = yield from _poll_until_complete(wf, execution_id)
+        assert result == Complete(fx.Success(None))
+        assert attempts == [1, 2, 3]
+
+    yield from fx.gen(program).pipe(_with_engine(wf.to_layer(handler)))
+
+
+@testing.effect
+def test_layer_memory_isolates_the_retry_region_when_a_child_wakes_its_parent():
+    """WorkflowEngine / layerMemory isolates RetryingExecution when a child started inside Activity.retry wakes its parent"""  # noqa: E501
+    gate = durable_deferred.make("WorkflowEngine/ChildWakeRetryIsolationGate")
+    release_child = yield from fx.Latch.make()
+    second_parent_run = yield from fx.Latch.make()
+    parent_runs = 0
+    Child = workflow.make(
+        "WorkflowEngine/ChildWakeRetryIsolationChild",
+        payload=S.Struct(Id),
+        idempotency_key=lambda payload: payload["id"],
+    )
+    Parent = workflow.make(
+        "WorkflowEngine/ChildWakeRetryIsolationParent",
+        payload=S.Struct(Id),
+        error=S.String,
+        idempotency_key=lambda payload: payload["id"],
+    ).annotate(workflow.SuspendOnFailure, True)
+
+    def child(payload: Id, _id: str):
+        token = gate.token_from_execution_id(workflow=Parent, execution_id=payload["id"])
+        return release_child.wait().and_then(gate.succeed(token=token, value=None))
+
+    def parent(_p: Id, parent_id: str):
+        nonlocal parent_runs
+        parent_runs += 1
+        if parent_runs == 2:
+            second_parent_run.open_unsafe()
+        return (
+            Child.execute({"id": parent_id}, discard=True)
+            .pipe(activity.retry(times=1))
+            .and_then(gate.wait())
+            .and_then(fx.fail("outside-retry"))
+        )
+
+    def program():
+        parent_id = yield from Parent.execute({"id": "a"}, discard=True)
+        parked_on_gate = yield from _poll_until_suspended(Parent, parent_id)
+        assert not parked_on_gate.failed
+
+        yield from release_child.open()
+        yield from second_parent_run.wait()
+        parked_on_failure = yield from _poll_until_suspended(Parent, parent_id)
+        assert parked_on_failure.failed
+
+    yield from fx.gen(program).pipe(_with_engine(Child.to_layer(child), Parent.to_layer(parent)))
