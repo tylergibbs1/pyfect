@@ -35,6 +35,7 @@ _ROOT = Path(__file__).parent.parent
 
 # How long the input stays open: from before the writer has run to well after it is waiting.
 _OPEN_FOR = [*range(12), 50]
+_ENDS: list[mcp_server.OnStdinEnd] = ["drain", "interrupt"]
 
 
 class _Greeter(RpcGroup):
@@ -80,12 +81,16 @@ def _input(lines: tuple[bytes, ...] = ()) -> Any:
     return stdin, written, stdio.layer_test(stdin=stream.from_queue(stdin), stdout=output)
 
 
-def _run_stdio() -> Any:
-    return mcp_server.run_stdio(name="s", version="1", protocols=_PROTOCOLS)
+def _run_stdio(on_stdin_end: mcp_server.OnStdinEnd) -> Any:
+    return mcp_server.run_stdio(
+        name="s", version="1", protocols=_PROTOCOLS, on_stdin_end=on_stdin_end
+    )
 
 
-def _layer_stdio() -> Any:
-    return mcp_server.layer_stdio(name="s", version="1", protocols=_PROTOCOLS)
+def _layer_stdio(on_stdin_end: mcp_server.OnStdinEnd) -> Any:
+    return mcp_server.layer_stdio(
+        name="s", version="1", protocols=_PROTOCOLS, on_stdin_end=on_stdin_end
+    )
 
 
 def _forked(effect: Any) -> fx.Effect[Any]:
@@ -115,23 +120,27 @@ def _interrupted(ended: exit_.Exit[Any, Any]) -> bool:
     return interrupted and default_teardown(ended) == 0
 
 
+@pytest.mark.parametrize("on_stdin_end", _ENDS)
 @pytest.mark.parametrize("open_for", _OPEN_FOR)
 @testing.effect
-def test_run_stdio_succeeds_whenever_its_input_ends(open_for: int):
+def test_run_stdio_succeeds_whenever_its_input_ends(
+    open_for: int, on_stdin_end: mcp_server.OnStdinEnd
+):
     stdin, _, io = _input()
     server = yield from mcp_server.make()
-    served = _run_stdio().pipe(fx.provide_service(mcp_server.McpServer, server))
+    served = _run_stdio(on_stdin_end).pipe(fx.provide_service(mcp_server.McpServer, server))
     fiber = yield from _forked(served.pipe(fx.provide(io)))
     yield from _yields(open_for)
     yield from stdin.end()
     assert exit_.is_success((yield from _exit_soon(fiber)))
 
 
+@pytest.mark.parametrize("on_stdin_end", _ENDS)
 @testing.effect
-def test_run_stdio_writes_its_answers_before_it_returns():
+def test_run_stdio_writes_its_answers_before_it_returns(on_stdin_end: mcp_server.OnStdinEnd):
     stdin, written, io = _input((_PING,))
     server = yield from mcp_server.make()
-    served = _run_stdio().pipe(fx.provide_service(mcp_server.McpServer, server))
+    served = _run_stdio(on_stdin_end).pipe(fx.provide_service(mcp_server.McpServer, server))
     fiber = yield from _forked(served.pipe(fx.provide(io)))
     yield from _yields(50)
     yield from stdin.end()
@@ -148,7 +157,7 @@ def test_run_stdio_drops_an_unterminated_last_line():
     unterminated = json.dumps({"jsonrpc": "2.0", "id": 3, "method": "ping"}).encode()
     stdin, written, io = _input((_PING, crlf, unterminated))
     server = yield from mcp_server.make()
-    served = _run_stdio().pipe(fx.provide_service(mcp_server.McpServer, server))
+    served = _run_stdio("drain").pipe(fx.provide_service(mcp_server.McpServer, server))
     fiber = yield from _forked(served.pipe(fx.provide(io)))
     yield from _yields(50)
     yield from stdin.end()
@@ -156,11 +165,14 @@ def test_run_stdio_drops_an_unterminated_last_line():
     assert [json.loads(line)["id"] for line in "".join(written).splitlines()] == [1, 2]
 
 
+@pytest.mark.parametrize("on_stdin_end", _ENDS)
 @pytest.mark.parametrize("open_for", _OPEN_FOR)
 @testing.effect
-def test_launching_mcp_layer_stdio_is_interrupted_when_its_input_ends(open_for: int):
+def test_launching_mcp_layer_stdio_is_interrupted_when_its_input_ends(
+    open_for: int, on_stdin_end: mcp_server.OnStdinEnd
+):
     stdin, _, io = _input()
-    server = _layer_stdio().pipe(layer.provide(io))
+    server = _layer_stdio(on_stdin_end).pipe(layer.provide(io))
     fiber = yield from _forked(server.launch())
     yield from _yields(open_for)
     yield from stdin.end()
@@ -172,7 +184,7 @@ def test_launching_mcp_layer_stdio_below_a_toolkit_is_interrupted_when_its_input
     """The shape ``mcp_server``'s docs give. Under ``layer.merge`` the layer builds on a fiber of
     its own that has finished by then, so nothing ends, in Effect as well (run under Node)."""
     stdin, _, io = _input()
-    server = _layer_stdio()
+    server = _layer_stdio("drain")
     served = _APP.pipe(layer.provide_merge(server)).pipe(layer.provide(io))
     fiber = yield from _forked(served.launch())
     yield from _yields(5)
@@ -187,7 +199,7 @@ def test_a_program_in_the_scope_of_mcp_layer_stdio_is_interrupted_when_its_input
 
     @fx.gen
     def program():
-        yield from _layer_stdio().pipe(layer.provide(io)).build()
+        yield from _layer_stdio("drain").pipe(layer.provide(io)).build()
         yield from finish.wait()
 
     fiber = yield from _forked(fx.scoped(program))
@@ -203,7 +215,7 @@ def test_a_program_that_finishes_in_the_scope_of_mcp_layer_stdio_keeps_its_resul
 
     @fx.gen
     def program():
-        yield from _layer_stdio().pipe(layer.provide(io)).build()
+        yield from _layer_stdio("drain").pipe(layer.provide(io)).build()
         yield from _yields(5)
         return "finished"
 
@@ -229,6 +241,21 @@ fx.run_main(
     mcp_server.layer_stdio(name="s", version="1", protocols=(mcp_protocol.v2025_11_25,))
     .pipe(layer.provide(stdio.layer))
     .launch()
+)
+"""
+_INTERRUPTING_PROGRAM = """
+import pyfect as fx
+from pyfect import stdio
+from pyfect.ai import mcp_protocol, mcp_server
+fx.run_main(
+    mcp_server.run_stdio(
+        name="s",
+        version="1",
+        protocols=(mcp_protocol.v2025_11_25,),
+        on_stdin_end="interrupt",
+    )
+    .pipe(fx.provide(mcp_server.layer))
+    .pipe(fx.provide(stdio.layer))
 )
 """
 _EXAMPLE = str(_ROOT / "examples" / "mcp_server.py")
@@ -286,6 +313,13 @@ def test_a_real_run_stdio_process_exits_0_when_its_input_closes(
 ):
     """The backstop for what the tests above can't reach: real stdin on a real thread."""
     assert _exit_code(_EXAMPLE, then_close=then_close) == 0
+
+
+@pytest.mark.parametrize("then_close", _MODES)
+def test_a_real_run_stdio_process_that_interrupts_exits_0_when_its_input_closes(
+    then_close: Callable[[subprocess.Popen[str]], None],
+):
+    assert _exit_code("-c", _INTERRUPTING_PROGRAM, then_close=then_close) == 0
 
 
 @pytest.mark.parametrize("then_close", _MODES)

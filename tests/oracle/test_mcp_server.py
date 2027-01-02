@@ -417,21 +417,6 @@ def test_should_interrupt_active_tool_handlers_when_stdin_ends_with_on_stdin_end
 
 
 @testing.effect
-def test_run_stdio_returns_when_stdin_ends_with_on_stdin_end_interrupt():
-    """Not an Effect title: the session ends by itself once its output has gone out. It ended
-    as interrupted, so ``run_main`` exited 130."""
-    output: list[str] = []
-    session = M.run_stdio(
-        name="s", version="1", protocols=[P.v2025_06_18], on_stdin_end="interrupt"
-    ).pipe(fx.provide(M.layer))
-    stdin = stream.make(_line(_INITIALIZE_2025_06_18))
-    write = _output_to(lambda chunk: fx.sync(lambda: output.append(chunk)))
-    exit = yield from session.pipe(fx.provide(stdio.layer_test(stdin=stdin, stdout=write))).exit()
-    assert exit == fx.Success(None)
-    assert [m["id"] for m in _written(output)] == [1]
-
-
-@testing.effect
 def test_should_finalize_interrupted_tool_handlers_without_replying_when_interrupted():
     """McpServer / stdio / should finalize interrupted tool handlers without replying when the server is interrupted"""  # noqa: E501
     stdin = Queue[bytes, Done]()
