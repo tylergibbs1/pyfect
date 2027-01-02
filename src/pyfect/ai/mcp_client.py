@@ -346,8 +346,8 @@ class McpClientService:
         timeout: DurationInput | None = None,
     ) -> Effect[Any, McpClientError, Any]:
         """Call ``tool``. With ``schema``, its ``structuredContent`` decoded
-        (a tool error then fails with ``ToolError``); else the whole result.
-        Unbounded unless given a ``timeout``."""
+        (a tool error then fails with ``ToolError``); else the whole result. No
+        result is structured on 2025-03-26. Unbounded unless given a ``timeout``."""
         params: JsonObject = {"name": tool["name"]}
         if arguments is not None:
             params["arguments"] = dict(arguments)
