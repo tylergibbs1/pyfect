@@ -92,7 +92,8 @@ class _BackendEnded(Exception):
 class FakePg:
     """``on_parse(name, sql)`` and ``on_close(name)`` may end the session at a ``Parse`` or at
     the ``Close`` of a prepared statement. ``on_cancel()`` runs when a cancel request comes, on
-    a thread of its own."""
+    a thread of its own. ``ready_after`` is how many seconds after a ``Sync`` its
+    ``ReadyForQuery`` leaves, as from a server far away."""
 
     def __init__(
         self,
@@ -101,16 +102,20 @@ class FakePg:
         on_parse: Callable[[str, str], Ended | None] = lambda name, sql: None,
         on_close: Callable[[str], Ended | None] = lambda name: None,
         on_cancel: Callable[[], None] = lambda: None,
+        ready_after: float = 0.0,
     ) -> None:
         self._answer = answer
         self._on_parse = on_parse
         self._on_close = on_close
         self._on_cancel = on_cancel
+        self._ready_after = ready_after
         self._stack = contextlib.ExitStack()
         self._sessions: list[socket.socket] = []
         self.client_closed = threading.Event()
         """Set once a session's socket has closed, which the server never does first unless
         its reply ``hangs_up``."""
+        self.received: list[str] = []
+        """The tags of the messages the sessions sent, all of them once ``client_closed``."""
         self.port = 0
 
     @property
@@ -134,7 +139,8 @@ class FakePg:
             return
         self._sessions.append(conn)
         try:
-            _Session(conn, self._answer, self._on_parse, self._on_close).run()
+            session = _Session(conn, self._answer, self._on_parse, self._on_close)
+            session.run(self.received, self._ready_after)
         except _BackendEnded:
             while conn.recv(65536):
                 pass
@@ -182,14 +188,16 @@ class _Session:
         self._in_transaction = False
         self._out = b""
 
-    def run(self) -> None:
+    def run(self, received: list[str], ready_after: float) -> None:
         while True:
             tag = _read(self._conn, 1)
             body = _read(self._conn, struct.unpack("!I", _read(self._conn, 4))[0] - 4)
+            received.append(tag.decode())
             if tag == b"X":
                 return
             if tag == b"S":
                 self._skipping = False
+                time.sleep(ready_after)
                 self._out += message("Z", b"T" if self._in_transaction else b"I")
                 self._flush()
             elif tag == b"H":

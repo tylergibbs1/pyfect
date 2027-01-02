@@ -147,12 +147,34 @@ def _reading_errors_at_once[A](pgconn: PGconn, encoding: str, running: PQGen[A])
         raise
 
 
+class _Pipeline(psycopg.AsyncPipeline):
+    """A pipeline whose last message is always a ``Sync``. psycopg's own sends a
+    ``Flush`` after it if the answer is not there yet, and PostgreSQL, which starts
+    ``idle_in_transaction_session_timeout`` as it answers a ``Sync``, stops it at the next
+    message: an open transaction would be left without it."""
+
+    def _exit_gen(self) -> PQGen[None]:
+        try:
+            self._enqueue_sync()
+            yield from self._communicate_gen()
+        finally:
+            yield from self._fetch_gen(flush=False)
+
+
 class _Connection(psycopg.AsyncConnection[Any]):
-    """A connection that remembers its statements' result formats."""
+    """A connection that remembers its statements' result formats, and whose
+    pipelines are ``_Pipeline``s."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.result_formats = _records.ResultFormats()
+
+    @contextlib.asynccontextmanager
+    async def pipeline(self) -> AsyncGenerator[psycopg.AsyncPipeline]:
+        if self._pipeline is None:
+            self._pipeline = _Pipeline(self)
+        async with super().pipeline() as pipeline:
+            yield pipeline
 
 
 class _ExtendedCursor(AsyncRawCursor[Any]):
