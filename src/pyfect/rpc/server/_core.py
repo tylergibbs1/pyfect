@@ -44,6 +44,7 @@ from pyfect.rpc._rpc import (
     wrap_options,
 )
 from pyfect.rpc._rpc import unwrap as unwrap_handler
+from pyfect.rpc._tracing import RpcSpans
 from pyfect.rpc.group import HandlersFor, RpcGroup
 from pyfect.rpc.message import (
     Ack,
@@ -160,6 +161,7 @@ class RpcServer:
         "_semaphore",
         "_services",
         "_shutdown",
+        "_spans",
         "_track",
     )
 
@@ -176,6 +178,7 @@ class RpcServer:
         self._group = group
         self._on_from_server = on_from_server
         self._options = options
+        self._spans = RpcSpans(group.annotations, options.span_prefix, options.span_attributes)
         self._services = services
         self._track = track
         self._semaphore = semaphore
@@ -405,17 +408,17 @@ class RpcServer:
     ) -> Effect[Any, Any, Any]:
         """``effect`` in the request's server span: a child of the client's
         span, linked to the span the request was written in."""
-        options = self._options
-        prefix = options.span_prefix
-        name = request.tag if prefix is None else f"{prefix}.{request.tag}"
-        attributes: dict[str, object] = {"rpc.system.name": "effect_rpc", "rpc.method": request.tag}
-        attributes.update(options.span_attributes)
-        span_options: SpanOptions = {"kind": "server", "attributes": attributes}
+        span_options: SpanOptions = {
+            "kind": "server",
+            "attributes": self._spans.attributes(request.tag),
+        }
         if parent is not None:
             span_options["parent"] = parent
-        if not options.disable_span_propagation and writer_span is not None:
+        if not self._options.disable_span_propagation and writer_span is not None:
             span_options["links"] = [SpanLink(writer_span)]
-        return effect.with_span(name, capture_stack_trace=False, **span_options)
+        return effect.with_span(
+            self._spans.name(request.tag), capture_stack_trace=False, **span_options
+        )
 
     def _stream_effect(
         self,

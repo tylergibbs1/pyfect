@@ -49,6 +49,7 @@ from pyfect.effect import context, die, gen, succeed
 from pyfect.layer import Layer
 from pyfect.rpc._rpc import AnyRpc, ClientErrors, HandlerEntry, RpcRequest, handler_tag
 from pyfect.rpc._tags import Tags_contra, check_listed_tags
+from pyfect.rpc._tracing import GroupTracing, GroupTracingService
 from pyfect.rpc.group import RpcGroup
 from pyfect.schedule import Schedule
 from pyfect.scope import Scope
@@ -111,8 +112,12 @@ class Entity(ClientErrors[ClusterClientError], Generic[Tags_contra]):
                 attributes[name] = annotated
         cls.rpcs = {rpc.tag: rpc for rpc in attributes.values()}
         check_listed_tags(cls, Entity, cls.rpcs)
-        cls.protocol = builtins.type(
+        protocol: builtins.type[RpcGroup] = builtins.type(
             f"{cls.__name__}Protocol", (RpcGroup,), {rpc.tag: rpc for rpc in attributes.values()}
+        )
+        cls.protocol = protocol.annotate(
+            GroupTracing,
+            GroupTracingService(cls.type, {"effect.cluster.entity.type": cls.type}),
         )
 
     # --- annotations --------------------------------------------------------------------

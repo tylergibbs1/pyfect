@@ -5,8 +5,9 @@ the cluster: a singleton schedules the first run, and each run is a
 persisted message to an entity, delivered at its instant, that schedules
 the next. With ``calculate_next_run_from_previous`` every run goes to one
 executor entity, so runs never overlap and missed runs are caught up in
-order. A run reads its instant from ``CurrentScheduledTime`` and its
-schedule from ``CronSchedule``, which also annotates the entity."""
+order. A run that fails is logged and not tried again. A run reads its
+instant from ``CurrentScheduledTime`` and its schedule from
+``CronSchedule``, which also annotates the entity."""
 
 from __future__ import annotations
 
@@ -36,15 +37,14 @@ from pyfect.cron import next as cron_next
 from pyfect.date_time import format_iso, now
 from pyfect.duration import Duration, from_input_unsafe
 from pyfect.duration import Input as DurationInput
-from pyfect.effect import fail_cause, gen, provide_service, void
-from pyfect.exit import Exit, Failure, Success
+from pyfect.effect import gen, provide_service, void
 from pyfect.layer import Layer
 from pyfect.logger import log_warning
 from pyfect.rpc import make as make_rpc
 from pyfect.schedule import exponential, min, spaced
 from pyfect.schema import Boolean, Class, DateTimeUtc, Union, field
 from pyfect.schema._undefined import Undefined
-from pyfect.scope import Scope
+from pyfect.scope import Scope, scoped
 
 
 class CurrentScheduledTime(Tag[datetime], key="effect/cluster/ClusterCron/CurrentScheduledTime"):
@@ -129,10 +129,14 @@ def make(
 
     The next run is due at the cron's next instant after now, or, with
     ``calculate_next_run_from_previous``, after the previous run's instant:
-    then one executor entity runs every instant in order, and a failed run
-    is retried in place, holding back later runs. A run older than
-    ``skip_if_older_than`` (one day by default) is skipped. A failure of
-    ``execute`` is logged as a warning; the next run is scheduled anyway."""
+    then one executor entity runs every instant in order. A run older than
+    ``skip_if_older_than`` (one day by default) is skipped.
+
+    Each run has a scope and a fiber of its own, so its resources are
+    released and its child fibers stopped before the next run is scheduled.
+    A run that fails or dies is logged as a warning and not tried again, and
+    the next run is scheduled as usual. To retry a failure, use ``retry``
+    inside ``execute`` with a policy that stops."""
     require_effect(execute, "execute")
     from_previous = calculate_next_run_from_previous
     cron_schedule = CronScheduleService(
@@ -200,8 +204,15 @@ def make(
         def check(at: datetime) -> Effect[None, Any, Any]:
             if date_time < at - cron_schedule.skip_if_older_than.to_timedelta():
                 return void
-            return execute.pipe(provide_service(CurrentScheduledTime, date_time)).pipe(
+            job = execute.pipe(provide_service(CurrentScheduledTime, date_time)).pipe(
                 provide_service(CronSchedule, cron_schedule)
+            )
+            # The run gets its own fiber and scope, so its child fibers stop and
+            # its finalizers see its exit before the next run is scheduled.
+            return scoped(
+                job.fork(uninterruptible="inherit").flat_map(
+                    lambda fiber: fiber.join().on_interrupt(fiber.interrupt())
+                )
             )
 
         return now().flat_map(check).or_die()
@@ -219,23 +230,17 @@ def make(
                 return schedule(date_time)
             processed_run[0] = True
 
-            def after(exit: Exit[None, Never]) -> Effect[None, Never, Any]:
-                warn = log_warning(exit.cause) if isinstance(exit, Failure) else void
-                following = (
-                    schedule(next_run(date_time))
-                    if from_previous
-                    else now().flat_map(lambda at: schedule(next_run(at)))
-                )
-                return warn.flat_map(lambda _: following)
+            def schedule_following(_: object) -> Effect[None, Never, Any]:
+                if from_previous:
+                    return schedule(next_run(date_time))
+                return now().flat_map(lambda at: schedule(next_run(at)))
 
             return (
                 run_execute(date_time)
-                .match_cause_effect(
-                    on_failure=lambda cause: after(Failure(cause)).flat_map(
-                        lambda _: fail_cause(cause)
-                    ),
-                    on_success=lambda _: after(Success(None)),
-                )
+                .tap_cause(log_warning)
+                # Interrupted runs are left for the entity manager to replay.
+                .catch_cause_if(lambda cause: not cause.has_interrupts, lambda _: void)
+                .on_exit_primitive(schedule_following, interruptible=True)
                 .annotate_logs(
                     {
                         "module": "effect/cluster/ClusterCron",

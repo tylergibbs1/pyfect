@@ -42,7 +42,10 @@ from `CurrentRunnerAddress`. `to_layer` takes the handlers directly, `to_layer_e
 effect that builds them, and `to_layer_queue` gives a mailbox to read messages from instead,
 answered through a `Replier`; work on a request piped through
 `replier.with_parent_span(request)` runs under the request's parent span, usually its RPC
-server span, and is left unchanged when the request is not traced.
+server span, and is left unchanged when the request is not traced. A call's client and server
+spans are both named `<entity type>/<RPC tag>` (`Counter/Increment`), which is also their
+`rpc.method`, and carry `effect.cluster.entity.type`; the server's has the id too, as
+`effect.cluster.entity.id`.
 `entity.make_test_client` calls an entity's handlers without a cluster, for unit tests. It
 reads `ShardingConfig` to place each entity id on a shard, so provide
 `sharding_config.layer()`, as Effect's `makeTestClient` needs it too.
@@ -234,7 +237,9 @@ across the whole cluster: each run is a persisted message delivered at its insta
 schedules the next one, so a run is not lost while runners come and go. The job reads its
 instant from `CurrentScheduledTime`. With `calculate_next_run_from_previous=True` one entity
 runs the instants in order and catches up on missed ones; runs older than
-`skip_if_older_than` (a day) are skipped. `CronSchedule` holds the job's cron and these two
+`skip_if_older_than` (a day) are skipped. A run that fails or dies is logged and not tried
+again, and the next run is scheduled as usual: to retry a failure, use `retry` inside
+`execute` with a policy that stops. `CronSchedule` holds the job's cron and these two
 settings: `execute` can read it, and it annotates the job's entity, so a tool listing
 registered entities finds it with `entity.annotations.get_option(CronSchedule)`.
 

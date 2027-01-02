@@ -67,6 +67,7 @@ from pyfect.logger import LogLevel
 from pyfect.queue import Queue
 from pyfect.rpc import make as make_rpc
 from pyfect.scope import scoped
+from pyfect.tracer import NativeSpan, SpanRequest, Tracer
 
 from . import _cluster_entities as entities
 from ._cluster_entities import (
@@ -1350,6 +1351,68 @@ def test_does_not_busy_poll_storage_at_the_cap():
         assert len(reads) - before <= 1
 
     yield from body.pipe(fx.provide(capped(transform, max_resident_entities=1)))
+
+
+# --- tracing ---------------------------------------------------------------------------------
+
+
+class SharedRpcs:
+    get = make_rpc("get", success=S.String)
+
+
+class Cart(Entity, type="Cart"):
+    get = SharedRpcs.get
+
+
+class Order(Entity, type="Order"):
+    get = SharedRpcs.get
+
+
+@testing.effect
+def test_qualifies_client_and_server_rpc_spans_with_the_entity_type():
+    """qualifies client and server RPC spans with the entity type"""
+    spans: list[NativeSpan] = []
+
+    def span(request: SpanRequest) -> NativeSpan:
+        made = NativeSpan(request)
+        spans.append(made)
+        return made
+
+    layer = fx.layer.merge(
+        Cart.to_layer(
+            Cart.handlers().handle(Cart.get)(lambda _: fx.succeed("cart")),
+            span_attributes={
+                "effect.cluster.entity.type": "Order",
+                "effect.cluster.entity.id": "wrong-id",
+            },
+        ),
+        Order.to_layer(Order.handlers().handle(Order.get)(lambda _: fx.succeed("order"))),
+    ).pipe(fx.layer.provide_merge(unregistered()))
+
+    @fx.gen
+    def body():
+        yield from testing.adjust("1 millis")
+        assert (yield from (yield from Cart.client())("cart-1").get()) == "cart"
+        assert (yield from (yield from Order.client())("order-1").get()) == "order"
+
+    yield from body.pipe(fx.provide(layer)).with_tracer(Tracer(span))
+    observed = [
+        (
+            span.kind,
+            span.name,
+            span.attributes.get("rpc.method"),
+            span.attributes.get("effect.cluster.entity.type"),
+            span.attributes.get("effect.cluster.entity.id"),
+        )
+        for span in spans
+        if span.attributes.get("rpc.system.name") == "effect_rpc"
+    ]
+    assert observed == [
+        ("client", "Cart/get", "Cart/get", "Cart", None),
+        ("server", "Cart/get", "Cart/get", "Cart", "cart-1"),
+        ("client", "Order/get", "Order/get", "Order", None),
+        ("server", "Order/get", "Order/get", "Order", "order-1"),
+    ]
 
 
 # --- context ---------------------------------------------------------------------------------

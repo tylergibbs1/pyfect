@@ -8,6 +8,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Never, cast
 
+import pytest
+
 import pyfect as fx
 from pyfect import testing
 from pyfect.cluster import (
@@ -37,7 +39,7 @@ from pyfect.date_time import format_iso, now
 from pyfect.duration import days, hours, millis
 from pyfect.rpc import make as make_rpc
 from pyfect.schema import Class, DateTimeUtc, field
-from pyfect.scope import scoped
+from pyfect.scope import add_finalizer, scoped
 
 EVERY_SECOND = parse_unsafe("* * * * * *", "UTC")
 
@@ -317,30 +319,41 @@ def test_catches_up_in_order_with_calculate_next_run_from_previous_after_a_resta
     yield from body.pipe(fx.provide(message_storage.memory_driver_layer))
 
 
+@pytest.mark.parametrize("calculate_next_run_from_previous", [False, True])
 @testing.effect
-def test_retries_a_failed_run_with_calculate_next_run_from_previous_before_later_instants():
-    """retries a failed run with calculateNextRunFromPrevious before later instants
-
-    Effect #10972 (4.1.7) replaced this title: a failed run is no longer retried. That waits
-    for 0.8.0, so this pins what 0.7.x does."""
+def test_runs_a_failed_instant_once_and_moves_on_to_the_next(
+    calculate_next_run_from_previous: bool,
+):
+    """runs a failed instant once and moves on to the next (calculateNextRunFromPrevious: %s)"""
     attempts: list[str] = []
+    events: list[str] = []
+
+    def record(event: str) -> fx.Effect[None]:
+        return fx.sync(lambda: events.append(event))
 
     @fx.gen
     def execute():
         attempts.append(format_iso((yield from cluster_cron.CurrentScheduledTime())))
-        if len(attempts) == 1:
-            return (yield from fx.fail("boom"))
+        yield from add_finalizer(
+            lambda ex: record("Failure" if isinstance(ex, fx.Failure) else "Success")
+        )
+        yield from fx.never.on_interrupt(record("child interrupted")).fork(start_immediately=True)
+        yield from fx.fail("boom")
 
     cron = cluster_cron.make(
-        name="test", cron=EVERY_SECOND, calculate_next_run_from_previous=True, execute=execute
+        name="test",
+        cron=EVERY_SECOND,
+        calculate_next_run_from_previous=calculate_next_run_from_previous,
+        execute=execute,
     )
 
     @fx.gen
     def body():
         yield from deploy(cron, 3500)
-        assert len(attempts) > 2
-        assert attempts[1] == attempts[0]
-        assert attempts == sorted(attempts)
+        assert len(attempts) > 1
+        assert attempts == sorted(set(attempts))
+        # Child fibers stop before the run's resources are released.
+        assert events == ["child interrupted", "Failure"] * len(attempts)
 
     yield from body.pipe(fx.provide(message_storage.memory_driver_layer))
 

@@ -235,7 +235,6 @@ class Clients:
                 entity.protocol,
                 lambda sent: clients._on_from_client(entity, cores, sent),
                 ClientOptions(
-                    span_prefix=f"{entity.type}.client",
                     disable_tracing=not entity.annotations.get(ClientTracingEnabled),
                     supports_ack=True,
                     generate_request_id=state.snowflakes.next_unsafe,

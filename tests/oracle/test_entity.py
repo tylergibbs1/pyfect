@@ -287,8 +287,6 @@ def test_replies_to_a_streaming_rpc_with_a_dequeue():
 
 
 # --- Effect 4.2.1: replier.with_parent_span ------------------------------------------------
-# Effect 4.2.1 names entity server spans ``Type/Rpc`` (#11375), a rename that waits for 0.8.0;
-# these find the server span by its kind and RPC name instead.
 
 
 def _captured() -> tuple[list[NativeSpan], Tracer]:
@@ -303,7 +301,7 @@ def _captured() -> tuple[list[NativeSpan], Tracer]:
 
 
 def _find(spans: list[NativeSpan], name: str, kind: str | None = None) -> NativeSpan:
-    found = [s for s in spans if name in s.name and (kind is None or s.kind == kind)]
+    found = [s for s in spans if name == s.name and (kind is None or s.kind == kind)]
     assert found, f"no span {name!r} among {[s.name for s in spans]}"
     return found[0]
 
@@ -363,8 +361,10 @@ def test_runs_mailbox_work_under_the_request_server_span_via_replier_with_parent
         assert results == [1]
 
     yield from body.pipe(fx.provide(test_sharding_config)).with_tracer(tracer)
-    assert _parent_id(_find(spans, "check stock")) == _find(spans, "AddItem", "server").span_id
-    assert _parent_id(_find(spans, "emit chunk")) == _find(spans, "Watch", "server").span_id
+    add_item = _find(spans, "UnaryEntity/AddItem", "server")
+    assert _parent_id(_find(spans, "check stock")) == add_item.span_id
+    watch = _find(spans, "StreamEntity/Watch", "server")
+    assert _parent_id(_find(spans, "emit chunk")) == watch.span_id
 
 
 @testing.effect

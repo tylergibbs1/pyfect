@@ -404,11 +404,9 @@ class _Activation:
                     core.entity.protocol,
                     on_from_server,
                     ServerOptions(
-                        span_prefix=core.entity.type,
                         span_attributes={
                             **options.span_attributes,
-                            "entity.type": core.entity.type,
-                            "entity.id": address.entity_id,
+                            "effect.cluster.entity.id": address.entity_id,
                         },
                         concurrency=options.concurrency,
                         disable_fatal_defects=options.disable_fatal_defects,

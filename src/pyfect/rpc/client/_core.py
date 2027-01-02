@@ -29,6 +29,7 @@ from pyfect.http.headers import Headers, from_input
 from pyfect.queue import Queue
 from pyfect.rpc._methods import CallOptions, StreamMethod, UnaryMethod
 from pyfect.rpc._rpc import AnyRpc, traced_on
+from pyfect.rpc._tracing import RpcSpans
 from pyfect.rpc.group import RpcGroup
 from pyfect.rpc.message import (
     Ack,
@@ -132,27 +133,21 @@ type _Entry = _EffectEntry | _QueueEntry
 class ClientCore:
     """The state of a client: the requests waiting for responses."""
 
-    __slots__ = ("_entries", "_is_shutdown", "_options", "_send", "_services")
+    __slots__ = ("_entries", "_is_shutdown", "_options", "_send", "_services", "_spans")
 
-    def __init__(self, send: SendFn, options: ClientOptions, services: Context[Any]) -> None:
+    def __init__(
+        self, group: type[RpcGroup], send: SendFn, options: ClientOptions, services: Context[Any]
+    ) -> None:
         self._send = send
         self._options = options
         self._services = services
+        self._spans = RpcSpans(group.annotations, options.span_prefix, options.span_attributes)
         self._entries = PeerKeyDict[RequestId, _Entry]()
         self._is_shutdown = False
 
     def _next_id(self) -> RequestId:
         generate = self._options.generate_request_id
         return next(_request_ids) if generate is None else generate()
-
-    def _span_name(self, rpc: AnyRpc) -> str:
-        prefix = self._options.span_prefix
-        return rpc.tag if prefix is None else f"{prefix}.{rpc.tag}"
-
-    def _span_attributes(self, rpc: AnyRpc) -> dict[str, object]:
-        attributes: dict[str, object] = {"rpc.system.name": "effect_rpc", "rpc.method": rpc.tag}
-        attributes.update(self._options.span_attributes)
-        return attributes
 
     # --- shutdown -----------------------------------------------------------------------
 
@@ -251,10 +246,10 @@ class ClientCore:
         from pyfect.tracer import use_span
 
         return use_span(
-            self._span_name(rpc),
+            self._spans.name(rpc.tag),
             lambda span: self._effect_request(rpc, payload, call, span),
             kind="client",
-            attributes=self._span_attributes(rpc),
+            attributes=self._spans.attributes(rpc.tag),
         )
 
     def _effect_request(
@@ -361,7 +356,9 @@ class ClientCore:
             span = None
             if self._creates_span(rpc):
                 span = yield from make_span_scoped(
-                    self._span_name(rpc), kind="client", attributes=self._span_attributes(rpc)
+                    self._spans.name(rpc.tag),
+                    kind="client",
+                    attributes=self._spans.attributes(rpc.tag),
                 )
             fiber = _current_fiber()
             id = self._next_id()
@@ -469,7 +466,7 @@ def make_no_serialization[G: RpcGroup](
     def make():
         services = yield from context()
         scope = yield from Scope()
-        core = ClientCore(on_from_client, options or ClientOptions(), services)
+        core = ClientCore(group, on_from_client, options or ClientOptions(), services)
         yield from scope.add_finalizer(lambda _: core.close())
         client = group()
         client._rpc_methods = core.methods(group)
