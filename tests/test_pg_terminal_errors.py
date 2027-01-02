@@ -73,6 +73,7 @@ def test_fails_the_query_and_closes_the_socket_without_waiting_for_the_server(
 _DOOMED = "SELECT 'doomed'"
 
 _STATEMENTS: dict[str, Callable[[PgConnection], fx.Effect[Any, SqlError]]] = {
+    "rows": lambda connection: connection.query(_DOOMED),
     "values": lambda connection: connection.query_values(_DOOMED),
     "text values": lambda connection: connection.query_text_values(_DOOMED),
     "batch": lambda connection: connection.batch(
@@ -92,6 +93,25 @@ def test_every_way_to_run_a_statement_fails_at_once(
         _assert_ended((yield from run(connection).flip()))
         assert server.client_closed.wait(5)
         assert connection.is_dead
+
+
+@pytest.mark.parametrize("run", _STATEMENTS.values(), ids=_STATEMENTS.keys())
+@pytest.mark.parametrize("fails", [False, True], ids=["succeeds", "fails"])
+@testing.live
+def test_every_way_to_run_a_statement_ends_with_a_sync(
+    run: Callable[[PgConnection], fx.Effect[Any, SqlError]], fails: bool
+):
+    """PostgreSQL starts ``idle_in_transaction_session_timeout`` as it answers a ``Sync`` and
+    stops it at whatever message comes next, so one sent after the last ``Sync`` would leave an
+    idle transaction open for good."""
+    refused = Then(_REFUSED, 0)
+    with FakePg(
+        lambda sql: refused if fails and "doomed" in sql else respond(sql), ready_after=0.05
+    ) as server:
+        ran = yield from fx.scoped(_connect(server).flat_map(run)).exit()
+        assert isinstance(ran, fx.Failure) is fails
+        assert server.client_closed.wait(5)
+        assert "".join(server.received).removesuffix("X").endswith("S"), server.received
 
 
 @pytest.mark.parametrize("named", [False, True], ids=["describing", "preparing"])
@@ -169,6 +189,21 @@ def test_a_refused_statement_whose_ready_for_query_comes_late_leaves_the_session
         assert not connection.is_dead
         assert (yield from connection.query("SELECT 1")).rows == [{"value": "1"}]
         assert server.connections == 1
+
+
+@testing.live
+def test_a_batch_refused_before_all_of_it_is_sent_leaves_the_session_usable():
+    """PostgreSQL skips whatever follows an error up to a ``Sync``, and the batch stops before
+    its own: without one, the session's next statement would be skipped as well."""
+    rest = 1000
+    statements = [BatchStatement(_DOOMED), *[BatchStatement("SELECT 2")] * rest]
+    refused = Then(_REFUSED, 0)
+    with FakePg(lambda sql: refused if "doomed" in sql else respond(sql)) as server:
+        connection = yield from _connect(server)
+        failure = yield from connection.batch(statements).flip()
+        assert getattr(failure.reason.cause, "sqlstate", None) == "42P01"
+        assert (yield from connection.query("SELECT 1")).rows == [{"value": "1"}]
+        assert server.received.count("E") < rest
 
 
 @testing.live
