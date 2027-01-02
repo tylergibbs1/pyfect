@@ -271,12 +271,12 @@ class TransactionOptions:
     - ``acquire_connection(restore)``: the connection of an outermost
       transaction; it runs masked, so wrap the wait in ``restore``. Its
       scope closes with the transaction.
-    - ``begin(conn, statement)``: start one (``statement`` is the
-      ``BeginTransaction`` provided, if any)
-    - ``interruptible_begin``: an interrupt ends ``begin``, even before it
-      starts, and ``rollback`` runs. Only for a driver whose interrupted
-      statement returns once the connection can run another one or is
-      closed, with a ``rollback`` that takes both
+    - ``begin(conn, statement, restore)``: start one (``statement`` is the
+      ``BeginTransaction`` provided, if any). It runs masked too. Wrap it in
+      ``restore`` for an interrupt to end it, after which ``rollback`` runs:
+      only for a driver whose interrupted statement returns once the
+      connection can run another one or is closed, with a ``rollback`` that
+      takes both
     - ``savepoint`` / ``rollback_savepoint`` / ``release_savepoint``:
       nested levels (``release_savepoint`` is optional)
     - ``commit``, ``rollback``; ``on_commit_failure`` cleans up the
@@ -286,14 +286,13 @@ class TransactionOptions:
     transaction_service: type[TransactionConnection]
     span_attributes: tuple[tuple[str, object], ...]
     acquire_connection: Callable[[Restore], Effect[Connection, SqlError, Scope]]
-    begin: Callable[[Connection, str | None], Effect[None, SqlError]]
+    begin: Callable[[Connection, str | None, Restore], Effect[None, SqlError]]
     savepoint: LevelControl
     commit: Control
     rollback: Control
     rollback_savepoint: LevelControl
     release_savepoint: LevelControl | None = None
     on_commit_failure: Control | None = None
-    interruptible_begin: bool = False
 
 
 def _entering(
@@ -453,12 +452,9 @@ class WithTransaction:
     def _begin(
         self, conn: Connection, statement: str | None, restore: Restore, span: Span
     ) -> Effect[None, SqlError]:
-        opts = self._options
-        begin = opts.begin(conn, statement)
-        if not opts.interruptible_begin:
-            return self._control("BEGIN", begin, span)
-        # The server may have begun the transaction all the same.
-        return self._control("BEGIN", restore(begin), span).on_interrupt(
+        begin = self._options.begin(conn, statement, restore)
+        # Interrupted, the server may have begun the transaction all the same.
+        return self._control("BEGIN", begin, span).on_interrupt(
             _Suspend(lambda: self._rollback(conn, span))
         )
 

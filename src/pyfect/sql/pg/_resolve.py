@@ -40,6 +40,13 @@ class ResolvedConfig:
     connect_timeout: Duration
     host: str
     port: int
+    is_socket: bool
+    """``host`` is a Unix socket's directory."""
+
+    @property
+    def database(self) -> str:
+        """The database connected to: PostgreSQL's default is the user's name."""
+        return self.params.get("dbname") or self.params["user"]
 
 
 class _Invalid(Exception):
@@ -250,7 +257,9 @@ def _resolve(config: PgConnectionConfig) -> ResolvedConfig:
         if config.connect_timeout is not None
         else url.connect_timeout or _DEFAULT_TIMEOUT
     )
-    return ResolvedConfig(resolved, password, timeout, host, port)
+    return ResolvedConfig(
+        resolved, password, timeout, host, port, is_socket=config.path is not None
+    )
 
 
 def resolve_password(password: Password | None) -> Effect[str | None]:

@@ -35,6 +35,7 @@ from pyfect.scope import CloseableScope, Scope, add_finalizer, fork_in
 from pyfect.semaphore import Semaphore
 from pyfect.sql._loop import call
 from pyfect.sql.error import SqlError, UnknownError
+from pyfect.sql.pg._connect_span import traced_connect
 from pyfect.sql.pg._resolve import ResolvedConfig, resolve, resolve_password
 from pyfect.sql.pg._session import (
     Field,
@@ -47,6 +48,7 @@ from pyfect.sql.pg._session import (
 )
 from pyfect.sql.pg.config import PgConnectionConfig
 from pyfect.sql.pg.error import catch, connection_error, validate_channel_name
+from pyfect.tracer._model import ExternalSpan
 
 if TYPE_CHECKING:
     from pyfect.stream import Stream
@@ -250,7 +252,15 @@ class PgConnection:
     @property
     def is_dead(self) -> bool:
         """Whether the session has failed for good (or was closed)."""
-        return self._shared.dead_with is not None or self._shared.session.closed
+        return self.dead_error is not None
+
+    @property
+    def dead_error(self) -> SqlError | None:
+        """The error a dead session's statements fail with."""
+        shared = self._shared
+        if shared.dead_with is None and shared.session.closed:
+            return _catch_query(shared.session.closed_error())
+        return shared.dead_with
 
     @property
     def needs_retire(self) -> bool:
@@ -692,9 +702,23 @@ def _open(config: PgConnectionConfig, resolved: ResolvedConfig) -> Effect[PgConn
 def make(config: PgConnectionConfig) -> Effect[PgConnection, SqlError, Scope]:
     """Connect and authenticate one session; it closes with the scope.
     Resolving the password, connecting and authenticating are bounded by
-    ``connect_timeout``."""
+    ``connect_timeout``.
 
-    def opened(resolved: ResolvedConfig) -> Effect[PgConnection, SqlError, Scope]:
+    The attempt runs in a ``sql.connect`` client span, a child of the
+    caller's; a failed one has ``error.type`` (``"timeout"``, ``"refused"``,
+    ``"auth"`` or ``"other"``)."""
+    return _connect(config, root_span=False).map(lambda opened: opened[0])
+
+
+def _connect(
+    config: PgConnectionConfig, *, root_span: bool
+) -> Effect[tuple[PgConnection, ExternalSpan | None], SqlError, Scope]:
+    """``make``, and the attempt's span, if it has one, to link to; with
+    ``root_span`` the span has no parent."""
+
+    def opened(
+        resolved: ResolvedConfig,
+    ) -> Effect[tuple[PgConnection, ExternalSpan | None], SqlError, Scope]:
         def body(restore: Restore) -> Effect[PgConnection, SqlError, Scope]:
             connected: Effect[PgConnection, SqlError] = restore(_open(config, resolved))
             return connected.flat_map(
@@ -702,9 +726,11 @@ def make(config: PgConnectionConfig) -> Effect[PgConnection, SqlError, Scope]:
             )
 
         def timed_out() -> Effect[Never, SqlError]:
-            return fail(connection_error("PgConnection: Connection timed out", "connect"))
+            cause = TimeoutError("Connection timed out")
+            return fail(connection_error("PgConnection: Connection timed out", "connect", cause))
 
-        return uninterruptible_mask(body).timeout_or_else(resolved.connect_timeout, timed_out)
+        attempt = uninterruptible_mask(body).timeout_or_else(resolved.connect_timeout, timed_out)
+        return traced_connect(attempt, resolved, root=root_span)
 
     return resolve(config).flat_map(opened)
 

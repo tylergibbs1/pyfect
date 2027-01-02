@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any, Never, Unpack, cast
 
-from pyfect._core import Effect
+from pyfect._core import Effect, Restore
 from pyfect._effect_args import require_effect
 from pyfect.config import Config, ConfigError, unwrap
 from pyfect.context import Context, Tag
@@ -50,14 +50,16 @@ _CONNECT_TIMEOUT = "5 seconds"
 _SET_TRANSACTION = re.compile(r"\s*SET\s+TRANSACTION\b", re.IGNORECASE)
 
 
-def _begin(conn: Connection, statement: str | None) -> Effect[None, SqlError]:
-    # SET TRANSACTION without SESSION or GLOBAL applies to the next
-    # transaction, so it must directly precede its BEGIN.
+def _begin(conn: Connection, statement: str | None, restore: Restore) -> Effect[None, SqlError]:
+    # Interruptible: an interrupted statement is killed, or its connection
+    # closed, before the interrupt completes.
     begin = conn.execute_unprepared("BEGIN", (), None).as_void()
     if statement is None:
-        return begin
+        return restore(begin)
     run = conn.execute_unprepared(statement, (), None).as_void()
-    return run.and_then(begin) if _SET_TRANSACTION.match(statement) else run
+    # SET TRANSACTION without SESSION or GLOBAL applies to the next
+    # transaction, so it must directly precede its BEGIN.
+    return restore(run.and_then(begin) if _SET_TRANSACTION.match(statement) else run)
 
 
 def _roll_back(conn: Connection) -> Effect[None, SqlError]:
@@ -218,13 +220,8 @@ def make(config: MysqlClientConfig) -> Effect[MysqlClientService, SqlError, Scop
             borrower=borrow,
             transaction_acquirer=acquirer,
             begin=_begin,
-            # An interrupted statement is killed, or its connection closed,
-            # before the interrupt completes.
-            interruptible_begin=True,
             rollback=_roll_back,
             is_transaction=_is_transaction,
-            # A closed connection's statements fail with its own error.
-            reject_ended_transactions=False,
             release_savepoint=lambda name: f"RELEASE SAVEPOINT {name}",
             compiler=make_compiler(config.transform_query_names),
             span_attributes=_span_attributes(config),

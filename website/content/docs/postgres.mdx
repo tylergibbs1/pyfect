@@ -121,11 +121,18 @@ driver's error in the reason's `cause`: psycopg's `cause.diag.constraint_name` a
 `cause.sqlstate`. A session that PostgreSQL ended for `idle_in_transaction_session_timeout`
 (`25P03`) is a `ConnectionError`, which is retryable.
 
-Each statement's span records `db.namespace`, `server.address` and `server.port` from the
-config's `database` (else `username`, else `postgres`), `host` (else `localhost`) and `port`
-(else 5432), as Effect's driver does. They are not read from `url`, so a client configured by
-URL alone reports the defaults; give `database` and `host` as well, or set the attributes you
-want with `span_attributes`, which replace the driver's own attributes of the same name.
+Each statement's span records `db.namespace`, `server.address` and `server.port`: the
+database, host and port the client connects to, from `url` or the config's own fields. Without a
+database it is the user's name, as for PostgreSQL. `span_attributes` replaces the driver's own
+attributes of the same name.
+
+Each attempt to open a session has a `sql.connect` client span of its own, with the same
+attributes (no address for a Unix socket). A failed one has `error.type`: `timeout`, `refused`,
+`auth` or `other`; the server's message stays out of the span, as it can quote the connection's
+settings. A pool connects on its own, so its attempts are root spans. With
+`SpanPropagationEnabled`, a statement that waited for a new session gets a `db.connect` child
+span for the time it waited, which links to the attempt. A pool opens a session without a
+`sql.connect` span while only statements with tracing disabled wait for one.
 
 ## Batches and text values
 

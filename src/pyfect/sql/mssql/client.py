@@ -272,7 +272,7 @@ def make(config: MssqlClientConfig) -> Effect[MssqlClientService, SqlError, Scop
                 transaction_service=service,
                 span_attributes=tuple(span_attributes),
                 acquire_connection=lambda restore: restore(acquirer),
-                begin=lambda conn, _statement: mssql(conn).begin,
+                begin=lambda conn, _statement, _restore: mssql(conn).begin,
                 savepoint=lambda conn, depth: mssql(conn).savepoint(f"effect_sql_{depth}"),
                 commit=lambda conn: mssql(conn).commit,
                 rollback=lambda conn: mssql(conn).rollback(),

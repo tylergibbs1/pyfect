@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING, Any, Never, Protocol, Self, TypedDict, cast, o
 
 from pyfect._core import Effect, _Succeed, _WithFiber
 from pyfect._effect_args import require_effect
+from pyfect._primitives import Restore
 from pyfect.context import Tag
+from pyfect.effect import fail
 from pyfect.errors import Done
 from pyfect.queue import Dequeue
 from pyfect.reactivity import Keys, Reactivity, ReactivityService
@@ -250,13 +252,11 @@ def make(
     transaction_service: type[TransactionConnection] | None = None,
     prepare_transaction_controls: bool = False,
     begin_transaction: str = "BEGIN",
-    begin: Callable[[Connection, str | None], Effect[None, SqlError]] | None = None,
-    interruptible_begin: bool = False,
+    begin: Callable[[Connection, str | None, Restore], Effect[None, SqlError]] | None = None,
     rollback: str | Callable[[Connection], Effect[None, SqlError]] = "ROLLBACK",
     commit: str | Callable[[Connection], Effect[None, SqlError]] = "COMMIT",
     on_commit_failure: Callable[[Connection], Effect[None, SqlError]] | None = None,
-    is_transaction: Callable[[Connection], bool] | None = None,
-    reject_ended_transactions: bool = True,
+    is_transaction: Callable[[Connection], bool | SqlError] | None = None,
     savepoint: Callable[[str], str] = lambda name: f"SAVEPOINT {name}",
     release_savepoint: Callable[[str], str] | None = None,
     rollback_savepoint: Callable[[str], str] = lambda name: f"ROLLBACK TO SAVEPOINT {name}",
@@ -271,21 +271,22 @@ def make(
     - ``prepare_transaction_controls``: run ``BEGIN``, ``COMMIT`` and
       ``SAVEPOINT`` prepared (off by default: several databases refuse);
       rollbacks and savepoint releases always run unprepared
-    - ``begin(conn, statement)``: starts an outermost transaction, given
-      the ``BeginTransaction`` provided, if any, in place of
+    - ``begin(conn, statement, restore)``: starts an outermost transaction,
+      given the ``BeginTransaction`` provided, if any, in place of
       ``begin_transaction``, for databases that need more than one
-      statement to start one
-    - ``interruptible_begin``: an interrupt (a timeout, say) ends a begin the
-      server has not answered, and ``rollback`` runs. Only for a driver whose
-      interrupted statement returns once the connection can run another one
-      or is closed, with ``is_transaction`` false for a closed one
+      statement to start one. It runs masked: wrap it in ``restore`` to let
+      an interrupt (a timeout, say) end a begin the server has not answered,
+      after which ``rollback`` runs. Only do so when an interrupted statement
+      returns once the connection can run another one or is closed, which
+      ``is_transaction`` then reports
     - ``rollback``: its SQL, or an effect rolling back on the connection
     - ``commit``: its SQL, or an effect committing on the connection;
       ``on_commit_failure`` cleans up when it fails
-    - ``is_transaction``: whether a transaction is open; when it says no,
-      rollbacks and savepoint releases are skipped and, with
-      ``reject_ended_transactions`` (the default), the transaction's
-      statements and savepoints fail instead of running outside it
+    - ``is_transaction``: ``True`` while a transaction is open, else
+      ``False`` or the error that ended it, such as a lost connection.
+      Rollbacks and savepoint releases are then skipped, and the
+      transaction's statements and savepoints fail with that error, or a
+      generic one, instead of running outside it
     - ``savepoint`` / ``release_savepoint`` / ``rollback_savepoint``: SQL
       for a savepoint name (``effect_sql_<depth>``)
     """
@@ -299,20 +300,28 @@ def make(
             return conn.execute(sql, (), None).as_void()
         return unprepared(conn, sql)
 
-    def has_ended(conn: Connection) -> bool:
-        return is_transaction is not None and not is_transaction(conn)
+    def ended_by_database(conn: Connection) -> Effect[Never, SqlError] | None:
+        """The failure of a transaction the database ended itself (SQLite's
+        ``INSERT OR ROLLBACK``, a lost connection): a statement would run
+        outside it."""
+        state = is_transaction is None or is_transaction(conn)
+        if isinstance(state, SqlError):
+            return fail(state)
+        return None if state else _transaction_ended()
 
     def cleanup(conn: Connection, sql: str) -> Effect[None, SqlError]:
         # Always unprepared, so a prepared statement the backend has dropped
         # cannot stop a rollback or a savepoint release.
-        return _Succeed(None) if has_ended(conn) else unprepared(conn, sql)
+        return unprepared(conn, sql) if ended_by_database(conn) is None else _Succeed(None)
 
     def roll_back(conn: Connection) -> Effect[None, SqlError]:
         if isinstance(rollback, str):
             return cleanup(conn, rollback)
-        return _Succeed(None) if has_ended(conn) else rollback(conn)
+        return rollback(conn) if ended_by_database(conn) is None else _Succeed(None)
 
-    def default_begin(conn: Connection, statement: str | None) -> Effect[None, SqlError]:
+    def default_begin(
+        conn: Connection, statement: str | None, _restore: Restore
+    ) -> Effect[None, SqlError]:
         # Unlike the client's own, a provided statement isn't fixed, so it
         # isn't prepared.
         if statement is None:
@@ -322,13 +331,8 @@ def make(
     def name(depth: int) -> str:
         return f"effect_sql_{depth}"
 
-    def ended_by_database(conn: Connection) -> bool:
-        return reject_ended_transactions and has_ended(conn)
-
     def open_connection(conn: Connection) -> Effect[Connection, SqlError]:
-        # The database may have ended the transaction itself (SQLite's
-        # ``INSERT OR ROLLBACK``): a statement would then run outside it.
-        return _transaction_ended() if ended_by_database(conn) else _Succeed(conn)
+        return ended_by_database(conn) or _Succeed(conn)
 
     def connection_of(level: TransactionLevel) -> Effect[Connection, SqlError]:
         # Effect's transaction lifetime is checked first: once it ended, the
@@ -337,9 +341,7 @@ def make(
 
     def begin_savepoint(conn: Connection, depth: int) -> Effect[None, SqlError]:
         # In SQLite, SAVEPOINT outside a transaction starts a new one.
-        if ended_by_database(conn):
-            return _transaction_ended()
-        return control(conn, savepoint(name(depth)))
+        return ended_by_database(conn) or control(conn, savepoint(name(depth)))
 
     release = release_savepoint
     tx_acquirer = transaction_acquirer or acquirer
@@ -349,7 +351,6 @@ def make(
             span_attributes=tuple(span_attributes),
             acquire_connection=lambda restore: restore(tx_acquirer),
             begin=default_begin if begin is None else begin,
-            interruptible_begin=interruptible_begin,
             savepoint=begin_savepoint,
             release_savepoint=None
             if release is None

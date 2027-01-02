@@ -73,7 +73,7 @@ def _make_harness(
     span_attributes: tuple[tuple[str, object], ...] = (),
     acquire: fx.Effect[None] | None = None,
     during_begin: fx.Effect[None] | None = None,
-    interruptible_begin: bool = False,
+    restore_begin: bool = False,
     during_rollback_savepoint: fx.Effect[None] | None = None,
     begin: SqlError | None = None,
     commit: Callable[[], fx.Effect[None, SqlError]] | None = None,
@@ -90,12 +90,15 @@ def _make_harness(
     def record(name: str) -> fx.Effect[None]:
         return fx.sync(lambda: calls.append(name))
 
-    def do_begin(_conn: Connection, statement: str | None) -> fx.Effect[None, SqlError]:
+    def do_begin(
+        _conn: Connection, statement: str | None, restore: fx.Restore
+    ) -> fx.Effect[None, SqlError]:
         def after(_: object) -> fx.Effect[None, SqlError]:
             if begin is not None:
                 return fx.fail(begin)
             state["active"] = True
-            return during_begin or fx.void
+            during = during_begin or fx.void
+            return restore(during) if restore_begin else during
 
         return record("begin" if statement is None else f"begin({statement})").flat_map(after)
 
@@ -153,7 +156,6 @@ def _make_harness(
             span_attributes=span_attributes,
             acquire_connection=acquire_connection,
             begin=do_begin,
-            interruptible_begin=interruptible_begin,
             savepoint=do_savepoint,
             commit=do_commit,
             on_commit_failure=None
@@ -225,9 +227,10 @@ class _Client:
 def _make_client(
     *,
     acquire: fx.Effect[None, Any, fx.Scope] | None = None,
-    begin: Callable[[Connection, str | None], fx.Effect[None, SqlError]] | None = None,
+    begin: Callable[[Connection, str | None, fx.Restore], fx.Effect[None, SqlError]] | None = None,
     borrow: bool = False,
     commit: fx.Effect[None, SqlError] | None = None,
+    is_transaction: Callable[[Connection], bool | SqlError] | None = None,
     prepare_transaction_controls: bool = False,
     release: fx.Effect[None] | None = None,
     release_savepoint: bool = False,
@@ -256,6 +259,7 @@ def _make_client(
         compiler=st.make_compiler_sqlite(),
         prepare_transaction_controls=prepare_transaction_controls,
         begin=begin,
+        is_transaction=is_transaction,
         release_savepoint=(lambda name: f"RELEASE SAVEPOINT {name}") if release_savepoint else None,
         borrower=borrower if borrow else None,
         commit="COMMIT" if commit is None else recorded_commit,
@@ -308,6 +312,32 @@ def test_interrupts_a_queued_transaction_before_the_connection_is_released():
         "interruption must complete while the holder still owns the connection"
     )
     assert client.calls == ["BEGIN", "COMMIT", "release", "BEGIN", "reused", "COMMIT", "release"]
+
+
+@pytest.mark.parametrize("driver_error", [True, False])
+@testing.effect
+def test_fails_statements_and_nested_transactions_after_the_database_ends_the_transaction(
+    driver_error: bool,
+):
+    """fails statements and nested transactions after the database ends the transaction
+    (driver error: %s) (Effect main, #11994)"""
+    lost = _sql_error("connection lost")
+    ended: list[bool | SqlError] = []
+    client = yield from _make_client(is_transaction=lambda _: ended[0] if ended else True)
+    sql = client.sql
+
+    def body():
+        ended.append(lost if driver_error else False)
+        statement = yield from sql("SELECT 'statement'").flip()
+        nested = yield from sql.with_transaction(sql("SELECT 'nested'")).flip()
+        return statement, nested
+
+    for error in (yield from sql.with_transaction(fx.gen(body))):
+        if driver_error:
+            assert error is lost
+        else:
+            _assert_ended(error)
+    assert client.calls == ["BEGIN", "COMMIT", "release"]
 
 
 @pytest.mark.parametrize("borrow", [False, True], ids=["borrow: false", "borrow: true"])
@@ -427,7 +457,9 @@ def test_leaves_the_connection_alone_for_savepoints_that_outlive_their_outer_tra
 def test_starts_top_level_transactions_with_the_drivers_begin_given_the_begin_transaction_statement():  # noqa: E501
     """starts top-level transactions with the driver's begin, given the BeginTransaction statement"""  # noqa: E501
 
-    def begin(conn: Connection, statement: str | None) -> fx.Effect[None, SqlError]:
+    def begin(
+        conn: Connection, statement: str | None, _restore: fx.Restore
+    ) -> fx.Effect[None, SqlError]:
         name = "undefined" if statement is None else statement
         return conn.execute_unprepared(f"begin({name})", (), None).as_void()
 
@@ -576,14 +608,12 @@ def test_propagates_a_failed_begin_as_a_typed_error_without_rolling_back():
     assert harness.calls == ["acquireConnection", "begin", "closeConnection"]
 
 
-@pytest.mark.parametrize("interruptible", [True, False])
+@pytest.mark.parametrize("restore_begin", [True, False])
 @testing.effect
-def test_interrupts_an_in_flight_begin_only_when_it_is_interruptible(interruptible: bool):
-    """interrupts an in-flight BEGIN only when begin uses restore (%s)
-
-    Adapted: a driver sets ``interruptible_begin`` where Effect's ``begin`` takes ``restore``."""
+def test_interrupts_an_in_flight_begin_only_when_begin_uses_restore(restore_begin: bool):
+    """interrupts an in-flight BEGIN only when begin uses restore (%s)"""
     answer = fx.Deferred[None]()
-    harness = _make_harness(interruptible_begin=interruptible, during_begin=answer.wait())
+    harness = _make_harness(restore_begin=restore_begin, during_begin=answer.wait())
     calls = harness.calls
     fiber = yield from harness.with_transaction(fx.sync(lambda: calls.append("body"))).fork(
         start_immediately=True
@@ -594,7 +624,7 @@ def test_interrupts_an_in_flight_begin_only_when_it_is_interruptible(interruptib
     yield from answer.succeed(None)
 
     ex = yield from fiber.await_exit()
-    assert released_before_answer == interruptible
+    assert released_before_answer == restore_begin
     assert isinstance(ex, fx.Failure)
     assert ex.cause.has_interrupts_only
     assert calls == ["acquireConnection", "begin", "rollback", "closeConnection"]

@@ -8,16 +8,23 @@ checkout skips (and replaces) a session that died, outlived its
 ``connection_ttl``, or had a cancel PostgreSQL did not confirm. Every
 checkout is exclusive.
 
+Each attempt to open a session runs in a ``sql.connect`` client span of its
+own (``connection.make``) with no parent, unless it starts while only
+checkouts with tracing disabled wait for a session. A checkout that arrives
+later does not change that. Sessions opened at startup or to refill the pool
+follow the tracing setting the pool was made with.
+
 With ``SpanPropagationEnabled`` (and span timing), a statement that waited
 for a new session gets a ``db.connect`` child span covering the part of
-the connect it waited for, with ``db.client.connection.connect_time_ms``.
+the connect it waited for, with ``db.client.connection.connect_time_ms``
+and a link to the attempt's span.
 """
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, Never
+from typing import Any, Literal, Never
 
 from pyfect._core import Effect, _Succeed, _Suspend, _WithFiber
 from pyfect._fiber import Fiber
@@ -32,11 +39,10 @@ from pyfect.pool import Pool, PoolStats
 from pyfect.scope import CloseableScope, Scope, add_finalizer, scoped
 from pyfect.sql.error import SqlError
 from pyfect.sql.pg.config import PgPoolConfig
-from pyfect.sql.pg.connection import PgConnection
-from pyfect.sql.pg.connection import make as make_connection
+from pyfect.sql.pg.connection import PgConnection, _connect
 from pyfect.sql.pg.error import connection_error
 from pyfect.sql.statement import SpanPropagationEnabled
-from pyfect.tracer._model import ExternalSpan, SpanRequest
+from pyfect.tracer._model import ExternalSpan, SpanLink, SpanRequest
 from pyfect.tracer._refs import ParentSpan, TracerEnabled, TracerTimingEnabled
 
 _VOID: Effect[None] = _Succeed(None)
@@ -55,21 +61,24 @@ class PgPoolService:
       removes it)
     """
 
-    __slots__ = ("_check_out", "_hand_out", "_pool", "_slow_use", "config")
+    __slots__ = ("_borrowers", "_check_out", "_connects", "_pool", "_slow_use", "config")
 
     def __init__(
         self,
         config: PgPoolConfig,
         pool: Pool[PgConnection, SqlError],
+        *,
         check_out: Effect[PgConnection, SqlError, Scope],
         slow_use: Callable[[], bool],
-        hand_out: Callable[[PgConnection], Effect[PgConnection]],
+        connects: _Connects,
+        borrowers: _Borrowers,
     ) -> None:
         self.config = config
         self._pool = pool
         self._check_out = check_out
         self._slow_use = slow_use
-        self._hand_out = hand_out
+        self._connects = connects
+        self._borrowers = borrowers
 
     @property
     def get(self) -> Effect[PgConnection, SqlError, Scope]:
@@ -97,7 +106,14 @@ class PgPoolService:
         def body() -> Effect[A, E | SqlError, R]:
             if self._slow_use():
                 return scoped(self._check_out.flat_map(f))
-            return self._pool.use(lambda connection: self._hand_out(connection).flat_map(f))
+            return self._borrowers.waiting("any", borrowing)
+
+        def borrowing(leave: Callable[[], None]) -> Effect[A, E | SqlError, R]:
+            def lent(connection: PgConnection) -> Effect[A, E, R]:
+                leave()
+                return self._connects.hand_out(connection).flat_map(f)
+
+            return self._pool.use(lent)
 
         return _Suspend(body)
 
@@ -145,26 +161,75 @@ def _with_timeout[A](
     return uninterruptible_mask(body)
 
 
+class _Borrowers:
+    """The checkouts waiting for a session, by whether tracing is enabled for
+    them. A count may include a checkout that no longer waits, but never
+    misses a traced one that does, so no traced one loses its span."""
+
+    __slots__ = ("_traced", "_untraced")
+
+    def __init__(self) -> None:
+        self._traced: set[object] = set()
+        self._untraced: set[object] = set()
+
+    @property
+    def all_untraced(self) -> bool:
+        """Whether someone waits, and nobody who waits is traced."""
+        return bool(self._untraced) and not self._traced
+
+    def waiting[A, E, R](
+        self,
+        which: Literal["traced", "untraced", "any"],
+        borrowing: Callable[[Callable[[], None]], Effect[A, E, R]],
+    ) -> Effect[A, E, R]:
+        """``borrowing(leave)``, counted as waiting until it ends or calls
+        ``leave``, if its fiber is one of ``which``."""
+
+        def body(fiber: Fiber[Any, Any]) -> Effect[A, E, R]:
+            traced = fiber.get_ref(TracerEnabled)
+            if which != "any" and (which == "traced") is not traced:
+                return borrowing(lambda: None)
+            counted = self._traced if traced else self._untraced
+            borrower = object()
+
+            def leave() -> None:
+                counted.discard(borrower)
+
+            def masked(restore: Restore) -> Effect[A, E, R]:
+                counted.add(borrower)
+                return restore(borrowing(leave)).ensuring(sync(leave))
+
+            return uninterruptible_mask(masked)
+
+        return _WithFiber(body)
+
+
 class _Connects:
     """When each session's connect started and ended (on the pool's clock),
-    until its first checkout reports it. The pool connects on its own
-    fiber, where a span would have no statement parent."""
+    and its span, until the session's first checkout reports it. The pool
+    connects on its own fiber, where a span would have no statement
+    parent."""
 
     __slots__ = ("_clock", "_opened")
 
     def __init__(self, clock: ClockService) -> None:
         self._clock = clock
-        self._opened: dict[PgConnection, tuple[int, int]] = {}
+        self._opened: dict[PgConnection, tuple[int, int, ExternalSpan | None]] = {}
 
-    def timed[E](self, connect: Effect[PgConnection, E, Scope]) -> Effect[PgConnection, E, Scope]:
+    def timed[E](
+        self, connect: Effect[tuple[PgConnection, ExternalSpan | None], E, Scope]
+    ) -> Effect[PgConnection, E, Scope]:
         """``connect``, recording its times until the session's first
         checkout or its close, whichever comes first (Effect's WeakMap)."""
 
         def body() -> Effect[PgConnection, E, Scope]:
             start = self._clock.now_nanos_unsafe()
 
-            def opened(connection: PgConnection) -> Effect[PgConnection, Never, Scope]:
-                self._opened[connection] = (start, self._clock.now_nanos_unsafe())
+            def opened(
+                made: tuple[PgConnection, ExternalSpan | None],
+            ) -> Effect[PgConnection, Never, Scope]:
+                connection, span = made
+                self._opened[connection] = (start, self._clock.now_nanos_unsafe(), span)
 
                 def forget(_: object) -> Effect[None]:
                     return sync(lambda: self._opened.pop(connection, None)).as_(None)
@@ -181,7 +246,7 @@ class _Connects:
         return _WithFiber(lambda fiber: self._report(fiber, connection).as_(connection))
 
     def _report(self, fiber: Fiber[Any, Any], connection: PgConnection) -> Effect[None]:
-        start, end = self._opened.pop(connection)
+        start, end, attempt = self._opened.pop(connection)
         statement = fiber.get_ref(ParentSpan)
         # Without span timing the statement span has no start time.
         if (
@@ -200,7 +265,7 @@ class _Connects:
                 name="db.connect",
                 parent=statement,
                 annotations=Context.empty(),
-                links=[],
+                links=[] if attempt is None else [SpanLink(attempt)],
                 start_time=max(start, waited_from),
                 kind="client",
                 root=False,
@@ -221,18 +286,18 @@ def make(config: PgPoolConfig) -> Effect[PgPoolService, SqlError, Scope]:
 def _check_out(
     pool: Pool[PgConnection, SqlError],
     expired: Callable[[PgConnection, float], bool],
-    connects: _Connects,
+    borrowers: _Borrowers,
 ) -> Effect[PgConnection, SqlError, Scope]:
     def checked(connection: PgConnection) -> Effect[PgConnection, SqlError, Scope]:
         def at(now: float) -> Effect[PgConnection, SqlError, Scope]:
             if expired(connection, now):
-                again = _Suspend(lambda: _check_out(pool, expired, connects))
+                again = _Suspend(lambda: _check_out(pool, expired, borrowers))
                 return pool.invalidate(connection).and_then(again)
             return succeed(connection)
 
         return monotonic().flat_map(at)
 
-    return pool.get().flat_map(checked).flat_map(connects.hand_out)
+    return borrowers.waiting("traced", lambda _: pool.get()).flat_map(checked)
 
 
 def _make(config: PgPoolConfig, connects: _Connects) -> Effect[PgPoolService, SqlError, Scope]:
@@ -241,6 +306,11 @@ def _make(config: PgPoolConfig, connects: _Connects) -> Effect[PgPoolService, Sq
     opened_at: dict[PgConnection, float] = {}
     checked_out: set[PgConnection] = set()
     holder: list[Pool[PgConnection, SqlError]] = []
+    borrowers = _Borrowers()
+
+    def open_session() -> Effect[tuple[PgConnection, ExternalSpan | None], SqlError, Scope]:
+        opening = _connect(config, root_span=True)
+        return opening.with_tracer_enabled(False) if borrowers.all_untraced else opening
 
     def track(connection: PgConnection) -> Effect[None, Never, Scope]:
         def forget(_: object) -> Effect[None]:
@@ -257,7 +327,7 @@ def _make(config: PgPoolConfig, connects: _Connects) -> Effect[PgPoolService, Sq
 
         return monotonic().flat_map(opened)
 
-    acquire = connects.timed(make_connection(config)).tap(track)
+    acquire = connects.timed(_Suspend(open_session)).tap(track)
 
     def expired(connection: PgConnection, now: float) -> bool:
         if connection.needs_retire:
@@ -281,13 +351,17 @@ def _make(config: PgPoolConfig, connects: _Connects) -> Effect[PgPoolService, Sq
 
     def build(pool: Pool[PgConnection, SqlError]) -> PgPoolService:
         holder.append(pool)
-        check_out: Effect[PgConnection, SqlError, Scope] = _Suspend(
-            lambda: _check_out(pool, expired, connects)
-        )
+        check_out = borrowers.waiting("untraced", lambda _: _check_out(pool, expired, borrowers))
         if retry is not None:
             check_out = check_out.retry(schedule=retry, while_=lambda error: error.is_retryable)
+        handed_out = check_out.flat_map(connects.hand_out)
         return PgPoolService(
-            config, pool, _with_timeout(check_out, timeout), slow_use, connects.hand_out
+            config,
+            pool,
+            check_out=_with_timeout(handed_out, timeout),
+            slow_use=slow_use,
+            connects=connects,
+            borrowers=borrowers,
         )
 
     pool: Effect[Pool[PgConnection, SqlError], Never, Any] = Pool.make_with_ttl(

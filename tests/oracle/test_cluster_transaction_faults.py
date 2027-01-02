@@ -260,8 +260,10 @@ def failing_once(
 
         return OfRequest().flat_map(run)
 
-    def begin(connection: Connection, statement: str | None) -> fx.Effect[None, SqlError]:
-        return first(connection, options.begin(connection, statement))
+    def begin(
+        connection: Connection, statement: str | None, restore: fx.Restore
+    ) -> fx.Effect[None, SqlError]:
+        return first(connection, options.begin(connection, statement, restore))
 
     def commit(connection: Connection) -> fx.Effect[None, SqlError]:
         return first(connection, options.commit(connection))

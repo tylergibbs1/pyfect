@@ -21,15 +21,17 @@ from asyncmy.errors import OperationalError
 import pyfect as fx
 from pyfect import testing
 from pyfect.sql import mysql
+from pyfect.sql.error import is_sql_error
 from pyfect.sql.mysql import _session
 
 
 class _Server:
-    """Leaves ``BEGIN`` unanswered until ``KILL QUERY`` names its connection, or for good
+    """Leaves ``unanswered`` unanswered until ``KILL QUERY`` names its connection, or for good
     when ``stalls``. Everything but ``begun`` is used on the SQL loop thread only, and read
     once the transaction has ended."""
 
-    def __init__(self, outcome: str) -> None:
+    def __init__(self, outcome: str, unanswered: str = "BEGIN") -> None:
+        self.unanswered = unanswered
         self.stalls = outcome == "BEGIN stalled"
         self.refuses_rollback = outcome == "rollback failed"
         self.log: list[str] = []
@@ -43,9 +45,9 @@ class _Server:
 
     async def answer(self, sql: str) -> None:
         self.log.append(sql)
-        if sql == "BEGIN":
+        if sql == self.unanswered:
             self.begun.set()
-            # Answers in the end without a kill too, so a BEGIN no interrupt reaches fails
+            # Answers in the end without a kill too, so a statement no interrupt reaches fails
             # the test instead of hanging it.
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(3):
@@ -110,6 +112,9 @@ class _Connection:
         self.connected = False
 
 
+_CONFIG = mysql.MysqlClientConfig(max_connections=1, disable_prepared_statements=True)
+
+
 @pytest.mark.parametrize(
     ("outcome", "cleanup"),
     [
@@ -151,5 +156,35 @@ def test_releases_an_interrupted_begin_safely(
         assert server.connections[0].connected == (outcome == "rolled back")
         assert (yield from sql("SELECT 1 AS value")) == [{"value": 1}]
 
-    config = mysql.MysqlClientConfig(max_connections=1, disable_prepared_statements=True)
-    yield from fx.scoped(fx.gen(body)).pipe(fx.provide(mysql.layer(config)))
+    yield from fx.scoped(fx.gen(body)).pipe(fx.provide(mysql.layer(_CONFIG)))
+
+
+@testing.live
+def test_statements_after_one_that_had_to_be_cut_short_fail_as_an_ended_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """(pyfect) Closing the connection of a statement that ignores ``KILL QUERY`` ends its
+    transaction, so what follows in it fails as in Effect, without reaching a server."""
+    server = _Server("BEGIN stalled", unanswered="SELECT SLEEP(60)")
+    monkeypatch.setattr(asyncmy, "connect", server.connect)
+    monkeypatch.setattr(_session, "_KILL_TIMEOUT", 0.05)
+    outcomes: list[object] = []
+
+    def body() -> Generator[Any, Any]:
+        sql = yield from mysql.MysqlClient()
+        yield from sql("SELECT SLEEP(60)").timeout("20 millis").ignore()
+        outcomes.append((yield from sql("SELECT 1 AS value").exit()))
+        outcomes.append((yield from sql.with_transaction(fx.void).exit()))
+
+    def transaction() -> Generator[Any, Any]:
+        sql = yield from mysql.MysqlClient()
+        yield from sql.with_transaction(fx.gen(body)).ignore()
+
+    yield from fx.scoped(fx.gen(transaction)).pipe(fx.provide(mysql.layer(_CONFIG)))
+    assert len(outcomes) == 2
+    for outcome in outcomes:
+        assert isinstance(outcome, fx.Failure)
+        error = outcome.cause.squash()
+        assert is_sql_error(error)
+        assert error.reason.message == "SqlClient: the transaction has already ended"
+    assert "SELECT 1 AS value" not in server.log

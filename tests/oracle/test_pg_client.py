@@ -545,6 +545,27 @@ def test_keeps_the_typed_error_when_the_server_ends_the_session_in_a_nested_tran
     yield from _with_pool(pg_server, body)
 
 
+@testing.effect
+def test_preserves_the_server_error_on_the_next_statement_after_session_termination(
+    pg_server: PgServer,
+):
+    """preserves the server error on the next statement after session termination
+    (Effect main, #11994)"""
+
+    def transaction():
+        sql = yield from pg.PgClient()
+        yield from sql("SELECT pg_terminate_backend(pg_backend_pid())").exit()
+        yield from sql("SELECT 1")
+
+    def body():
+        sql = yield from pg.PgClient()
+        error = yield from sql.with_transaction(fx.gen(transaction)).flip()
+        assert isinstance(error, SqlError)
+        assert getattr(error.reason.cause, "sqlstate", None) == "57P01"
+
+    yield from _with_pool(pg_server, body)
+
+
 # --- PgClient.makeClient without preparation ------------------------------------
 
 

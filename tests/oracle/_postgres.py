@@ -198,19 +198,43 @@ class FlakyStartup:
         self.connections += 1
         if self.connections == 1:
             return
-        while True:
-            # An SSLRequest or GSSENCRequest is refused; then comes the startup.
-            length = int.from_bytes(_read_exactly(conn, 4))
-            body = _read_exactly(conn, length - 4)
-            if length == 8 and int.from_bytes(body) in _ENCRYPTION_REQUESTS:
-                conn.sendall(b"N")
-                continue
-            break
-        fields = b"SFATAL\0C28P01\0Mpassword authentication failed\0\0"
-        conn.sendall(b"E" + (len(fields) + 4).to_bytes(4) + fields)
+        _read_startup(conn)
+        conn.sendall(startup_error("28P01", "password authentication failed"))
 
     def close(self) -> None:
         self._stack.close()
+
+
+class StartupReply:
+    """A TCP port that answers every startup with ``reply`` and hangs up."""
+
+    def __init__(self, reply: bytes) -> None:
+        self._reply = reply
+        self._stack = contextlib.ExitStack()
+        self.port: int = self._stack.enter_context(serving(self._handle)).port
+
+    def _handle(self, conn: socket.socket, stopping: threading.Event) -> None:
+        _read_startup(conn)
+        conn.sendall(self._reply)
+
+    def close(self) -> None:
+        self._stack.close()
+
+
+def startup_error(sqlstate: str, text: str) -> bytes:
+    """A FATAL ``ErrorResponse``."""
+    fields = f"SFATAL\0C{sqlstate}\0M{text}\0\0".encode()
+    return b"E" + (len(fields) + 4).to_bytes(4) + fields
+
+
+def _read_startup(conn: socket.socket) -> None:
+    """Read up to the startup message, refusing an SSLRequest or GSSENCRequest before it."""
+    while True:
+        length = int.from_bytes(_read_exactly(conn, 4))
+        body = _read_exactly(conn, length - 4)
+        if length != 8 or int.from_bytes(body) not in _ENCRYPTION_REQUESTS:
+            return
+        conn.sendall(b"N")
 
 
 _ENCRYPTION_REQUESTS = (80877103, 80877104)

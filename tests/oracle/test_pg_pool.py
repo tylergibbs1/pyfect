@@ -52,6 +52,7 @@ from pyfect.cause import Interrupted
 from pyfect.clock import Clock, ClockService
 from pyfect.duration import Duration
 from pyfect.exit import Failure
+from pyfect.latch import Latch
 from pyfect.pool import PoolStats
 from pyfect.scope import Scope
 from pyfect.sql import pg
@@ -850,6 +851,19 @@ def _accepted(gate: CancelGate, count: int) -> fx.Effect[None]:
     return fx.gen(body)
 
 
+def _named(spans: list[fx.tracer.NativeSpan], name: str) -> list[fx.tracer.NativeSpan]:
+    return [span for span in spans if span.name == name]
+
+
+@dataclass(frozen=True)
+class _FirstCheckout:
+    attempts: list[fx.tracer.NativeSpan]
+    """The ``sql.connect`` spans."""
+    connects: list[fx.tracer.NativeSpan]
+    """The ``db.connect`` spans."""
+    first: fx.tracer.NativeSpan
+
+
 def _first_checkout(
     gate: CancelGate,
     checkout: Any,
@@ -857,7 +871,7 @@ def _first_checkout(
     acquire_timeout: float | None = None,
     propagate: bool = True,
     timing: bool = True,
-) -> fx.Effect[tuple[list[fx.tracer.NativeSpan], fx.tracer.NativeSpan], Any]:
+) -> fx.Effect[_FirstCheckout, Any]:
     """A statement whose checkout opens the pool's first session, the
     connect answered after 40 ms, then a second statement on that session."""
     tracer, spans = _recording()
@@ -871,7 +885,7 @@ def _first_checkout(
                 if acquire_timeout is None
                 else fx.duration.seconds(acquire_timeout),
             )
-        )
+        ).with_span("pool startup")
         gate.pause()
         first = yield from fx.scoped(checkout(pool)).with_span("first statement").fork()
         yield from _accepted(gate, gate.accepted + 1)
@@ -879,8 +893,11 @@ def _first_checkout(
         gate.resume()
         yield from first.join()
         yield from fx.scoped(pool.get).with_span("second statement")
-        connects = [s for s in spans if s.name == "db.connect"]
-        return connects, next(s for s in spans if s.name == "first statement")
+        return _FirstCheckout(
+            attempts=_named(spans, "sql.connect"),
+            connects=_named(spans, "db.connect"),
+            first=_named(spans, "first statement")[0],
+        )
 
     return (
         fx.scoped(fx.gen(body))
@@ -890,16 +907,106 @@ def _first_checkout(
     )
 
 
+@pytest.mark.parametrize("pool_traced", [True, False])
 @testing.live
-def test_traces_a_waited_for_connect_as_db_connect_without_a_connect_span(
-    cancel_gate: CancelGate,
+def test_parents_a_connection_opened_by_a_pooled_password_provider_under_the_providers_span(
+    pg_server: PgServer, pool_traced: bool
 ):
-    """(pyfect) PgPool connection spans / the connect a statement waits for is a ``db.connect``
-    child of its span, with propagation and timing on
+    """PgPool connection spans / parents a connection opened by a pooled password provider under
+    the provider's span (pool traced: %s)"""
+    tracer, spans = _recording()
+    password = (
+        fx.scoped(_connect(pg_server))
+        .or_die()
+        .as_(redacted.make(PASSWORD))
+        .with_span("resolve password")
+        .with_tracer_enabled(True)
+    )
 
-    Effect 4.2.1's port of this also checks the root ``sql.connect`` span of the attempt and
-    the ``db.connect`` span's link to it (Effect #11266), which wait for 0.8.0
-    (``tests/_effect_titles_080.py``), so this pins what 0.7.x does."""
+    def body():
+        pool = yield from pg.pool.make(_config(pg_server, password=password)).with_tracer_enabled(
+            pool_traced
+        )
+        yield from pool.get
+
+    yield from fx.scoped(fx.gen(body)).with_tracer(tracer)
+    (provider,) = _named(spans, "resolve password")
+    attempts = _named(spans, "sql.connect")
+    assert len(attempts) == (2 if pool_traced else 1)
+    if pool_traced:
+        assert attempts[0].parent is None
+    assert attempts[-1].parent is provider
+
+
+@testing.live
+def test_opens_a_session_without_a_connection_span_only_for_untraced_checkouts(
+    pg_server: PgServer,
+):
+    """PgPool connection spans / opens a session without a connection span only for untraced
+    checkouts"""
+    tracer, spans = _recording()
+
+    def untraced(pool: pg.PgPoolService, f: fx.Effect[object] = fx.void):
+        return pool.use(lambda _: f).with_tracer_enabled(False)
+
+    def until(ready: Callable[[PoolStats], bool], pool: pg.PgPoolService) -> fx.Effect[None]:
+        def body() -> Generator[Any, Any]:
+            while not ready((yield from pool.stats)):
+                yield from fx.sleep("1 millis")
+
+        return fx.gen(body)
+
+    def body():
+        # A cold connect, then the replacement of the session past its TTL.
+        ttl = yield from pg.pool.make(_config(pg_server, connection_ttl="20 millis"))
+        yield from untraced(ttl)
+        yield from fx.sleep("40 millis")
+        yield from untraced(ttl)
+
+        # A traced borrower queued behind an untraced one may receive the replacement.
+        pool = yield from pg.pool.make(_config(pg_server, max_connections=1))
+        held = Latch(False)
+        retire = Latch(False)
+        holder = (
+            yield from pool.use(
+                lambda connection: (
+                    held.open().and_then(retire.wait()).and_then(pool.invalidate(connection))
+                )
+            )
+            .with_tracer_enabled(False)
+            .fork()
+        )
+        yield from held.wait()
+        both = fx.all(untraced(pool), pool.use(lambda _: fx.void), concurrency="unbounded")
+        borrowers = yield from both.fork()
+        yield from until(lambda stats: stats.pending == 2, pool)
+        yield from retire.open()
+        yield from holder.join()
+        yield from borrowers.join()
+        assert len(_named(spans, "sql.connect")) == 1
+
+        # A refill nobody waits for keeps its span while an untraced callback holds a session.
+        warm = yield from pg.pool.make(_config(pg_server, min_connections=2))
+        yield from until(lambda stats: stats.idle == 2, warm)
+        opened = len(_named(spans, "sql.connect"))
+        busy = Latch(False)
+        done = Latch(False)
+        user = yield from untraced(warm, busy.open().and_then(done.wait())).fork()
+        yield from busy.wait()
+        yield from warm.invalidate((yield from fx.scoped(warm.get)))
+        yield from until(lambda stats: stats.idle >= 1, warm)
+        refilled = len(_named(spans, "sql.connect")) - opened
+        yield from done.open()
+        yield from user.join()
+        assert refilled == 1
+
+    yield from fx.scoped(fx.gen(body)).with_tracer(tracer)
+
+
+@testing.live
+def test_reports_the_connect_a_statement_waited_for_under_its_span(cancel_gate: CancelGate):
+    """PgPool connection spans / reports the connect a statement waited for under its span, only
+    with propagation and timing"""
 
     def use(pool: pg.PgPoolService) -> fx.Effect[None, SqlError]:
         return pool.use(lambda _: fx.void)
@@ -908,22 +1015,23 @@ def test_traces_a_waited_for_connect_as_db_connect_without_a_connect_span(
         return pool.reserve
 
     for checkout, acquire_timeout in ((use, None), (use, 1.0), (reserve, None)):
-        connects, first = yield from _first_checkout(
-            cancel_gate, checkout, acquire_timeout=acquire_timeout
-        )
-        assert len(connects) == 1
-        (connect,) = connects
-        assert connect.parent is first
-        assert connect.status.start_time >= first.status.start_time
+        seen = yield from _first_checkout(cancel_gate, checkout, acquire_timeout=acquire_timeout)
+        (attempt,) = seen.attempts
+        assert attempt.parent is None
+        (connect,) = seen.connects
+        assert connect.parent is seen.first
+        assert connect.status.start_time >= seen.first.status.start_time
         connect_time = connect.attributes.get("db.client.connection.connect_time_ms")
         assert isinstance(connect_time, float)
         assert connect_time >= 40
         assert connect.attributes.get("db.system.name") == "postgresql"
         assert connect.kind == "client"
-    connects, _ = yield from _first_checkout(cancel_gate, use, propagate=False)
-    assert connects == []
-    connects, _ = yield from _first_checkout(cancel_gate, use, timing=False)
-    assert connects == []
+        assert [link.span.span_id for link in connect.links] == [attempt.span_id]
+    unpropagated = yield from _first_checkout(cancel_gate, use, propagate=False)
+    assert unpropagated.connects == []
+    assert len(unpropagated.attempts) == 1
+    untimed = yield from _first_checkout(cancel_gate, use, timing=False)
+    assert untimed.connects == []
 
 
 @testing.live

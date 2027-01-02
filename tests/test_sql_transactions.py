@@ -14,7 +14,7 @@ from pyfect.sql.error import SqlError, UnknownError
 
 def _harness(
     calls: list[str],
-    begin: Callable[[Connection, str | None], fx.Effect[None, SqlError]] | None = None,
+    begin: Callable[[Connection, str | None, fx.Restore], fx.Effect[None, SqlError]] | None = None,
 ) -> sql_client.WithTransaction:
     conn = cast("Connection", object())
 
@@ -29,7 +29,7 @@ def _harness(
             transaction_service=sql_client.transaction_connection(),
             span_attributes=(),
             acquire_connection=acquire,
-            begin=begin or (lambda _conn, _statement: record("begin")),
+            begin=begin or (lambda _conn, _statement, _restore: record("begin")),
             savepoint=lambda _conn, depth: record(f"savepoint({depth})"),
             commit=lambda _conn: record("commit"),
             rollback=lambda _conn: record("rollback"),
@@ -78,7 +78,9 @@ def test_gives_the_connection_back_when_begin_raises():
     calls: list[str] = []
     defect = RuntimeError("begin raised")
 
-    def begin(_conn: Connection, _statement: str | None) -> fx.Effect[None, SqlError]:
+    def begin(
+        _conn: Connection, _statement: str | None, _restore: fx.Restore
+    ) -> fx.Effect[None, SqlError]:
         raise defect
 
     exit_ = yield from _harness(calls, begin)(fx.void).exit()

@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Never, Unpack, cast
 
-from pyfect._core import Effect, _Locally, _WithFiber
+from pyfect._core import Effect, Restore, _Locally, _WithFiber
 from pyfect._effect_args import require_effect
 from pyfect._subscriber_queue import check_capacity
 from pyfect.config import Config, ConfigError, unwrap
@@ -144,9 +144,20 @@ class PgSqlConnection:
 _LEASED = PoolStats(idle=0, used=1, pending=0, min=1, max=1)
 
 
-def _is_transaction(conn: Connection) -> bool:
-    """A session the server ended has nothing left to roll back."""
-    return not cast("PgSqlConnection", conn).connection.is_dead
+def _begin(conn: Connection, statement: str | None, restore: Restore) -> Effect[None, SqlError]:
+    """Interruptible: an interrupted statement is cancelled, or its session
+    closed or retired, before the interrupt completes."""
+    return restore(
+        conn.execute("BEGIN", (), None)
+        if statement is None
+        else conn.execute_unprepared(statement, (), None)
+    ).as_void()
+
+
+def _is_transaction(conn: Connection) -> bool | SqlError:
+    """A session the server ended has nothing left to roll back, and its
+    statements fail with the error that ended it."""
+    return cast("PgSqlConnection", conn).connection.dead_error or True
 
 
 def _on_commit_failure(conn: Connection) -> Effect[None, SqlError]:
@@ -358,8 +369,7 @@ def _make_impl(
             span_attributes = driver_span_attributes(
                 {
                     "db.system.name": "postgresql",
-                    # PostgreSQL connects to the database named after the user when none is given.
-                    "db.namespace": resolved.params.get("dbname") or resolved.params["user"],
+                    "db.namespace": resolved.database,
                     "server.address": resolved.host,
                     "server.port": resolved.port,
                 },
@@ -370,15 +380,10 @@ def _make_impl(
                 acquirer=acquire,
                 borrower=borrow,
                 prepare_transaction_controls=True,
-                # An interrupted statement is cancelled, or its session closed or
-                # retired, before the interrupt completes.
-                interruptible_begin=True,
+                begin=_begin,
                 commit=_commit,
                 on_commit_failure=_on_commit_failure,
                 is_transaction=_is_transaction,
-                # A dead session's statements fail with its own (retryable)
-                # error until 0.8.0, where they fail as an ended transaction.
-                reject_ended_transactions=False,
                 release_savepoint=lambda name: f"RELEASE SAVEPOINT {name}",
                 transaction_acquirer=transact,
                 compiler=compiler,

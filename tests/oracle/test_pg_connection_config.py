@@ -10,6 +10,8 @@ that accepts and closes connections (``ClosingListener``) and count what
 arrives. "withTransaction surfaces stream factory failures instead of
 defecting" connects to a port nothing listens on; "surfaces startup
 transport failures" to one that closes the connection during startup.
+"classifies connect failures" gets no ``db.response.status_code``: libpq
+reports a refused startup as text, without its SQLSTATE.
 
 Omitted from ``PgConnection.in-process``: the keepalive socket options, TLS
 negotiation, the SCRAM, MD5 and cleartext exchanges, ``Terminate``,
@@ -21,8 +23,10 @@ server error when a listener backend is terminated" in ``test_pg_pool``).
 """
 # pyright: reportPrivateUsage=false
 
+import contextlib
 import socket
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -31,10 +35,19 @@ pytest.importorskip("psycopg")
 
 import pyfect as fx
 from pyfect import redacted, testing
+from pyfect.cause import Cause
+from pyfect.exit import Failure
 from pyfect.sql import pg
 from pyfect.sql.error import ConnectionError, SqlError
 
-from ._postgres import PASSWORD, ClosingListener, PgServer, refused_port
+from ._postgres import (
+    PASSWORD,
+    ClosingListener,
+    PgServer,
+    StartupReply,
+    refused_port,
+    startup_error,
+)
 
 _INVALID_STARTUP = [
     {"startup_parameters": {"REPLICATION": "database"}},
@@ -79,19 +92,38 @@ def test_rejects_invalid_startup_config_before_connecting(
     assert isinstance(error.reason, ConnectionError)
 
 
+def _recording() -> tuple[fx.tracer.Tracer, list[fx.tracer.NativeSpan]]:
+    spans: list[fx.tracer.NativeSpan] = []
+
+    def make(request: fx.tracer.SpanRequest) -> fx.tracer.NativeSpan:
+        span = fx.tracer.NativeSpan(request)
+        spans.append(span)
+        return span
+
+    return fx.tracer.Tracer(make), spans
+
+
+def _named(spans: list[fx.tracer.NativeSpan], name: str) -> fx.tracer.NativeSpan:
+    (span,) = [span for span in spans if span.name == name]
+    return span
+
+
+def _failure(span: fx.tracer.NativeSpan) -> Cause[object]:
+    assert isinstance(span.status, fx.tracer.Ended)
+    assert isinstance(span.status.exit, Failure)
+    return span.status.exit.cause
+
+
 @testing.effect
-def test_connect_timeout_interrupts_a_stalled_password_provider_without_a_connect_span(
+def test_interrupts_a_stalled_password_provider_when_connect_timeout_expires(
     closing_listener: ClosingListener,
 ):
-    """(pyfect) connect_timeout interrupts a password provider that never answers
-
-    Effect 4.2.1's port of this also checks the ``sql.connect`` span of the attempt (Effect
-    #11266), which waits for 0.8.0 (``tests/_effect_titles_080.py``), so this pins what 0.7.x
-    does."""
+    """interrupts a stalled password provider when connectTimeout expires"""
+    tracer, spans = _recording()
     interrupted: list[bool] = []
-    password: fx.Effect[redacted.Redacted[str]] = fx.never.on_interrupt(
-        fx.sync(lambda: interrupted.append(True))
-    )
+    password: fx.Effect[redacted.Redacted[str]] = fx.never.with_span(
+        "resolve password"
+    ).on_interrupt(fx.sync(lambda: interrupted.append(True)))
     config = pg.PgConnectionConfig(
         username="test",
         host="127.0.0.1",
@@ -99,7 +131,8 @@ def test_connect_timeout_interrupts_a_stalled_password_provider_without_a_connec
         password=password,
         connect_timeout="1 second",
     )
-    fiber = yield from _connect_error(config).fork()
+    attempt = fx.scoped(pg.connection.make(config)).with_span("caller").flip()
+    fiber = yield from attempt.with_tracer(tracer).fork()
     yield from testing.adjust("1 second")
     error = yield from fiber.join()
     assert interrupted == [True]
@@ -107,6 +140,77 @@ def test_connect_timeout_interrupts_a_stalled_password_provider_without_a_connec
     assert isinstance(error.reason, ConnectionError)
     assert error.reason.message == "PgConnection: Connection timed out"
     assert error.is_retryable
+
+    span = _named(spans, "sql.connect")
+    assert span.kind == "client"
+    assert span.parent is _named(spans, "caller")
+    assert _named(spans, "resolve password").parent is span
+    assert _failure(span)
+    assert dict(span.attributes) == {
+        "db.system.name": "postgresql",
+        "db.namespace": "test",
+        "server.address": "127.0.0.1",
+        "server.port": closing_listener.port,
+        "error.type": "timeout",
+    }
+
+
+def _command_complete(tag: bytes) -> bytes:
+    return b"C" + (len(tag) + 5).to_bytes(4) + tag + b"\0"
+
+
+@pytest.mark.parametrize(
+    ("reply", "error_type"),
+    [
+        pytest.param(
+            startup_error("28P01", 'password authentication failed for user "secret"'),
+            "auth",
+            id="auth",
+        ),
+        pytest.param(
+            startup_error("53300", "secret-server-msg"), "refused", id="startup rejection"
+        ),
+        pytest.param(b"", "refused", id="socket error"),
+        pytest.param(_command_complete(b"SELECT 1"), "other", id="protocol desync"),
+    ],
+)
+@testing.live
+def test_classifies_connect_failures_without_exporting_secrets(reply: bytes, error_type: str):
+    """classifies connect failures ($name) without exporting secrets"""
+    tracer, spans = _recording()
+    with contextlib.closing(StartupReply(reply)) as server:
+        url = f"postgres://user:super-secret@127.0.0.1:{server.port}/app"
+        config = pg.PgConnectionConfig(url=redacted.make(url))
+        yield from _connect_error(config).with_tracer(tracer)
+    span = _named(spans, "sql.connect")
+    assert span.attributes.get("error.type") == error_type
+    assert "secret" not in repr(dict(span.attributes)) + _failure(span).pretty()
+
+
+@testing.live
+def test_gives_the_span_of_a_socket_connection_no_address(tmp_path: Path):
+    """(pyfect) the sql.connect span of a Unix socket has no server address"""
+    tracer, spans = _recording()
+    config = pg.PgConnectionConfig(username="test", path=f"{tmp_path}/.s.PGSQL.5432")
+    yield from _connect_error(config).with_tracer(tracer)
+    assert dict(_named(spans, "sql.connect").attributes) == {
+        "db.system.name": "postgresql",
+        "db.namespace": "test",
+        "error.type": "refused",
+    }
+
+
+@testing.effect
+def test_ends_sql_connect_without_error_type_when_the_caller_interrupts():
+    """ends sql.connect without error.type when the caller interrupts"""
+    tracer, spans = _recording()
+    config = pg.PgConnectionConfig(username="test", password=fx.never)
+    fiber = yield from fx.scoped(pg.connection.make(config)).with_tracer(tracer).fork()
+    yield from fx.yield_now()
+    yield from fiber.interrupt()
+    span = _named(spans, "sql.connect")
+    assert _failure(span).has_interrupts_only
+    assert "error.type" not in span.attributes
 
 
 @pytest.mark.parametrize("sslmode", ["prefer", "allow"])

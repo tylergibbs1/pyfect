@@ -358,7 +358,7 @@ class Session:
         """The connection, for one operation of the current task; ``close``
         waits for the operation to end before closing it. Not nested."""
         if self._closing:
-            raise psycopg.OperationalError("the connection is closed")
+            raise self.closed_error()
         task = asyncio.current_task()
         assert task is not None and task not in self._operations
         self._operations.add(task)
@@ -422,6 +422,10 @@ class Session:
         explained = psycopg.errors.lookup(sqlstate)(message)
         explained.__cause__ = error
         return explained
+
+    def closed_error(self) -> BaseException:
+        """What a statement of a closed session fails with."""
+        return self.explain(psycopg.OperationalError("the connection is closed"))
 
     @property
     def retire(self) -> bool:

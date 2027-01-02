@@ -124,7 +124,9 @@ def _rollback(conn: Connection) -> Effect[None, SqlError]:
     return cast("OpenTransaction", conn).rollback()
 
 
-def _no_begin(_conn: Connection, _statement: str | None) -> Effect[None, SqlError]:
+def _no_begin(
+    _conn: Connection, _statement: str | None, _restore: Restore
+) -> Effect[None, SqlError]:
     # The transaction began when its connection was acquired.
     return succeed(None)
 
