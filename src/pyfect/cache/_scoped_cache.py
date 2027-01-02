@@ -36,6 +36,7 @@ from pyfect.cache._expiry import (
     overflow,
     time_to_live_of,
 )
+from pyfect.cache._refreshes import Refreshes
 from pyfect.cause import interrupt as interrupt_cause
 from pyfect.context import Context
 from pyfect.deferred import Deferred
@@ -59,7 +60,15 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
     """Make one with ``ScopedCache.make(lookup, capacity=...)`` inside a
     scope."""
 
-    __slots__ = ("_capacity", "_context", "_entries", "_lock", "_lookup", "_time_to_live")
+    __slots__ = (
+        "_capacity",
+        "_context",
+        "_entries",
+        "_lock",
+        "_lookup",
+        "_refreshes",
+        "_time_to_live",
+    )
 
     def __init__(
         self,
@@ -74,6 +83,7 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
         self._time_to_live = time_to_live
         # Least recently used first; None once the cache's scope closed.
         self._entries: dict[K, _Entry[A, E]] | None = {}
+        self._refreshes = Refreshes[K]()
         # Runs on other threads share a cache: the entries and their waiter
         # counts change holding this; no scope closes and no lookup runs
         # while it is held.
@@ -249,8 +259,9 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
 
     def invalidate(self, key: K) -> Effect[None]:
         """Forget ``key`` and close its scope. During a lookup the scope
-        closes as the lookup ends, before its waiters get the value; a
-        ``refresh`` in flight still puts the key back."""
+        closes as the lookup ends, before its waiters get the value. A
+        ``refresh`` in flight gives its caller the outcome, closes its own
+        scope and leaves the cache as it is."""
 
         def body() -> Effect[None]:
             with self._lock:
@@ -258,12 +269,13 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
                 if entries is None:
                     return interrupt()
                 entry = entries.pop(key, None)
+                self._refreshes.invalidate(key)
             return _VOID if entry is None else entry.scope.close(_DONE)
 
         return _Suspend(body).uninterruptible()
 
     def invalidate_when(self, key: K, predicate: Callable[[A], bool]) -> Effect[bool]:
-        """Forget ``key`` and close its scope if its value (waited for if
+        """Forget ``key``, as ``invalidate`` does, if its value (waited for if
         still being looked up) passes ``predicate``. ``False`` if it did
         not, if the lookup failed, or if the entry was replaced meanwhile."""
 
@@ -281,6 +293,7 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
                             if entries is None or entries.get(key) is not entry:
                                 return _Succeed(False)
                             del entries[key]
+                            self._refreshes.invalidate(key)
                         return entry.scope.close(_DONE).as_(True)
 
                     waited = self._await(key, entry, restore).flat_map(check)
@@ -296,8 +309,9 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
         """Look ``key`` up again in a new scope. The cached entry keeps
         serving ``get`` until the new lookup ends; then the new outcome
         replaces it and its scope closes. A missing key is looked up as
-        ``get`` would. An interrupted refresh changes nothing. A refresh
-        that ends after the key was invalidated caches it again."""
+        ``get`` would. An interrupted refresh changes nothing, and so does
+        one whose key was invalidated meanwhile: its caller gets the outcome
+        and its scope closes."""
 
         def body(restore: Restore) -> Effect[A, E, R]:
             return _WithFiber(lambda fiber: self._refresh(fiber, key, restore))
@@ -305,8 +319,8 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
         return uninterruptible_mask(body)
 
     def invalidate_all(self) -> Effect[None]:
-        """Forget every key and close every entry's scope at once; fails
-        with every release failure."""
+        """Forget every key, as ``invalidate`` does, and close every entry's
+        scope at once; fails with every release failure."""
 
         def body(fiber: Fiber[Any, Any]) -> Effect[None]:
             with self._lock:
@@ -315,6 +329,7 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
                     return interrupt()
                 taken = list(entries.values())
                 entries.clear()
+                self._refreshes.invalidate_all()
             return _release_all(fiber, taken)
 
         return _WithFiber(body)
@@ -438,10 +453,12 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
             entries = self._entries
             if entries is None:
                 return interrupt()
+            scope = CloseableScope()
             missing = key not in entries
+            if not missing:
+                self._refreshes.start(key, scope)
         if missing:
             return restore(self.get(key))
-        scope = CloseableScope()
         lookup = _Suspend(lambda: self._lookup(key))
         provided: Effect[A, E] = _Locally(
             lookup,
@@ -459,6 +476,8 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
                 entries = self._entries
                 if entries is None:
                     return scope.close(_DONE).and_then(interrupt())
+                if not self._refreshes.finish(key, scope):
+                    return scope.close(_DONE).and_then(from_exit(ex))
                 replaced = entries.get(key)
                 entries[key] = entry
                 evicted = self._overflow(entries)
@@ -467,7 +486,12 @@ class ScopedCache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R =
                 done = done.and_then(replaced.scope.close(_DONE))
             return done.and_then(from_exit(ex))
 
-        return restore(provided).exit().flat_map(replace)
+        def finish(_: Exit[A, E]) -> Effect[None]:
+            with self._lock:
+                self._refreshes.finish(key, scope)
+            return _VOID
+
+        return restore(provided).exit().flat_map(replace).on_exit(finish)
 
     def _find(
         self, fiber: Fiber[Any, Any], key: K, *, touch: bool, join: bool = False

@@ -1132,6 +1132,18 @@ def test_prefixes_every_child_of_an_all_product_with_from_env():
     assert_failure(_database(), env({}), 'Expected string\n  at ["database"]["host"]')
 
 
+@testing.effect
+def test_keeps_config_error_message_readable_after_cause_replacement():
+    """keeps ConfigError message readable after cause replacement"""
+    error = yield from config.string("PORT").parse(cp.from_unknown({})).flip()
+    error.cause = cast("Any", object())
+
+    # ``str`` adds the cause there is now; the class name is the traceback's to add.
+    assert error.message == 'SchemaError(Expected string\n  at ["PORT"])'
+    assert str(error).startswith(error.message)
+    assert "message" not in vars(error)
+
+
 def test_composes_config_and_provider_prefixes_without_leaking_provider_paths_into_errors():
     """composes Config and provider prefixes without leaking provider paths into errors"""
     cfg = config.string("host").nested("database")

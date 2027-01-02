@@ -47,21 +47,12 @@ def _shutdown_if_open(pubsub: PubSub[Any]) -> Effect[None]:
     return _Suspend(lambda: pubsub.shutdown() if pubsub._hub.accepts() else _VOID)
 
 
-def run_into_pubsub(
-    self: AnyChannel, pubsub: PubSub[Any], shutdown_on_end: bool, *, array: bool
-) -> Effect[Any, Any, Any]:
-    """Succeeds with the channel's end value, so it runs to the end even
-    once ``pubsub`` is closed."""
-    run = run_for_each(self, pubsub.publish_all if array else pubsub.publish)
-    return run.ensuring(_shutdown_if_open(pubsub)) if shutdown_on_end else run
-
-
 def run_while_open(
     self: AnyChannel, pubsub: PubSub[Any], shutdown_on_end: bool, *, array: bool
 ) -> Effect[Any, Any, Any]:
-    """``run_into_pubsub`` that stops pulling once ``pubsub`` is ended or
-    shut down. A publish's result does not tell: a full dropping pubsub is
-    still open."""
+    """Publishes every item and stops pulling once ``pubsub`` is ended or shut
+    down; succeeds with the end value if the channel got to it. A publish's
+    result does not tell: a full dropping pubsub is still open."""
     publish = pubsub.publish_all if array else pubsub.publish
     run = run_for_each_when(self, pubsub._hub.accepts, publish)
     return run.ensuring(_shutdown_if_open(pubsub)) if shutdown_on_end else run

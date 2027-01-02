@@ -131,16 +131,23 @@ SKIPPED: dict[
 
 @pytest.mark.parametrize("name", SKIPPED)
 def test_a_skipped_catch_tag_does_not_expose_the_excluded_error_downstream(name: str):
-    """Effect.test.ts 'a skipped catchTag does not expose the excluded error downstream'.
-    Downstream is ``map_error``: until 0.8.0 ``catch_filter`` re-fails with its own input."""
+    """Effect.test.ts 'a skipped catchTag does not expose the excluded error downstream'."""
     reasons: list[Reason[CodeError | MixedError]] = [
         Fail(CodeError("a")),
         Interrupt(1),
         Fail(ERROR),
     ]
     skipped = SKIPPED[name](fx.fail_cause(Cause(tuple(reasons))))
-    ex = testing.run_test_exit(skipped.map_error(lambda e: e.code.upper()))
-    assert _reasons(ex) == [("Fail", "A"), ("Interrupt", 1)]
+
+    def rejected(e: CodeError) -> fx.Result[str, str]:
+        return fx.Err(e.code.upper())
+
+    for downstream in (
+        skipped.catch_filter(rejected, fx.succeed),
+        skipped.map_error(lambda e: e.code.upper()),
+    ):
+        ex = testing.run_test_exit(downstream)
+        assert _reasons(ex) == [("Fail", "A"), ("Interrupt", 1)]
 
 
 def test_error_mapping_keeps_defects_and_interrupts():

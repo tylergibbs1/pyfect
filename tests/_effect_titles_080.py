@@ -79,11 +79,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
             "links a batched HTTP request to every caller RPC span in a root batch span",
         ),
     },
-    10835: {
-        "effect/test/reactivity/Atom.test.ts": (
-            "stream rerun without items produces NoSuchElementError",
-        ),
-    },
     # Today a running non-detached child that leads its own group can have that whole group
     # signalled. Effect signals only the child, so its children could keep running.
     10846: {
@@ -122,11 +117,6 @@ TITLES: dict[int, dict[str, tuple[str, ...]]] = {
     10931: {
         "effect/test/process/ChildProcessSpawnerTest.ts": (
             "should not cleanup descendants after an unrefed parent exits non-zero",
-        ),
-    },
-    10939: {
-        "effect/test/Config.test.ts": (
-            "keeps ConfigError message readable after cause replacement",
         ),
     },
     10942: {

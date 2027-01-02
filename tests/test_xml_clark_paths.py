@@ -1,7 +1,5 @@
-"""``elements`` paths in Clark notation (``{uri}local``), from Effect #10684.
-
-``Element`` and ``to_events`` don't keep namespaces before 0.8.0, so Effect's two tests of this
-change stay open. These are their checks of what a path matches, with more cases.
+"""``elements`` paths in Clark notation (``{uri}local``), from Effect #10684: what a path
+matches, in more cases than Effect's two tests (``tests/oracle/test_xml.py``).
 """
 
 from __future__ import annotations
@@ -49,6 +47,21 @@ def _strict(document: str, *path: str) -> fx.Effect[list[Element], XmlError]:
     return _collect([document], list(path), namespaces="strict")
 
 
+def _written(elements: list[Element]) -> list[Element]:
+    """``elements`` as they are in the document, without their resolved names."""
+    return [
+        Element(
+            element.name,
+            element.attributes,
+            tuple(
+                child if isinstance(child, str) else _written([child])[0]
+                for child in element.children
+            ),
+        )
+        for element in elements
+    ]
+
+
 def _from_events(events: list[Event], *path: str) -> fx.Effect[list[Element], XmlError]:
     return stream.from_iterable(events).pipe_through_channel(xml.elements(list(path))).run_collect()
 
@@ -82,7 +95,7 @@ def test_a_segment_matches_the_resolved_name(segment: str, names: list[str]) -> 
 
 @testing.effect
 def test_a_collected_element_has_its_names_as_written() -> Any:
-    assert (yield from _strict(DOCUMENT, "r", "{urn:a}b}item")) == [
+    assert _written((yield from _strict(DOCUMENT, "r", "{urn:a}b}item"))) == [
         Element("x:item", {}, (Element("y:child", {}, ()),)),
         Element("y:item", {}, ()),
     ]
@@ -370,7 +383,7 @@ def test_namespaces_and_local_names_are_not_counted_in_the_size() -> Any:
         def collect(size: int, segment: str = segment) -> fx.Effect[list[Element], XmlError]:
             return _collect([document], ["r", segment], max_element_size=size, namespaces="strict")
 
-        assert (yield from collect(7)) == [Element("p:b", {"c": "12"}, ("3",))]
+        assert _written((yield from collect(7))) == [Element("p:b", {"c": "12"}, ("3",))]
         error = yield from collect(6).flip()
         assert (error.kind, error.message) == (
             "Limit",
@@ -415,4 +428,4 @@ def test_a_path_is_read_when_the_channel_is_made() -> None:
     )
     # A channel can run more than once, each time from the start
     for _ in range(2):
-        assert fx.run_blocking(program) == [Element("a", {}, ())]
+        assert _written(fx.run_blocking(program)) == [Element("a", {}, ())]

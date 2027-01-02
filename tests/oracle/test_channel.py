@@ -926,3 +926,77 @@ def test_error_mapping_keeps_defects_and_interrupts():
     failing = _fail_with(cause.Fail(_mixed), cause.Interrupt(1), cause.Die(_mixed_defect))
     ex = yield from failing.map_error(lambda _: "mapped").run_drain().exit()
     assert _reasons_of(ex) == [("Fail", "mapped"), ("Interrupt", 1), ("Die", _mixed_defect)]
+
+
+# --- runIntoPubSubArray --------------------------------------------------------------------
+
+
+class _Pulls:
+    """``(1,)``, ``(2,)``, ``(3,)``, then ``"done"``, counting the pulls; ``on`` runs as
+    its chunk is pulled."""
+
+    def __init__(self, on: int, run: fx.Effect[object]) -> None:
+        self.pulled = 0
+        self.finalized = False
+
+        def pull(chunk: tuple[int, ...]) -> fx.Effect[tuple[int, ...]]:
+            self.pulled += 1
+            return run.as_(chunk) if chunk[0] == on else fx.succeed(chunk)
+
+        def finalize() -> None:
+            self.finalized = True
+
+        chunks = channel.from_iterable_array([1, 2, 3], 1).concat(channel.end("done"))
+        self.channel = chunks.map_effect(pull).ensuring(fx.sync(finalize))
+
+
+@testing.effect
+def test_run_into_pubsub_array_stops_pulling_and_finalizes_when_the_pubsub_is_shut_down():
+    """stops pulling and finalizes when the PubSub is shut down"""
+    pubsub = yield from fx.PubSub[int].unbounded()
+    pulls = _Pulls(1, pubsub.shutdown())
+    result: object = yield from pulls.channel.run_into_pubsub_array(pubsub)
+    assert (pulls.pulled, pulls.finalized, result) == (1, True, None)
+
+
+@testing.effect
+def test_run_into_pubsub_array_preserves_buffered_messages_when_the_pubsub_is_ended():
+    """stops pulling and preserves buffered messages when the PubSub is ended"""
+    pubsub = yield from fx.PubSub[int].unbounded()
+    subscription = yield from pubsub.subscribe()
+    pulls = _Pulls(2, pubsub.end(0))
+    result: object = yield from pulls.channel.run_into_pubsub_array(pubsub, shutdown_on_end=True)
+    assert (pulls.pulled, pulls.finalized, result) == (2, True, None)
+    assert (yield from subscription.take()) == 1
+    assert (yield from subscription.take()) == 0
+
+
+@testing.effect
+def test_run_into_pubsub_array_discards_the_done_value():
+    """discards the done value when the channel completes"""
+    pubsub = yield from fx.PubSub[int].unbounded()
+    subscription = yield from pubsub.subscribe()
+    chunks = channel.from_iterable_array([1, 2], 2).concat(channel.end("done"))
+    result: object = yield from chunks.run_into_pubsub_array(pubsub)
+    assert result is None
+    assert (yield from subscription.take_all()) == (1, 2)
+
+
+@testing.effect
+def test_run_into_pubsub_stops_pulling_and_discards_the_done_value():
+    """(pyfect) runIntoPubSub, one item at a time, does as runIntoPubSubArray"""
+    pubsub = yield from fx.PubSub[int].unbounded()
+    subscription = yield from pubsub.subscribe()
+    ended: object = yield from (
+        channel.from_iterable([1, 2]).concat(channel.end("done")).run_into_pubsub(pubsub)
+    )
+    assert ended is None
+    assert (yield from subscription.take_all()) == (1, 2)
+    pulled: list[int] = []
+
+    def pull(n: int) -> fx.Effect[object]:
+        pulled.append(n)
+        return pubsub.shutdown()
+
+    yield from channel.from_iterable([3, 4]).tap(pull).run_into_pubsub(pubsub)
+    assert pulled == [3]

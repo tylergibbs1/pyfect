@@ -388,8 +388,8 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
         return _SuspendTake(attempt)
 
     def peek(self) -> Effect[A, E]:
-        """Wait for an item and succeed with it, leaving it in the queue.
-        Offers waiting on a rendezvous queue are not visible to ``peek``."""
+        """Wait for an item and succeed with it, leaving it in the queue; on a
+        rendezvous queue, leaving the offer it belongs to waiting."""
         return _Suspend(self._peek_attempt)
 
     def _peek_attempt(self) -> Effect[A, E]:
@@ -397,11 +397,18 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
             match self._state:
                 case st.Done(cause=cause):
                     return _FailCause(cause)
-                case st.Open(takers=takers) | st.Closing(takers=takers):
-                    if not self._items:
-                        ready = self._finished_or(lambda: bool(self._items))
-                        return takers.wait(ready, self).and_then(_Suspend(self._peek_attempt))
-                    return _Succeed(self._items[0])
+                case (
+                    st.Open(offers=offers, takers=takers) | st.Closing(offers=offers, takers=takers)
+                ):
+                    if self._items:
+                        return _Succeed(self._items[0])
+                    visible = self._is_rendezvous()
+                    if visible and offers:
+                        return _Succeed(st.next_item(offers[0]))
+                    ready = self._finished_or(
+                        lambda: bool(self._items) or (visible and bool(offers))
+                    )
+                    return takers.wait(ready, self).and_then(_Suspend(self._peek_attempt))
 
     @overload
     def clear[AA](self: Queue[AA, Done[Any]]) -> Effect[list[AA], Never]: ...
@@ -509,14 +516,13 @@ class Queue[A, E = Never](Enqueue[A, E], Dequeue[A, E]):
         given one."""
         if self._capacity is None:
             return 2**62
+        if offers:
+            return 0
         if self._capacity > 0:
-            return 0 if offers else max(0, self._capacity - len(self._items))
+            return max(0, self._capacity - len(self._items))
         if self._strategy == "sliding":
             # The push trims the buffer back to one item per taker.
             return len(takers)
-        # A ``peek`` does not see the offers waiting, so only a new one ends it.
-        if offers and takers.any_ready():
-            return 0
         # As Effect's ``free``: items already handed over wait for their takers.
         return max(0, len(takers) - len(self._items))
 

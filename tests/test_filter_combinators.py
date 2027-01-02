@@ -7,7 +7,7 @@ from typing import Never
 
 import pyfect as fx
 from pyfect import testing
-from pyfect.cause import Cause, Die, Fail
+from pyfect.cause import Cause, Die, Fail, Interrupt
 from pyfect.duration import millis
 
 
@@ -15,9 +15,22 @@ def _tagged(e: str) -> fx.Result[str, str]:
     return fx.Err(f"x:{e}")
 
 
-def test_catch_filter_without_or_else_refails_with_the_original_error() -> None:
+def test_catch_filter_without_or_else_fails_with_the_rejected_rest() -> None:
     eff = fx.fail("e1").catch_filter(_tagged, fx.succeed)
-    assert testing.run_test(eff.exit()) == fx.exit.fail("e1")
+    assert testing.run_test(eff.exit()) == fx.exit.fail("x:e1")
+
+
+def test_catch_filter_refails_with_only_the_filter_failures() -> None:
+    """Effect.test.ts 'catchFilter' > 're-fails with only the filter failures' (#12220)."""
+
+    def strings(e: str | int) -> fx.Result[str, str]:
+        return fx.Ok(e) if isinstance(e, str) else fx.Err(f"rejected: {e}")
+
+    cause: Cause[str | int] = Cause((Fail(1), Interrupt(1), Fail("accepted"), Fail(2)))
+    exit = testing.run_test_exit(
+        fx.fail_cause(cause).catch_filter(strings, lambda _: fx.succeed("recovered"))
+    )
+    assert exit == fx.Failure(Cause((Fail("rejected: 1"), Interrupt(1), Fail("rejected: 2"))))
 
 
 def test_catch_filter_sends_the_rejected_rest_to_or_else() -> None:

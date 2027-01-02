@@ -14,9 +14,6 @@ Adapted, with the reason:
 - "supports declarations with concrete StringTree encodings" checks the
   ``urllib`` split result (``S.URL``), which keeps the text as given (no
   trailing ``/`` added, as ``new URL`` does).
-- "decodes records and arrays under env prefixes containing underscores"
-  reads the record with ``S.Record``: ``config.dict_of`` does not read one
-  there in 0.7.x (docs/PARITY.md).
 - "loads matching numeric record keys" gives ``int`` / ``float`` keys:
   Python mappings keep a key's type.
 
@@ -619,7 +616,7 @@ def test_from_env_decodes_and_validates_record_values():
 def test_from_env_decodes_records_and_arrays_under_env_prefixes_containing_underscores():
     """fromEnv provider: decodes records and arrays under env prefixes containing underscores"""
     assert_success(
-        config.schema(S.Record(S.String, S.String), "MY_APP"),
+        config.dict_of(S.String, "MY_APP"),
         env({"MY_APP_HOST": "localhost", "MY_APP_PORT": "5432"}),
         {"HOST": "localhost", "PORT": "5432"},
     )

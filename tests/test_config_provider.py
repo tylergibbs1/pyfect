@@ -292,7 +292,7 @@ def test_from_env_record_reads_its_names_when_made_and_its_values_at_each_lookup
     assert _load(provider, ["X", "Y"]) == fx.Ok(Value("4"))
 
 
-# --- variables whose names only continue the one a config reads ---------------------
+# --- variables whose names continue the one a config reads --------------------------
 
 
 class _Pool(TypedDict):
@@ -301,7 +301,6 @@ class _Pool(TypedDict):
 
 class _Service(TypedDict):
     PORT: float
-    DATABASE_URL: NotRequired[str]
     DB_POOL: NotRequired[_Pool]
 
 
@@ -317,36 +316,17 @@ def test_an_optional_struct_under_a_name_with_an_underscore_is_read():
     )
 
 
-def test_an_optional_key_stays_absent_when_only_longer_unrelated_names_are_set():
-    provider = cp.from_env(
-        env={"PORT": "1", "DATABASE_URL_REPLICA": "replica", "DB_POOL_DOCS": "a page"}
-    )
+def test_a_string_is_read_next_to_a_name_that_continues_its_own():
+    provider = cp.from_env(env={"DATABASE_URL": "db", "DATABASE_URL_REPLICA": "replica"})
 
-    assert _read(config.schema(S.Struct(_Service)), provider) == fx.Ok({"PORT": 1})
+    assert _read(config.string("DATABASE_URL"), provider) == fx.Ok("db")
 
 
-def test_a_struct_takes_its_default_when_only_unrelated_names_are_set():
-    cfg = config.schema(S.Struct(_Pool), "DB_POOL").with_default({"MAX": 10})
+def test_dict_of_reads_the_entries_of_the_names_that_continue_its_own():
+    provider = cp.from_env(env={"FEATURE_FLAGS": "a=1", "FEATURE_FLAGS_URL": "flags.test"})
 
-    assert _read(cfg, cp.from_env(env={"DB_POOL_DOCS": "a page"})) == fx.Ok({"MAX": 10})
-
-
-def test_dict_of_reads_its_string_or_default_next_to_a_longer_name():
-    no_flags: dict[str, str] = {}
-    cfg = config.dict_of(S.String, "FEATURE_FLAGS").with_default(no_flags)
-
-    unset = cp.from_env(env={"FEATURE_FLAGS_URL": "flags.test"})
-    assert _read(cfg, unset) == fx.Ok(no_flags)
-    both = cp.from_env(env={"FEATURE_FLAGS": "a=1", "FEATURE_FLAGS_URL": "flags.test"})
-    assert _read(cfg, both) == fx.Ok({"a": "1"})
-
-
-def test_or_else_prefers_a_record_of_the_fallback_to_names_that_only_continue_the_path():
-    file = cp.from_unknown({"MY_APP": {"HOST": "file", "PORT": "80"}})
-    provider = cp.from_env(env={"MY_APP_HOST": "env"}).or_else(file)
-
-    assert _read(config.schema(S.Record(S.String, S.String), "MY_APP"), provider) == fx.Ok(
-        {"HOST": "env", "PORT": "80"}
+    assert _read(config.dict_of(S.String, "FEATURE_FLAGS"), provider) == fx.Ok(
+        {"URL": "flags.test"}
     )
 
 

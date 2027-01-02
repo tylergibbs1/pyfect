@@ -156,10 +156,6 @@ class WaitList:
             self._waiters.remove(waiter)
             unlocked(self._lock, [waiter.wake])
 
-    def any_ready(self) -> bool:
-        """Whether a waiter's condition holds."""
-        return any(waiter.ready() for waiter in self._waiters)
-
     def _take(self, which: Callable[[_Waiter], bool]) -> list[_Waiter]:
         """Take out the waiters ``which`` picks whose condition holds now."""
         ready: list[_Waiter] = []

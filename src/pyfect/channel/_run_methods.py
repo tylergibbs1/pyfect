@@ -219,25 +219,25 @@ class RunMethods(
         pubsub: PubSub[O],
         *,
         shutdown_on_end: bool = False,
-    ) -> Effect[D, E, R]:
-        """Publish every item to ``pubsub`` and succeed with the channel's end
-        value, which it runs to even once ``pubsub`` is closed; with
-        ``shutdown_on_end``, shut it down when the run ends, unless it was
-        ended: its subscribers still get their messages."""
+    ) -> Effect[None, E, R]:
+        """Publish every item to ``pubsub``, until the channel ends or
+        ``pubsub`` is ended or shut down; with ``shutdown_on_end``, shut it
+        down when the run ends, unless it was ended: its subscribers still
+        get their messages."""
         from pyfect.channel import _sinks
 
-        return _sinks.run_into_pubsub(self, pubsub, shutdown_on_end, array=False)
+        return _sinks.run_while_open(self, pubsub, shutdown_on_end, array=False).as_void()
 
     def run_into_pubsub_array[A, E, D, R](
         self: RunMethods[tuple[A, ...], E, D, Never, Never, None, R],
         pubsub: PubSub[A],
         *,
         shutdown_on_end: bool = False,
-    ) -> Effect[D, E, R]:
+    ) -> Effect[None, E, R]:
         """``run_into_pubsub``, publishing the items of each tuple."""
         from pyfect.channel import _sinks
 
-        return _sinks.run_into_pubsub(self, pubsub, shutdown_on_end, array=True)
+        return _sinks.run_while_open(self, pubsub, shutdown_on_end, array=True).as_void()
 
     @overload
     def to_pubsub[O, E, D, R](

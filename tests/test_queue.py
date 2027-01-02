@@ -541,19 +541,32 @@ def test_a_resumed_producer_can_wait_for_the_offer_admitted_after_it():
     assert run(program) == fx.Success([3, 4])
 
 
-def test_a_new_offer_ends_a_peek_at_a_rendezvous_where_another_offer_waits():
-    """In 0.7.x ``peek`` does not see the offer that waits, so the new one goes ahead."""
-
+def test_a_peek_at_a_rendezvous_leaves_the_offers_in_their_order():
     @fx.gen
     def program():
         q = yield from fx.Queue[int].bounded(0)
-        yield from q.offer(1).fork(start_immediately=True)
+        batch = yield from q.offer_all([1, 2]).fork(start_immediately=True)
+        yield from q.offer(3).fork(start_immediately=True)
+        seen: list[int] = []
+        for _ in range(3):
+            seen.append((yield from q.peek()))
+            seen.append((yield from q.take()))
+        return seen, batch.poll_unsafe()
+
+    assert run(program) == ([1, 1, 2, 2, 3, 3], fx.Success([]))
+
+
+def test_a_peek_waiting_at_a_rendezvous_ends_with_the_next_offer():
+    @fx.gen
+    def program():
+        q = yield from fx.Queue[int].bounded(0)
         peeker = yield from q.peek().fork(start_immediately=True)
         before = peeker.poll_unsafe()
-        yield from q.offer(2)
-        return before, peeker.poll_unsafe(), (yield from q.take_all())
+        yield from q.offer(1).fork(start_immediately=True)
+        yield from _settle()
+        return before, peeker.poll_unsafe(), (yield from q.take())
 
-    assert run(program) == (None, fx.Success(2), (2,))
+    assert run(program) == (None, fx.Success(1), 1)
 
 
 # --- take_between, peek, clear, Done (checked against Effect 4.0.6 under Node) -------

@@ -9,10 +9,12 @@ one" checks that the interrupted wait ran its canceler where Effect checks that 
 ``AbortSignal`` was aborted; ``fx.callback`` has no signal, its canceler is the cleanup.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any, cast
+
+import pytest
 
 import pyfect as fx
 from pyfect import layer, supervisor, testing
@@ -192,6 +194,26 @@ def test_a_race_reports_the_set_of_fibers_it_forked():
     assert block.members is not None
     assert len(block.members) == 2
     assert all(isinstance(member, fx.Fiber) for member in block.members)
+
+
+@pytest.mark.parametrize("wait", [fx.Fiber.await_all, fx.Fiber.join_all, fx.Fiber.interrupt_all])
+@testing.effect
+def test_a_wait_for_several_fibers_reports_a_list_of_them(
+    wait: Callable[[Iterable[AnyFiber]], fx.Effect[object]],
+):
+    """(pyfect) awaitAll, joinAll and interruptAll report an array of the fibers"""
+    gate = fx.Deferred[None]()
+    first = yield from gate.wait().uninterruptible().fork_daemon()
+    second = yield from gate.wait().uninterruptible().fork_daemon()
+    recorder = Recorder()
+    waiting = yield from _supervised(wait(iter([first, second])).fork_daemon(), recorder)
+    while "block" not in recorder.tags_of(waiting):
+        yield from fx.yield_now()
+    [block] = [e for e in recorder.events if e.tag == "block" and e.fiber is waiting]
+    assert isinstance(block.blocked_on, list)
+    assert block.members == [first, second]
+    yield from gate.succeed(None)
+    yield from waiting.await_exit()
 
 
 @testing.effect

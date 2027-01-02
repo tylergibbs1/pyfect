@@ -78,9 +78,9 @@ class ErrorMethods(EffectBase[A_co, E_co, R_co]):
         return _core._MatchCause(as_effect(self), _catching_if(predicate, f, or_else), None)
 
     @overload
-    def catch_filter[EB, B, X, E2 = Never, R2 = Never](
+    def catch_filter[EB, X, B, E2 = Never, R2 = Never](
         self, filter: Callable[[E_co], Result[EB, X]], f: Callable[[EB], Effect[B, E2, R2]]
-    ) -> Effect[A_co | B, E_co | E2, R_co | R2]: ...
+    ) -> Effect[A_co | B, X | E2, R_co | R2]: ...
     @overload
     def catch_filter[EB, X, B, C, EE = Never, RR = Never](
         self,
@@ -97,8 +97,9 @@ class ErrorMethods(EffectBase[A_co, E_co, R_co]):
         or_else: Callable[[Any], Effect[Any, Any, Any]] | None = None,
     ) -> Effect[Any, Any, Any]:
         """Recover with ``f(value)`` from a typed error ``filter`` maps to
-        ``Ok(value)``. One it maps to ``Err(rest)`` goes to ``or_else(rest)``,
-        or keeps failing with the original error."""
+        ``Ok(value)``. One it maps to ``Err(rest)`` goes to ``or_else(rest)``, or
+        fails with ``rest``; the cause's later errors go through ``filter`` too,
+        and those it accepts are left out."""
 
         def handle(cause: Cause[Any]) -> Effect[Any, Any, Any]:
             found = cause.find_recoverable_error()
@@ -108,7 +109,9 @@ class ErrorMethods(EffectBase[A_co, E_co, R_co]):
                 case Ok(value):
                     return f(value)
                 case Err(rest):
-                    return _core._FailCause(cause) if or_else is None else or_else(rest)
+                    if or_else is not None:
+                        return or_else(rest)
+                    return _core._FailCause(rejected_cause(cause, filter, found, rest))
 
         return _core._MatchCause(as_effect(self), handle, None)
 

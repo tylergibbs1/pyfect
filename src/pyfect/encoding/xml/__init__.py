@@ -276,7 +276,10 @@ def encode[IE = Never, D = None]() -> Channel[
 def to_events(element: Element) -> tuple[Event, *tuple[Event, ...]]:
     """``element`` as events: its start tag, the events of its children in
     order, and its end tag. Each string child is one ``Text``, even an empty one.
-    Names and characters are not checked; the encoders check them.
+    Names and characters are not checked; the encoders check them. An element
+    with a ``local_name``, such as one collected from events decoded with
+    ``namespaces="strict"``, keeps its ``namespace`` and ``local_name`` on its
+    start and end events, so paths in Clark notation still match them.
 
     A collected subtree does not carry the ``xmlns`` declarations it inherited,
     so supply the same bindings on it, or around it, when writing it elsewhere
@@ -286,14 +289,14 @@ def to_events(element: Element) -> tuple[Event, *tuple[Event, ...]]:
         stream.from_iterable(to_events(note)).pipe_through_channel(encode_string())
         # '<note id="1">Hi <b>there</b></note>'
     """
-    first: Event = StartElement(element.name, element.attributes)
+    first: Event = _start_event(element)
     out: list[Event] = []
     # Each open element and the index of its next child, so depth costs no stack
     stack: list[tuple[Element, int]] = [(element, 0)]
     while stack:
         current, index = stack[-1]
         if index == len(current.children):
-            out.append(EndElement(current.name))
+            out.append(_end_event(current))
             stack.pop()
             continue
         stack[-1] = (current, index + 1)
@@ -301,9 +304,26 @@ def to_events(element: Element) -> tuple[Event, *tuple[Event, ...]]:
         if isinstance(child, str):
             out.append(Text(child))
         else:
-            out.append(StartElement(child.name, child.attributes))
+            out.append(_start_event(child))
             stack.append((child, 0))
     return (first, *out)
+
+
+def _start_event(element: Element) -> StartElement:
+    if element.local_name is None:
+        return StartElement(element.name, element.attributes)
+    return StartElement(
+        element.name,
+        element.attributes,
+        namespace=element.namespace,
+        local_name=element.local_name,
+    )
+
+
+def _end_event(element: Element) -> EndElement:
+    if element.local_name is None:
+        return EndElement(element.name)
+    return EndElement(element.name, element.namespace, element.local_name)
 
 
 publish(globals())

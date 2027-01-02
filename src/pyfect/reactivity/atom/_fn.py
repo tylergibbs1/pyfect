@@ -89,6 +89,21 @@ class _Call[Arg]:
     arg: Arg | InterruptSignal | None
 
 
+def _run_with(
+    ctx: WriteContext[Any], arg_atom: Writable[_Call[Any], _Call[Any]], call: _Call[Any]
+) -> None:
+    """Store the call and run it, also when nobody observes the function atom or a
+    finalizer of its previous run raises."""
+
+    def body() -> None:
+        try:
+            ctx.set(arg_atom, call)
+        finally:
+            ctx.refresh_self()
+
+    batch(body)
+
+
 def make_result_fn(
     f: Callable[[Any, FnContext], Effect[Any, Any, Any] | Stream[Any, Any, Any]],
     initial_value: Some[Any] | None,
@@ -136,14 +151,8 @@ def make_result_fn(
         return make_stream(get, value, initial, services)
 
     def write(ctx: WriteContext[Any], arg: Any) -> None:
-        def body() -> None:
-            if arg is Reset:
-                ctx.set(arg_atom, _Call[Any](0, None))
-            else:
-                ctx.set(arg_atom, _Call(ctx.get(arg_atom).counter + 1, arg))
-            ctx.refresh_self()
-
-        batch(body)
+        counter = 0 if arg is Reset else ctx.get(arg_atom).counter + 1
+        _run_with(ctx, arg_atom, _Call(counter, None if arg is Reset else arg))
 
     return read, write, arg_atom
 
@@ -219,11 +228,7 @@ def fn_sync(
         return result if has_initial else Some(result)
 
     def write(ctx: WriteContext[Any], arg: Any) -> None:
-        def body() -> None:
-            ctx.set(arg_atom, _Call(ctx.get(arg_atom).counter + 1, arg))
-            ctx.refresh_self()
-
-        batch(body)
+        _run_with(ctx, arg_atom, _Call(ctx.get(arg_atom).counter + 1, arg))
 
     return writable(read, write)
 

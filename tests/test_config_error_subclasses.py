@@ -1,5 +1,6 @@
-"""Subclasses of ``ConfigError`` that programs can define today: mixed with a built-in exception,
-with a constructor that wraps the cause, and strict about their attributes or their state."""
+"""The message of a ``ConfigError`` is that of the cause it was made with, also in its copies and
+in subclasses: mixed with a built-in exception, with a constructor that wraps the cause, and
+strict about their attributes or their state."""
 
 from __future__ import annotations
 
@@ -49,12 +50,46 @@ class _WrapsInInit(ConfigError):
 
 
 @pytest.mark.parametrize("cls", [_WrapsAfterInit, _WrapsInInit])
-def test_a_constructor_that_wraps_the_cause_shows_the_wrapped_one(cls: type[ConfigError]) -> None:
+def test_a_constructor_that_replaces_the_cause_keeps_the_message_it_was_made_with(
+    cls: type[ConfigError],
+) -> None:
     error = cls(SourceError("disk gone"))
-    assert error.message == str(error) == "SourceError: prod: disk gone"
+    assert error.cause == SourceError("prod: disk gone")
+    for made in (error, *(make(error) for make in _COPIES)):
+        assert made.message == "SourceError: disk gone"
+
+
+class _WrapsForSuper(ConfigError):
+    def __init__(self, cause: SourceError | SchemaError) -> None:
+        super().__init__(SourceError(f"prod: {cause.message}"))
+
+
+class _OwnMessage(ConfigError):
+    @property
+    def message(self) -> str:
+        return f"prod: {self.cause.message}"
+
+
+def test_a_subclass_shows_a_wrapped_cause_it_passes_on_or_a_message_of_its_own() -> None:
+    assert _WrapsForSuper(SourceError("disk gone")).message == "SourceError: prod: disk gone"
+    own = _OwnMessage(SourceError("first"))
+    own.cause = SourceError("second")
+    assert own.message == str(own) == "prod: second"
+
+
+@pytest.mark.parametrize("cause", [SourceError("second"), None])
+def test_a_copy_keeps_the_message_when_the_cause_was_replaced(cause: SourceError | None) -> None:
+    error = ConfigError(SourceError("first"))
+    error.add_note("a note")
+    error.cause = cast("Any", cause)
     for copied in (make(error) for make in _COPIES):
-        # A copy runs the constructor, which wraps the cause again.
-        assert copied.message == str(copied) == "SourceError: prod: prod: disk gone"
+        assert (copied.message, copied.cause) == ("SourceError: first", cause)
+        assert copied.__notes__ == ["a note"]
+
+
+def test_an_error_as_made_is_pickled_as_0_7_pickled_it() -> None:
+    error = ConfigError(SourceError("disk gone"))
+    assert error.__reduce__()[1:] == ((ConfigError, {"cause": error.cause}), {})
 
 
 class _StrictState(ConfigError):
@@ -79,3 +114,4 @@ def test_a_strict_subclass_is_copied_after_its_cause_is_replaced(
     for copied in (make(error) for make in _COPIES):
         assert type(copied) is cls
         assert copied.cause == cause
+        assert copied.message == "SourceError: first"

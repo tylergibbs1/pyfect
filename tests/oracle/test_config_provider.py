@@ -3,10 +3,6 @@
 Each test's docstring is the Effect test title. Effect's ``fromDotEnv`` and
 ``fromDir`` tests mock the ``FileSystem`` service with ``layerNoop``; here
 they subclass ``NoopFileSystem``.
-
-Adapted: in "intermediate node can be both a value and a container" the path
-``["A_B"]`` stays a ``Value`` in 0.7.x, where Effect has a ``Record`` holding
-it (docs/PARITY.md).
 """
 
 from collections.abc import Callable
@@ -527,7 +523,7 @@ def test_intermediate_node_can_be_both_a_value_and_a_container():
     """intermediate node can be both a value and a container (A_B and A_B_C)"""
     provider = cp.from_env(env={"A_B": "value1", "A_B_C": "value2"})
 
-    assert_success(provider, ["A_B"], Value("value1"))
+    assert_success(provider, ["A_B"], Record(keys("C"), "value1"))
     assert_success(provider, ["A"], Record(keys("B")))
     assert_success(provider, ["A", "B"], Record(keys("C"), "value1"))
     assert_success(provider, ["A", "B", "C"], Value("value2"))

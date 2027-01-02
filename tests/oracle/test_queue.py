@@ -22,7 +22,6 @@ Omitted, with the reason:
   taker ...", "flush releases a waiting taker ...", "flushUnsafe coalesces
   scheduled releases ...", "flush is a no-op after shutdown", "flush keeps a
   buffered message ...", "flushUnsafe preserves later offers ...").
-- "zero-capacity peek views a pending offer" (after 4.2.1): waits for 0.8.0.
 """
 
 from collections.abc import Callable, Sequence
@@ -969,3 +968,12 @@ def test_a_resumed_producer_does_not_offer_ahead_of_a_pending_offer():
     yield from queue.offer(4).fork(start_immediately=True)
     yield from queue.take_all()
     assert (yield from queue.take_all()) == (3, 4)
+
+
+@testing.effect
+def test_zero_capacity_peek_views_a_pending_offer():
+    """zero-capacity peek views a pending offer"""
+    queue = yield from fx.Queue[int].bounded(0)
+    yield from queue.offer(1).fork(start_immediately=True)
+    peeked = yield from queue.peek().fork(start_immediately=True)
+    assert peeked.poll_unsafe() == fx.Success(1)

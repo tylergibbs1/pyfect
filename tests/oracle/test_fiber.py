@@ -125,6 +125,24 @@ def _cleanup_waits_for(latch: fx.Latch, cleaned: list[bool]) -> fx.Effect[Never]
     return fx.never.on_interrupt(latch.wait().and_then(fx.sync(lambda: cleaned.append(True))))
 
 
+@pytest.mark.parametrize("wait", [fx.Fiber.await_all, fx.Fiber.join_all])
+@testing.effect
+def test_waiting_for_all_reads_the_fibers_once_when_the_effect_runs(
+    wait: Callable[[list[fx.Fiber[Any, Any]]], fx.Effect[list[Any]]],
+):
+    """(pyfect) awaitAll and joinAll read their iterable once, as the effect runs, before the
+    first fiber is done"""
+    gate = fx.Deferred[None]()
+    first = yield from gate.wait().fork()
+    fibers: list[fx.Fiber[Any, Any]] = [first]
+    waiting = wait(fibers)
+    fibers.append((yield from fx.succeed(1).fork()))
+    running = yield from waiting.fork(start_immediately=True)
+    fibers.append((yield from fx.never.fork()))
+    yield from gate.succeed(None)
+    assert len((yield from running.join())) == 2
+
+
 @testing.effect
 def test_interrupt_all_awaits_fibers_passed_as_a_one_shot_iterable():
     """interruptAll awaits fibers passed as a one-shot iterable"""

@@ -91,6 +91,15 @@ def woke_other_run[A](entry: Offer[A], lock: Lock, wake: Callable[[Offer[A]], No
     return True
 
 
+def next_item[A](entry: Offer[A]) -> A:
+    """The item a take of ``entry`` would get."""
+    match entry:
+        case OfferOne(item=item):
+            return item
+        case OfferMany(items=items, admitted=admitted):
+            return items[admitted]
+
+
 def take_offer[A](
     offers: deque[Offer[A]], lock: Lock, wake: Callable[[Offer[A]], None]
 ) -> A | None:

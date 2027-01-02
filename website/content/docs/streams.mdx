@@ -333,10 +333,11 @@ With those events, a path given to `elements` can match namespaces: `"{urn:feed}
 namespace. Without `namespaces="strict"`, such a path fails with an `"InvalidEvent"` error. Other
 names in a path match as written.
 
-Matching doesn't change any names. Collected elements keep theirs as written, so one match can
-have children named `title`, `a:title` and `m:title`, and your code has to handle those prefixes.
-An element collected from `namespaces="strict"` events also has `namespaces`, the bindings in
-scope at it, inherited ones included. `xml.attribute(element, namespace, local_name)` reads an
+Matching doesn't change any names: one match can have children named `title`, `a:title` and
+`m:title`. An element collected from `namespaces="strict"` events also has its resolved
+`namespace` and `local_name`, which are the same whatever the prefix, and `namespaces`, the
+bindings in scope at it, inherited ones included. All three count when elements are compared, and
+`xml.to_events` keeps the resolved name on the events it makes. `xml.attribute(element, namespace, local_name)` reads an
 attribute by namespace URI, whatever its prefix, and `xml.resolve_qname(element, value)` resolves
 a qualified name inside a value, such as `xsi:type="tns:Order"`, to a `QName`, as Effect's
 `Xml.attribute` and `Xml.resolveQName` do. Both return an `Option`: `Some` with the value, or

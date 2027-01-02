@@ -69,7 +69,8 @@ released when it leaves the cache. As in Effect, a few things follow from that:
   entry, already expired, until that read; `Cache` keeps nothing.
 - `invalidate` during a lookup releases the entry's resources as the lookup ends, so the callers
   waiting on it get a value whose resources are already closed.
-- A `refresh` still running when its key is invalidated caches the key again when it ends.
+- A `refresh` whose key is invalidated meanwhile also gives its caller a value whose resources are
+  already closed, and leaves the cache as it is.
 
 ## Pooling connections
 

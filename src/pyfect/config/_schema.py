@@ -22,7 +22,6 @@ from pyfect.cause import Cause, Die, Fail, Interrupt, Reason
 from pyfect.config._config import Config, Resolution
 from pyfect.config._error import ConfigError
 from pyfect.config_provider import Array, ConfigProvider, Node, Path, Record, SourceError
-from pyfect.config_provider._node import is_inferred
 from pyfect.effect import fail, fail_cause, succeed
 from pyfect.result import Err, Ok
 from pyfect.schema import Codec, SchemaError, ast
@@ -89,8 +88,7 @@ def schema[A](codec: Codec[A, object, Never, object], path: str | Path | None = 
                 on_failure=failed, on_success=lambda value: succeed(Ok(value))
             )
 
-        found = _load(provider, full).flat_map(partial(_readable, encoded))
-        return found.flat_map(decode).catch_cause(_source_errors)
+        return _load(provider, full).flat_map(decode).catch_cause(_source_errors)
 
     return Config(run)
 
@@ -178,47 +176,6 @@ def _child(cursor: _Cursor, segment: str | int) -> Effect[_Cursor]:
     return _load(cursor.provider, (*cursor.path, segment))
 
 
-def _declared(cursor: _Cursor, shape: ast.AST, key: str) -> Effect[_Cursor]:
-    return _child(cursor, key).flat_map(partial(_readable, shape))
-
-
-def _readable(shape: ast.AST, cursor: _Cursor) -> Effect[_Cursor]:
-    """``cursor``, or one at nothing where only longer names say its node is
-    there and ``shape`` reads none of them: ``DATABASE_URL_REPLICA`` alone
-    is no ``DATABASE_URL``."""
-    if not is_inferred(cursor.node):
-        return succeed(cursor)
-    return _reads(ast.to_encoded(shape), cursor).map(
-        lambda reads: cursor if reads else replace(cursor, node=None)
-    )
-
-
-def _reads(shape: ast.AST, cursor: _Cursor) -> Effect[bool]:
-    match shape:
-        case ast.Objects() if isinstance(cursor.node, Record) and not shape.index_signatures:
-            keys = [(p.type, p.name) for p in shape.properties if isinstance(p.name, str)]
-            return _any([partial(_holds, cursor, type_, key) for type_, key in keys])
-        case ast.Union():
-            return _any([partial(_reads, member, cursor) for member in shape.types])
-        case ast.Class():
-            return _reads(shape.shape.encoded, cursor)
-        case ast.Suspend():
-            return _reads(shape.target, cursor)
-        case _:
-            return succeed(_has_input(shape, cursor.node))
-
-
-def _holds(cursor: _Cursor, shape: ast.AST, key: str) -> Effect[bool]:
-    return _declared(cursor, shape, key).map(lambda found: found.node is not None)
-
-
-def _any(checks: list[Callable[[], Effect[bool]]]) -> Effect[bool]:
-    if not checks:
-        return succeed(False)
-    first, *rest = checks
-    return first().flat_map(lambda found: succeed(True) if found else _any(rest))
-
-
 class _CursorWalk:
     """Effect's ``toConfigCursorAST``: each node of the encoded shape (the
     node, or the last node of its encoding chain) decodes from a cursor."""
@@ -292,19 +249,18 @@ class _CursorWalk:
 
 
 def _objects(node: ast.Objects) -> _Materialize:
-    declared = {p.name: p.type for p in node.properties if isinstance(p.name, str)}
+    names = [p.name for p in node.properties if isinstance(p.name, str)]
 
     def materialize(cursor: _Cursor) -> Effect[object]:
         found = cursor.node
         if not isinstance(found, Record):
             return succeed(_UNDEFINED)
-        loads: dict[str, _Load] = {
-            key: partial(_declared, cursor, shape, key) for key, shape in declared.items()
-        }
-        for key in found.keys:
-            if any(i.selects(key) for i in node.index_signatures):
-                loads.setdefault(key, partial(_child, cursor, key))
-        return _load_record(list(loads.items()), {}, 0)
+        keys = list(dict.fromkeys(names))
+        if node.index_signatures:
+            for key in found.keys:
+                if key not in keys and any(i.selects(key) for i in node.index_signatures):
+                    keys.append(key)
+        return _load_record(cursor, keys, {}, 0)
 
     return materialize
 
@@ -316,24 +272,20 @@ def _arrays(cursor: _Cursor) -> Effect[object]:
     return _load_array(cursor, found.length, [], 0)
 
 
-type _Load = Callable[[], Effect[_Cursor]]
-
-
 def _load_record(
-    entries: list[tuple[str, _Load]], out: dict[str, _Cursor], i: int
+    cursor: _Cursor, keys: list[str], out: dict[str, _Cursor], i: int
 ) -> Effect[object]:
-    if i == len(entries):
+    if i == len(keys):
         return succeed(out)
-    _, load = entries[i]
-    return load().flat_map(partial(_keep_entry, entries, out, i))
+    return _child(cursor, keys[i]).flat_map(partial(_keep_entry, cursor, keys, out, i))
 
 
 def _keep_entry(
-    entries: list[tuple[str, _Load]], out: dict[str, _Cursor], i: int, child: _Cursor
+    cursor: _Cursor, keys: list[str], out: dict[str, _Cursor], i: int, child: _Cursor
 ) -> Effect[object]:
     if child.node is not None:
-        out[entries[i][0]] = child
-    return _load_record(entries, out, i + 1)
+        out[keys[i]] = child
+    return _load_record(cursor, keys, out, i + 1)
 
 
 def _load_array(cursor: _Cursor, length: int, out: list[_Cursor], i: int) -> Effect[object]:

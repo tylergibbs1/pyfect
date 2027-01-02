@@ -30,7 +30,7 @@ def test_a_read_through_unobserved_atoms_sees_the_batch_so_far(timers: FakeTimer
     assert seen == [5]
 
 
-def test_a_finalizer_failing_under_a_read_is_raised_by_the_batch(timers: FakeTimers):
+def test_a_finalizer_failing_under_a_read_still_leaves_the_new_value(timers: FakeTimers):
     registry = timers.registry()
     count = atom.make(1)
     doubled = count.map(lambda n: n * 2)
@@ -49,16 +49,32 @@ def test_a_finalizer_failing_under_a_read_is_raised_by_the_batch(timers: FakeTim
 
     total = atom.make(read)
     registry.mount(total)
-    seen: list[int] = []
 
     def body() -> None:
         registry.set(count, 2)
-        seen.append(registry.get(total))
+        registry.get(total)
 
     with pytest.raises(Broken):
         atom.batch(body)
-    assert seen == [4]
+    assert registry.get(total) == 4
     assert builds == [2, 4]
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_a_called_function_atom_runs_when_nobody_observes_it(batched: bool, timers: FakeTimers):
+    registry = timers.registry()
+    runs: list[int] = []
+
+    def run(n: int, _get: atom.FnContext) -> int:
+        runs.append(n)
+        return n
+
+    save = atom.fn_sync(run)
+    if batched:
+        atom.batch(lambda: registry.set(save, 1))
+    else:
+        registry.set(save, 1)
+    assert runs == [1]
 
 
 def test_a_result_of_a_build_the_batch_outdated_does_not_end_its_rebuild(timers: FakeTimers):

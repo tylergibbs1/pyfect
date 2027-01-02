@@ -19,15 +19,19 @@ from pyfect.exit import Exit, Failure
 
 def await_all[A, E](fibers: Iterable[Fiber[A, E]]) -> Effect[list[Exit[A, E]]]:
     """Wait for every fiber, one after another; succeed with their exits in
-    order. ``fibers`` is read when the effect runs."""
+    order. ``fibers`` is read once, when the effect runs."""
 
-    def register(resume: Callable[[Effect[list[Exit[A, E]]]], None]) -> Effect[None]:
-        state = _AwaitAll(iter(fibers), resume)
-        state.loop()
-        return _Sync(state.cancel)
+    def wait() -> Effect[list[Exit[A, E]]]:
+        awaited = list(fibers)
 
-    # Effect 4.2 prepares the wait in a separate step before registering.
-    return _Suspend(lambda: _Callback(register))
+        def register(resume: Callable[[Effect[list[Exit[A, E]]]], None]) -> Effect[None]:
+            state = _AwaitAll(iter(awaited), resume)
+            state.loop()
+            return _Sync(state.cancel)
+
+        return _Callback(register, awaited)
+
+    return _Suspend(wait)
 
 
 class _AwaitAll[A, E]:
@@ -70,13 +74,17 @@ class _AwaitAll[A, E]:
 def join_all[A, E](fibers: Iterable[Fiber[A, E]]) -> Effect[list[A], E]:
     """Wait for every fiber and succeed with their values in order. The
     first failure ends the wait with that failure; the other fibers keep
-    running."""
+    running. ``fibers`` is read once, when the effect runs."""
 
-    def register(resume: Callable[[Effect[list[A], E]], None]) -> Effect[None] | None:
+    def wait() -> Effect[list[A], E]:
         joined = list(fibers)
-        if not joined:
-            resume(_Succeed([]))
-            return None
+        return _join(joined) if joined else _Succeed([])
+
+    return _Suspend(wait)
+
+
+def _join[A, E](joined: list[Fiber[A, E]]) -> Effect[list[A], E]:
+    def register(resume: Callable[[Effect[list[A], E]], None]) -> Effect[None]:
         values: list[Any] = [None] * len(joined)
         removers: list[Callable[[], None]] = []
         done = 0
@@ -108,8 +116,7 @@ def join_all[A, E](fibers: Iterable[Fiber[A, E]]) -> Effect[list[A], E]:
             removers.append(fiber.add_observer_unsafe(observer_for(index)))
         return _Sync(stop)
 
-    # As with await_all, there is a step before observer registration.
-    return _Suspend(lambda: _Callback(register))
+    return _Callback(register, joined)
 
 
 def interrupt_all_as(fibers: Iterable[Fiber[Any, Any]], by: int | None) -> Effect[None]:

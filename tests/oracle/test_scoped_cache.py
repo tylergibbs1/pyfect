@@ -998,6 +998,78 @@ def test_refresh_resource_cleanup_for_old_entry_after_refresh():
     assert tracker.cleaned_up == ["test"]
 
 
+class _GatedLookups:
+    """A lookup that acquires its number, then waits for ``results[number - 1]``."""
+
+    def __init__(self) -> None:
+        self.results: list[fx.Deferred[int]] = []
+        self.released: list[int] = []
+
+    def lookup(self, _key: str) -> fx.Effect[int, Never, fx.Scope]:
+        result = fx.Deferred[int]()
+        self.results.append(result)
+        number = len(self.results)
+
+        def release(n: int, _ex: fx.Exit[Any, Any]) -> fx.Effect[None]:
+            return fx.sync(lambda: self.released.append(n))
+
+        return fx.acquire_release(fx.succeed(number), release).and_then(result.wait())
+
+
+_INVALIDATIONS: dict[str, Callable[[fx.ScopedCache[str, int]], fx.Effect[object]]] = {
+    "invalidate": lambda cache: cache.invalidate("k"),
+    "invalidateWhen": lambda cache: cache.invalidate_when("k", lambda _: True),
+    "invalidateAll": lambda cache: cache.invalidate_all(),
+}
+
+
+@pytest.mark.parametrize("name", _INVALIDATIONS)
+@testing.effect
+def test_invalidation_stops_only_earlier_refreshes_from_updating_the_cache(name: str):
+    """%s stops only earlier refreshes from updating the cache"""
+    lookups = _GatedLookups()
+    cache = yield from fx.ScopedCache.make(lookups.lookup, capacity=1)
+    refresh = cache.refresh("k").fork(start_immediately=True)
+
+    yield from cache.set("k", 0)
+    first = yield from refresh
+    second = yield from refresh
+    yield from _INVALIDATIONS[name](cache)
+    assert lookups.released == []
+
+    yield from lookups.results[0].succeed(1)
+    assert (yield from first.join()) == 1
+    assert not (yield from cache.has("k"))
+    assert lookups.released == [1]
+
+    yield from cache.set("k", 2)
+    third = yield from refresh
+    yield from lookups.results[1].succeed(3)
+    assert (yield from second.join()) == 3
+    assert (yield from cache.get_success("k")) == fx.Some(2)
+    assert lookups.released == [1, 2]
+
+    yield from lookups.results[2].succeed(4)
+    assert (yield from third.join()) == 4
+    assert (yield from cache.get_success("k")) == fx.Some(4)
+    assert lookups.released == [1, 2]
+
+
+@testing.effect
+def test_invalidate_stops_a_refresh_from_restoring_an_evicted_key():
+    """invalidate stops a refresh from restoring an evicted key"""
+    lookups = _GatedLookups()
+    cache = yield from fx.ScopedCache.make(lookups.lookup, capacity=1)
+    yield from cache.set("a", 0)
+    refresh = yield from cache.refresh("a").fork(start_immediately=True)
+    yield from cache.set("b", 99)
+    yield from cache.invalidate("a")
+    yield from lookups.results[0].succeed(1)
+    assert (yield from refresh.join()) == 1
+    assert (yield from cache.keys()) == ["b"]
+    assert lookups.released == [1]
+
+
 # --- invalidateAll --------------------------------------------------------------
 
 

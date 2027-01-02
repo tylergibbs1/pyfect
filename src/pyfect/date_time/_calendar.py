@@ -41,10 +41,12 @@ def add(
     milliseconds: float = 0,
     microseconds: float = 0,
 ) -> datetime:
-    """``dt`` moved by the given units, keeping its zone. Months and years
-    clamp to the last day of the month (Jan 31 + 1 month = Feb 28/29).
-    Time units are added one at a time, smallest first, each sum cut to a
-    whole millisecond toward the epoch (Effect's ``setTime``)."""
+    """``dt`` moved by the given units, keeping its zone. The order of the
+    arguments does not matter. The time units are added first, one at a time
+    from the smallest, each sum cut to a whole millisecond toward the epoch
+    (Effect's ``setTime``). Then years and months together, which clamp once
+    to the last day of the month (Jan 31 + 1 month = Feb 28/29), then weeks
+    and days."""
     zone = zone_of(dt, "dt")
     epoch_millis = Decimal(to_epoch_micros(dt)) / 1_000
     for amount, millis_per_unit in (
@@ -63,12 +65,9 @@ def add(
         return shifted
 
     def move(wall: datetime) -> datetime:
-        wall += timedelta(days=days + 7 * weeks)
-        if months:
-            wall = _with_month(wall, wall.year * 12 + wall.month - 1 + months)
-        if years:
-            wall = _with_month(wall, (wall.year + years) * 12 + wall.month - 1)
-        return wall
+        if years or months:
+            wall = _with_month(wall, (wall.year + years) * 12 + wall.month - 1 + months)
+        return wall + timedelta(days=days + 7 * weeks)
 
     return _on_wall_clock(shifted, zone, move)
 

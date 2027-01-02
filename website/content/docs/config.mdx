@@ -28,7 +28,8 @@ In the environment, a nested key is joined to its parents with `_`:
 `HOST` and `API_KEY`, and a list reads `MY_LIST_0`, `MY_LIST_1`. If only some of a struct's required
 variables are set, it fails naming the first missing one, even if it has a default. A record schema
 finds its keys by splitting names on `_`, so it sees `API`, not `API_KEY`: declare such a key in a
-struct.
+struct. A name that continues another makes that one a record, so with only `DATABASE_URL_REPLICA`
+set, an optional `DATABASE_URL` in a struct fails, as it holds no string.
 
 <include meta='title="sources.py"'>../../snippets/config/sources.py</include>
 
@@ -36,7 +37,8 @@ Constructors: `string`, `integer`, `number`, `boolean`, `port`, `url`, `duration
 `log_level`, `byte_size`, `date_time`, `redacted`, `list_of`, `dict_of`; combine with
 `config.all`, `all_dict` or `@config.gen`.
 `dict_of` also reads a separated string (`"a=1,b=2"`): `trim=True` trims keys and values, and
-`keep_empty_values=True` keeps `"empty="` as `""` instead of skipping it.
+`keep_empty_values=True` keeps `"empty="` as `""` instead of skipping it. In the environment,
+`MY_FLAGS_URL` is an entry `URL` of `dict_of(S.String, "MY_FLAGS")`, and the string is then not read.
 `url` gives a `Url` (`fx.Url`, JavaScript's `URL`), parsed as `new URL(text)` parses it;
 see [URLs](/docs/platform#urls).
 `date_time` reads text as JavaScript's `Date` does, V8's forms included (`2024-01-15`,

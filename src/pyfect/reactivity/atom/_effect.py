@@ -169,15 +169,18 @@ def make_stream[A, E](
 ) -> AsyncResult[A, E | NoSuchElementException]:
     """Run ``stream`` for this build: each chunk's last item becomes a
     waiting success; its end makes the last value final (or fails with
-    ``NoSuchElementException`` if it had none)."""
+    ``NoSuchElementException`` if this run had none)."""
     from pyfect.scope import scoped_with
 
     previous = ctx.self()
     if previous is not None and consume_skip_initial_run(ctx):
         return cast("AsyncResult[A, E | NoSuchElementException]", previous.value)
     registry = ctx.registry
+    emitted = False
 
     def step(items: tuple[A, ...]) -> None:
+        nonlocal emitted
+        emitted = True
         ctx.set_self(async_result.success(items[-1], waiting=True))
 
     def run(scope: CloseableScope) -> Effect[None, Any, Any]:
@@ -189,7 +192,7 @@ def make_stream[A, E](
         current: Any = ctx.self()
         done = filter_done(cause)
         if isinstance(done, Ok):
-            last = None if current is None else async_result.value(current.value)
+            last = async_result.value(current.value) if emitted and current is not None else None
             if last is None:
                 ctx.set_self(
                     async_result.fail_with_previous(NoSuchElementException(), previous=current)

@@ -169,8 +169,8 @@ class Lifetime[A]:
         if self.disposed:
             return
         self.node.before_write()
-        # That disposes this build when a change from before replaces it.
-        if not self.disposed:
+        # A change from before the write replaces this build, now or when the batch ends.
+        if not (self.disposed or self.node.untold):
             self.node.commit_value(value)
 
     def set[W](self, atom: Writable[Any, W], value: W, /) -> None:

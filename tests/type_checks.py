@@ -727,10 +727,10 @@ def check_filter_combinators(
     def not_found(e: NotFound | Invalid) -> fx.Result[str, Invalid]:
         return fx.Ok("nf") if isinstance(e, NotFound) else fx.Err(e)
 
-    # Without or_else a rejected error keeps failing as it was, so E stays.
+    # Without or_else it fails with what the filter rejects.
     assert_type(
         eff.catch_filter(not_found, lambda s: fx.succeed(0.5)),
-        fx.Effect[int | float, NotFound | Invalid, Port],
+        fx.Effect[int | float, Invalid, Port],
     )
 
     def from_invalid(e: Invalid) -> fx.Effect[None, Gone]:
@@ -3480,6 +3480,16 @@ def check_channel_io(
         fx.Effect[Dequeue[int, fx.Done], Never, fx.Scope],
     )
     chunks.run_into_queue(queue)  # pyright: ignore[reportArgumentType]
+
+
+def check_channel_pubsub(
+    numbers: fx.PubSub[int],
+    arrays: _Ch[tuple[int, ...], ValueError, str, object, object, object, Replica],
+) -> None:
+    """As Effect's ``runIntoPubSubArray`` type test: the end value is discarded."""
+    items = fx.channel.from_iterable([1]).concat(fx.channel.end("done"))
+    assert_type(arrays.run_into_pubsub_array(numbers), fx.Effect[None, ValueError, Replica])
+    assert_type(items.run_into_pubsub(numbers), fx.Effect[None])
 
 
 # --- streams ---------------------------------------------------------------------

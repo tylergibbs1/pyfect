@@ -32,6 +32,7 @@ from pyfect.cache._expiry import (
     overflow,
     time_to_live_of,
 )
+from pyfect.cache._refreshes import Refreshes
 from pyfect.cause import Cause
 from pyfect.cause import die as die_cause
 from pyfect.context import Context
@@ -51,7 +52,7 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
         "_entries",
         "_lock",
         "_lookup",
-        "_refreshing",
+        "_refreshes",
         "_time_to_live",
     )
 
@@ -68,10 +69,7 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
         self._time_to_live = time_to_live
         # Least recently used first.
         self._entries: dict[K, _Entry[A, E]] = {}
-        # The running refreshes of keys that were cached when they started.
-        # Kept apart from the entries: a refresh still caches its value after
-        # its key was evicted, but not after it was invalidated.
-        self._refreshing: dict[K, set[_Entry[A, E]]] = {}
+        self._refreshes = Refreshes[K]()
         # Runs on other threads share a cache: the entries and their waiter
         # counts change holding this; no lookup starts while it is held.
         self._lock = threading.Lock()
@@ -205,7 +203,7 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
         def forget() -> None:
             with self._lock:
                 self._entries.pop(key, None)
-                self._refreshing.pop(key, None)
+                self._refreshes.invalidate(key)
 
         return _Sync(forget)
 
@@ -227,7 +225,7 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
                     if self._entries.get(key) is not entry:
                         return False
                     del self._entries[key]
-                    self._refreshing.pop(key, None)
+                    self._refreshes.invalidate(key)
                     return True
 
             return entry.await_joined(fiber).map(check).catch_cause(lambda _: _Succeed(False))
@@ -247,7 +245,7 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
         def clear() -> None:
             with self._lock:
                 self._entries.clear()
-                self._refreshing.clear()
+                self._refreshes.invalidate_all()
 
         return _Sync(clear)
 
@@ -308,7 +306,7 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
             existing = self._find(fiber, key, touch=False) is not None
             entry = self._entry(fiber, key)
             if existing:
-                self._refreshing.setdefault(key, set()).add(entry)
+                self._refreshes.start(key, entry)
             else:
                 self._entries[key] = entry
                 self._evict_overflow()
@@ -342,7 +340,7 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
         def observe(_ex: Exit[A, E]) -> None:
             with self._lock:
                 entry.release = None  # no longer abandoned by its waiters leaving
-                if existing and not self._finish_refresh(key, entry):
+                if existing and not self._refreshes.finish(key, entry):
                     return
                 ttl = entry.time_to_live
                 if ttl is None:
@@ -414,17 +412,6 @@ class Cache[K: Hashable = Unsubscripted, A = Unsubscripted, E = Never, R = Never
                 else:
                     live.append((key, entry))
         return live
-
-    def _finish_refresh(self, key: K, entry: _Entry[A, E]) -> bool:
-        """``False`` when ``key`` was invalidated after the refresh started.
-        Call holding the lock."""
-        refreshing = self._refreshing.get(key)
-        if refreshing is None or entry not in refreshing:
-            return False
-        refreshing.remove(entry)
-        if not refreshing:
-            del self._refreshing[key]
-        return True
 
     def _discard(self, key: K) -> None:
         with self._lock:

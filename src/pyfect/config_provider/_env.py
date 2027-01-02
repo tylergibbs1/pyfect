@@ -27,8 +27,7 @@ def from_env_record(
     on every ``_`` (``A__B`` has an empty middle segment), and a path also
     matches the name its segments join to, so ``("NODE_ENV",)`` and
     ``("NODE", "ENV")`` both find ``NODE_ENV``, and ``("MY_APP",)`` and
-    ``("MY", "APP")`` both find the child ``HOST`` of ``MY_APP_HOST`` (the
-    first only while ``MY_APP`` has no value of its own). A path whose
+    ``("MY", "APP")`` both find the child ``HOST`` of ``MY_APP_HOST``. A path whose
     children are all array indices (``A_0``, ``A_1``) is an ``Array``; one
     with other children a ``Record``, holding the path's own value if it has
     one. An empty value is absent unless ``preserve_empty_strings``. As in
@@ -94,20 +93,16 @@ def _trie(env: Mapping[str, str | None]) -> _Trie:
 def _node_at(
     trie: _Trie, env: Mapping[str, str | None], path: Path, preserve_empty_strings: bool
 ) -> Node | None:
-    segments = [str(seg) for seg in path]
-    name = "_".join(segments)
+    name = "_".join(str(seg) for seg in path)
     leaf = env.get(name)
     if leaf == "" and not preserve_empty_strings:
         leaf = None
-    children = _children(trie, segments)
-    inferred = not children and leaf is None
-    if inferred:
-        children = _children(trie, name.split("_"))
+    children = _children(trie, name.split("_")) if path else trie
     if not children:
         return None if leaf is None else Value(leaf)
     if all(_is_index(child) for child in children):
-        return Array(max(int(child) for child in children) + 1, leaf, inferred)
-    return Record(Keys(children), leaf, inferred)
+        return Array(max(int(child) for child in children) + 1, leaf)
+    return Record(Keys(children), leaf)
 
 
 def _children(trie: _Trie, segments: list[str]) -> _Trie:

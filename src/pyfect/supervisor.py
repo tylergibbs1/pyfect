@@ -28,9 +28,8 @@ is an untracked outside wait (I/O, a live timer, an ``async`` call):
   the ``Queue``. ``PubSub`` publish (back pressure): the ``PubSub``; a take:
   the ``Subscription``. ``Latch.wait``: the ``Latch``. ``Semaphore``,
   ``PartitionedSemaphore``: the semaphore. ``Pool`` get: the ``Pool``.
-- ``Fiber.await_exit`` / ``join``: the fiber. ``Fiber.interrupt_all``: a
-  list of the fibers. (``await_all`` and ``join_all`` read their fibers lazily,
-  so they report ``None``.)
+- ``Fiber.await_exit`` / ``join``: the fiber. ``Fiber.await_all``,
+  ``join_all`` and ``interrupt_all``: a list of the fibers.
 - ``race`` and its variants, a concurrent ``for_each`` (and what is built on
   it), ``RequestResolver.from_effect``: a set (``collections.abc.Set``) of the
   fibers it forked.

@@ -24,7 +24,7 @@ Omitted, with the reason:
 
 import calendar
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -137,6 +137,28 @@ def test_add_clips_fractional_time_units_separately():
     start = datetime.fromtimestamp(1, UTC)
     assert date_time.add(start, microseconds=0.5, milliseconds=0.0005) == start
     assert date_time.add(start, seconds=1.001) == start + timedelta(milliseconds=1001)
+
+
+def test_add_applies_years_and_months_before_weeks_and_days():
+    """add / applies years and months before weeks and days"""
+    jan29 = datetime(2024, 1, 29, tzinfo=UTC)
+    assert date_time.add(jan29, months=1, days=1).date() == date(2024, 3, 1)
+    assert date_time.add(jan29, months=1, days=2).date() == date(2024, 3, 2)
+    assert date_time.add(jan29, months=1, days=3).date() == date(2024, 3, 3)
+    jan24 = datetime(2024, 1, 24, tzinfo=UTC)
+    assert date_time.add(jan24, months=1, weeks=1).date() == date(2024, 3, 2)
+    feb28 = datetime(2024, 2, 28, tzinfo=UTC)
+    assert date_time.add(feb28, years=1, days=1).date() == date(2025, 3, 1)
+    mar31 = datetime(2024, 3, 31, tzinfo=UTC)
+    assert date_time.subtract(mar31, months=1, days=1).date() == date(2024, 2, 28)
+
+
+def test_add_clamps_once_when_combining_years_and_months():
+    """add / clamps once when combining years and months"""
+    jan31 = datetime(2023, 1, 31, tzinfo=UTC)
+    assert date_time.add(jan31, years=1, months=1).date() == date(2024, 2, 29)
+    feb29 = datetime(2024, 2, 29, tzinfo=UTC)
+    assert date_time.add(feb29, years=1, months=1).date() == date(2025, 3, 29)
 
 
 def test_add_adds_and_subtracts_elapsed_time_in_the_repeated_dst_hour():

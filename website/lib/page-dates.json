@@ -80,12 +80,12 @@
     "sha256": "66402e50c11aff88640ca30b1877cc80661887dc4d2c7d8705c144650db4688e"
   },
   "concurrency": {
-    "date": "2026-12-08",
-    "sha256": "f7a8a15c3079d5b5e6d248a6c4311dbe058702132964282328457ee84c32cdf0"
+    "date": "2027-01-02",
+    "sha256": "f4fe5322276797f9c7a7caf7a7c5509bc405e3ca6c4d275985812df014f58cbc"
   },
   "config": {
-    "date": "2027-01-01",
-    "sha256": "f4268704b4a2e7f78e75be65087977325668ef3178f258014379e5471f4045ca"
+    "date": "2027-01-02",
+    "sha256": "37ec52f3570ea459bed9a620253a04d135069cf08aa51b17f0689079b1195e11"
   },
   "crypto": {
     "date": "2026-12-08",
@@ -188,8 +188,8 @@
     "sha256": "e3b28f620146b662fcd54f848fe7d1d032615a5db83df3a7ac04d89b46b2fcd3"
   },
   "resources": {
-    "date": "2027-01-01",
-    "sha256": "a3639590feed48ed7fe473b4fb03dfd10fba9c767017fd3e1290a0878723f5ac"
+    "date": "2027-01-02",
+    "sha256": "67d917fec3f13123c594232a4e534e14b694d3e7cafa51b6070e17d0b16b693a"
   },
   "rpc": {
     "date": "2027-01-01",
@@ -200,8 +200,8 @@
     "sha256": "c3e824a7dc1f2b815f738f06ab3bd1332cb166b0a68826602597119e601cf246"
   },
   "schema": {
-    "date": "2026-12-08",
-    "sha256": "376757c25ff32a81d67afe9a83c413e96850d78b8e450d7e9f5951035cd62267"
+    "date": "2027-01-02",
+    "sha256": "7201197d16bc6687d68af3b1fbec70604375992e1dd7bacb7befd2e40bfcf02b"
   },
   "services": {
     "date": "2026-11-26",
@@ -212,8 +212,8 @@
     "sha256": "b3fe43de8213258fdf62c4117ed42a5eec5ff7f87f3eeca1ff4d82ae70a83f5d"
   },
   "streams": {
-    "date": "2027-01-01",
-    "sha256": "a2a5e5405d19271ce3ed6459467a58266c82f02722f51b820fb25325a4f78614"
+    "date": "2027-01-02",
+    "sha256": "fc0f3588291d10c978d63172623069e1a2eea66215182e9d6b75a9f16ef0ef49"
   },
   "subinterpreters": {
     "date": "2026-11-20",

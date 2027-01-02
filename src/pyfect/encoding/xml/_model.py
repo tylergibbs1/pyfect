@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from itertools import zip_longest
 from typing import Literal
 
 from pyfect.errors import TaggedError
@@ -144,31 +145,47 @@ class QName:
     local_name: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class Element:
     """An element ``elements`` collected. Children are elements and strings of
     character data in document order: adjacent text is one string, and comments
     and processing instructions are dropped.
 
-    From events decoded with ``namespaces="strict"``, ``namespaces`` holds the
-    bindings in scope at the element, for ``attribute`` and ``resolve_qname``;
-    otherwise it is ``None``. It is left out of equality and ``repr``."""
+    From events decoded with ``namespaces="strict"``, ``namespace`` (``""`` for
+    none) and ``local_name`` are the resolved name, and ``namespaces`` holds the
+    bindings in scope at the element, for ``attribute`` and ``resolve_qname``.
+    Otherwise these fields are ``None``."""
 
     name: str
     attributes: Mapping[str, str] = field(default_factory=dict[str, str], hash=False)
     children: tuple[Element | str, ...] = ()
-    namespaces: Namespaces | None = field(default=None, compare=False, repr=False)
+    namespaces: Namespaces | None = field(default=None, hash=False)
+    namespace: str | None = None
+    local_name: str | None = None
+
+    def __repr__(self) -> str:
+        resolved = [
+            f", {name}={value!r}"
+            for name, value in (
+                ("namespaces", self.namespaces),
+                ("namespace", self.namespace),
+                ("local_name", self.local_name),
+            )
+            if value is not None
+        ]
+        return (
+            f"Element(name={self.name!r}, attributes={self.attributes!r}, "
+            f"children={self.children!r}{''.join(resolved)})"
+        )
 
     def __getstate__(self) -> tuple[object, ...]:
-        return (self.name, self.attributes, self.children, self.namespaces)
+        return tuple(getattr(self, f.name) for f in fields(self))
 
     def __setstate__(self, state: tuple[object, ...]) -> None:
-        # A pickle from before 0.7.9 has no ``namespaces``.
-        name, attributes, children, *rest = state
-        object.__setattr__(self, "name", name)
-        object.__setattr__(self, "attributes", attributes)
-        object.__setattr__(self, "children", children)
-        object.__setattr__(self, "namespaces", rest[0] if rest else None)
+        # A pickle from before 0.8.0 lacks the last two fields, one from before 0.7.9 the
+        # last three.
+        for f, value in zip_longest(fields(self), state):
+            object.__setattr__(self, f.name, value)
 
 
 def invalid_event(message: str) -> XmlError:

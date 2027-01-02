@@ -335,6 +335,9 @@ class Node[A]:
     def set_value(self, value: A) -> None:
         """A write from outside a build."""
         self.before_write()
+        if self.state == STALE and not self.building:
+            # It also replaces a build that a batch left for its end.
+            self.dispose_lifetime()
         self.commit_value(value)
 
     def commit_value(self, value: A) -> None:
@@ -397,7 +400,10 @@ class Node[A]:
         if self.state == VALID:
             self.state = STALE
             try:
-                self.dispose_lifetime()
+                # A batch rebuilds an observed node when it ends, and until then the
+                # atoms it mounted stay observed.
+                if not (_batch.state.collecting and self.is_observed):
+                    self.dispose_lifetime()
             finally:
                 self.propagate()
         elif self.building and not _batch.state.collecting:
@@ -408,7 +414,7 @@ class Node[A]:
 
     def propagate(self) -> None:
         state = _batch.state
-        collected = state.collecting and (self.building or self.is_observed or not state.lazy)
+        collected = state.collecting and (self.building or self.is_observed)
         self.untold = collected and not self.building
         if collected:
             if self.building:
@@ -423,11 +429,9 @@ class Node[A]:
         if len(self.children) > 1 and not _batch.state.collecting:
             _batch.fork(self.invalidate_children)
             return
-        # a snapshot: a rebuild adds and drops children
-        children = list(self.children)
-        if _batch.state.lazy:
-            children.reverse()  # the last one collected is rebuilt first
-        run_all(children, self.invalidate_child)
+        # A snapshot, as a rebuild adds and drops children, and in reverse: the last one
+        # collected is rebuilt first.
+        run_all(list(self.children)[::-1], self.invalidate_child)
 
     def invalidate_child(self, child: Node[Any]) -> None:
         if child.affected_by(self):
@@ -461,13 +465,16 @@ class Node[A]:
             if not self.invalidated_during_build:
                 return
             self.reopen()
-        if self.is_observed or not _batch.state.lazy:
+        if self.is_observed or self.refreshed:
             self.value()
         elif self.state != REMOVED:
             # Nobody observes it any more: its children hear of it, and its next read
             # rebuilds it.
             self.untold = False
-            self.invalidate_children()
+            try:
+                self.dispose_lifetime()
+            finally:
+                self.invalidate_children()
 
     def reopen(self) -> None:
         """A parent changed while this value was built."""
@@ -555,6 +562,8 @@ class WriteContextImpl[A]:
         self.node.set_value(value)
 
     def refresh_self(self) -> None:
+        # The call of a function atom runs when the batch ends, observed or not.
         if _batch.state.collecting:
             self.node.refreshed = True
+            _batch.state.stale.append(self.node)
         self.node.refresh()

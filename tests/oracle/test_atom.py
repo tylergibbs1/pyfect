@@ -19,6 +19,7 @@ Not ported:
 
 import gc
 import weakref
+from collections.abc import Callable
 from typing import Any, Never, cast
 
 import pytest
@@ -1230,10 +1231,13 @@ def _concat_states() -> tuple[
     return state, state2, count, atom.readable(read)
 
 
-def test_batching(timers: FakeTimers) -> None:
-    """batching"""
+def test_defers_recomputing_an_unobserved_lazy_atom_after_a_batch_until_the_next_read(
+    timers: FakeTimers,
+) -> None:
+    """batching / defers recomputing an unobserved lazy atom after a batch until the next read"""
     r = timers.registry()
-    state, state2, count, derived = _concat_states()
+    state, state2, count, concat = _concat_states()
+    derived = concat.keep_alive()
     assert r.get(derived) == "1a"
     assert count[0] == 1
 
@@ -1242,8 +1246,97 @@ def test_batching(timers: FakeTimers) -> None:
         r.set(state2, "b")
 
     atom.batch(body)
-    assert count[0] == 2
+    assert count[0] == 1
     assert r.get(derived) == "2b"
+    assert count[0] == 2
+
+
+@pytest.mark.parametrize("mount_first", [False, True])
+def test_does_not_rebuild_a_remounted_atom_in_a_batch_when_its_dependency_is_unchanged(
+    timers: FakeTimers, mount_first: bool
+) -> None:
+    """does not rebuild a remounted atom in a batch when its withEquality dependency is unchanged
+    (mountFirst: %s)"""
+    registry = timers.registry()
+    source = atom.make(["a"])
+    ids = atom.make(lambda get: {"ids": list(get(source))}).with_equality(
+        lambda a, b: a["ids"] == b["ids"]
+    )
+    rebuilds = [0]
+
+    def read_inner(get: atom.AtomContext) -> list[str]:
+        rebuilds[0] += 1
+        return get(ids)["ids"]
+
+    inner = atom.make(read_inner)
+
+    def read_outer(get: atom.AtomContext) -> object:
+        if mount_first:
+            get.mount(inner)
+            get(source)
+        else:
+            get(source)
+            get.mount(inner)
+        return object()
+
+    registry.mount(atom.make(read_outer))
+    assert rebuilds[0] == 1
+    atom.batch(lambda: registry.set(source, ["a"]))
+    assert rebuilds[0] == 1
+    atom.batch(lambda: registry.set(source, ["b"]))
+    assert rebuilds[0] == 2
+    assert registry.get(inner) == ["b"]
+
+
+def test_releases_an_atom_that_stops_being_observed_before_a_batch_commits(
+    timers: FakeTimers,
+) -> None:
+    """releases an atom that stops being observed before a batch commits"""
+    registry = timers.registry()
+    source = atom.make(1)
+    finalized: list[int] = []
+
+    def read(get: atom.AtomContext) -> int:
+        value = get(source)
+        get.add_finalizer(lambda: finalized.append(value))
+        return value
+
+    unmount = registry.mount(atom.make(read).keep_alive())
+
+    def body() -> None:
+        registry.set(source, 2)
+        unmount()
+
+    atom.batch(body)
+    assert finalized == [1]
+
+
+def test_does_not_let_a_stale_build_replace_a_value_written_in_the_same_batch(
+    timers: FakeTimers,
+) -> None:
+    """does not let a stale build replace a value written in the same batch"""
+    registry = timers.registry()
+    source = atom.make(1)
+    settle: list[Callable[[], None]] = []
+
+    def read(get: atom.AtomContext) -> int:
+        value = get(source)
+        settle.append(lambda: get.set_self(value))
+        return value
+
+    def write(ctx: atom.WriteContext[int], value: int) -> None:
+        ctx.set_self(value)
+
+    derived = atom.writable(read, write)
+    registry.mount(derived)
+
+    def body() -> None:
+        registry.set(source, 2)
+        registry.set(derived, 10)
+
+    atom.batch(body)
+    settle[-1]()
+    assert registry.get(derived) == 10
 
 
 @testing.effect
@@ -1304,6 +1397,7 @@ def test_nested_batch(timers: FakeTimers) -> None:
     """nested batch"""
     r = timers.registry()
     state, state2, count, derived = _concat_states()
+    r.mount(derived)
     assert r.get(derived) == "1a"
     assert count[0] == 1
 
@@ -1320,6 +1414,7 @@ def test_read_correct_updated_state_in_batch(timers: FakeTimers) -> None:
     """read correct updated state in batch"""
     r = timers.registry()
     state, state2, count, derived = _concat_states()
+    r.mount(derived)
     assert r.get(derived) == "1a"
     assert count[0] == 1
     seen: list[str] = []
@@ -1765,6 +1860,29 @@ def test_fn(timers: FakeTimers) -> None:
     assert r.get(count) == fx.Some(1)
 
 
+def test_fn_runs_a_write_without_subscribers_when_the_previous_runs_finalizer_throws(
+    timers: FakeTimers,
+) -> None:
+    """fn runs a write without subscribers when the previous run's finalizer throws"""
+    runs: list[int] = []
+
+    def fail() -> None:
+        raise RuntimeError("finalizer")
+
+    def run(n: int, get: atom.FnContext) -> int:
+        runs.append(n)
+        if n == 1:
+            get.add_finalizer(fail)
+        return n
+
+    fn = atom.fn_sync(run)
+    r = timers.registry()
+    r.set(fn, 1)
+    with pytest.raises(RuntimeError, match="finalizer"):
+        r.set(fn, 2)
+    assert runs == [1, 2]
+
+
 def test_fn_initial(timers: FakeTimers) -> None:
     """fn initial"""
     count = atom.fn_sync(_identity, initial_value=0)
@@ -1876,6 +1994,26 @@ def test_stream_empty_produces_no_such_element_error(timers: FakeTimers) -> None
     error = async_result.error(result)
     assert error is not None
     assert isinstance(error.value, NoSuchElementException)
+    cancel()
+
+
+def test_stream_rerun_without_items_produces_no_such_element_error(timers: FakeTimers) -> None:
+    """stream rerun without items produces NoSuchElementError"""
+    rows = atom.make[tuple[str, ...]](("Alice",))
+    names = atom.make(lambda get: stream.from_iterable(get(rows)))
+    r = timers.registry()
+    cancel = r.mount(names)
+    timers.advance(0)
+    initial = r.get(names)
+    assert isinstance(initial, Success)
+    assert (initial.value, initial.waiting) == ("Alice", False)
+
+    r.set(rows, ())
+    timers.advance(0)
+    result = r.get(names)
+    assert isinstance(result, Failure)
+    assert async_result.error(result) == fx.Some(NoSuchElementException())
+    assert async_result.value(result) == fx.Some("Alice")
     cancel()
 
 

@@ -1,11 +1,10 @@
 """What a provider finds at a path: the ``Node`` shapes, the path type and
 ``SourceError``."""
-# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Self
 
 from pyfect.errors import TaggedError
@@ -56,7 +55,6 @@ class Record:
 
     keys: frozenset[str]
     value: str | None = None
-    _inferred: bool = field(default=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.keys, Keys):
@@ -70,7 +68,6 @@ class Array:
 
     length: int
     value: str | None = None
-    _inferred: bool = field(default=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.length < 0:
@@ -78,14 +75,6 @@ class Array:
 
 
 type Node = Value | Record | Array
-
-
-def is_inferred(node: Node | None) -> bool:
-    """Whether only longer names say that ``node`` is there, as
-    ``MY_APP_HOST`` does for the one segment ``MY_APP``. ``or_else`` prefers
-    what the other provider holds, and a config takes the node only if it
-    reads something of it."""
-    return isinstance(node, (Record, Array)) and node._inferred
 
 
 @dataclass(eq=False)

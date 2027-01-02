@@ -83,6 +83,15 @@ def elements(document: str, path: list[str], **options: Any) -> fx.Effect[list[E
     )
 
 
+def _strict_elements(document: str, path: list[str]) -> fx.Effect[list[Element], XmlError]:
+    return (
+        stream.make(document)
+        .pipe_through_channel(xml.decode_string(namespaces="strict"))
+        .pipe_through_channel(xml.elements(path))
+        .run_collect()
+    )
+
+
 def failure(effect: fx.Effect[Any, XmlError]) -> Any:
     def position(error: XmlError) -> tuple[str, int | None, int | None]:
         return (error.kind, error.line, error.column)
@@ -652,6 +661,30 @@ def test_collects_the_elements_at_a_path() -> Any:
 
 
 @testing.effect
+def test_matches_namespaces_in_clark_notation() -> Any:
+    """matches namespaces in Clark notation"""
+    document = (
+        "<r xmlns:x='urn:a}b' xmlns:y='urn:a}b'>"
+        "<x:item><y:child/></x:item><y:item/><item/><other/></r>"
+    )
+    for segment, names in {
+        "{*}item": ["x:item", "y:item", "item"],
+        "{}item": ["item"],
+        "x:item": ["x:item"],
+    }.items():
+        found = yield from _strict_elements(document, ["r", segment])
+        assert [item.name for item in found] == names
+    scope = xml.Namespaces({"x": "urn:a}b", "y": "urn:a}b"})
+    child = Element("y:child", {}, (), scope, "urn:a}b", "child")
+    assert (yield from _strict_elements(document, ["r", "{urn:a}b}item"])) == [
+        Element("x:item", {}, (child,), scope, "urn:a}b", "item"),
+        Element("y:item", {}, (), scope, "urn:a}b", "item"),
+    ]
+    error = yield from elements("<r/>", ["other", "{}item"]).flip()
+    assert error.kind == "InvalidEvent"
+
+
+@testing.effect
 def test_resolves_names_against_the_namespaces_in_scope() -> Any:
     """resolves names against the namespaces in scope"""
     xsi = "http://www.w3.org/2001/XMLSchema-instance"
@@ -660,12 +693,7 @@ def test_resolves_names_against_the_namespaces_in_scope() -> Any:
         '<a xmlns="urn:d" i:type="t:Order" xml:lang="en" n="1">'
         '<c xmlns="" xmlns:t="urn:u"/><b/></a></r>'
     )
-    [a] = yield from (
-        stream.make(document)
-        .pipe_through_channel(xml.decode_string(namespaces="strict"))
-        .pipe_through_channel(xml.elements(["r", "a"]))
-        .run_collect()
-    )
+    [a] = yield from _strict_elements(document, ["r", "a"])
     c, b = cast("tuple[Element, Element]", a.children)
     # Inherit bindings from outside the collected tree
     assert xml.resolve_qname(b, " t:Item\n") == Some(xml.QName("urn:t", "Item"))
@@ -690,17 +718,20 @@ def test_resolves_names_against_the_namespaces_in_scope() -> Any:
         xml.resolve_qname(plain, "a")
 
 
-def test_namespaces_stay_out_of_equality_and_survive_pickling() -> None:
-    """(pyfect) ``namespaces`` is not compared, so 0.7.x equality holds, and an
-    ``Element`` pickled without it still loads."""
+def test_namespaces_count_in_equality_and_repr_and_survive_pickling() -> None:
+    """(pyfect) the fields of a strictly decoded ``Element`` are compared, shown and
+    pickled, and one that 0.7.x pickled without them still loads."""
     scope = xml.Namespaces({"t": "urn:t"})
-    element = Element("a", {}, (), scope)
-    assert element == Element("a", {}, ())
-    assert pickle.loads(pickle.dumps(element)).namespaces == scope
-    old = Element.__new__(Element)
-    old.__setstate__(("a", {}, ()))
-    assert old == element
-    assert old.namespaces is None
+    element = Element("t:a", {}, (), scope, "urn:t", "a")
+    assert element != Element("t:a", {}, ())
+    assert hash(element) == hash(Element("t:a", {}, (), scope, "urn:t", "a"))
+    assert repr(element).endswith("namespace='urn:t', local_name='a')")
+    assert repr(Element("a")) == "Element(name='a', attributes={}, children=())"
+    assert pickle.loads(pickle.dumps(element)) == element
+    for state in (("a", {}, ()), ("a", {}, (), None)):
+        old = Element.__new__(Element)
+        old.__setstate__(state)
+        assert old == Element("a", {}, ())
 
 
 @testing.effect
@@ -738,6 +769,25 @@ def test_preserves_child_order_attributes_and_empty_text_nodes() -> None:
         text("v"),
         end("a"),
     )
+
+
+@testing.effect
+def test_keeps_the_namespaces_of_strictly_decoded_trees() -> Any:
+    """keeps the namespaces of strictly decoded trees"""
+    [tree] = yield from _strict_elements("<p:r xmlns:p='urn:p'><c/></p:r>", ["{urn:p}r"])
+    events = xml.to_events(tree)
+    assert events == (
+        StartElement("p:r", {"xmlns:p": "urn:p"}, namespace="urn:p", local_name="r"),
+        StartElement("c", {}, namespace="", local_name="c"),
+        EndElement("c", "", "c"),
+        EndElement("p:r", "urn:p", "r"),
+    )
+    collected = yield from (
+        stream.from_iterable(events)
+        .pipe_through_channel(xml.elements(["{urn:p}r", "{}c"]))
+        .run_collect()
+    )
+    assert collected == [Element("c", {}, (), tree.namespaces, "", "c")]
 
 
 def test_converts_deep_trees_without_overflowing_the_stack() -> None:

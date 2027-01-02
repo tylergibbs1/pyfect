@@ -142,7 +142,8 @@ subscription.
 A supervisor observes fibers: `pyfect.supervisor` (Effect's `Supervisor`) calls an object's
 `on_start`, `on_end`, `on_block` and `on_unblock` for each fiber created where it is
 installed, and `on_block` gets what a parked fiber waits on (the `Deferred`, `Queue`,
-`Semaphore` or fiber; a set of fibers for a race; the `TxRef`s a retried transaction read;
+`Semaphore` or fiber; a list of fibers for `Fiber.await_all` or `join_all`, a set for a race; the
+`TxRef`s a retried transaction read;
 `None` for I/O or a live timer). `eff.with_supervisor(s)` runs `eff` in a child fiber that
 `s` sees, with everything it forks; `supervisor.layer(s)` installs one for a runtime, and
 `supervisor.combine` adds two together. A hook that raises goes to `sys.unraisablehook` and

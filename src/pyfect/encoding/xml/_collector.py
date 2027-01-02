@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
 from pyfect._js import js_length
 from pyfect.encoding.xml._model import (
@@ -20,13 +20,10 @@ from pyfect.encoding.xml._qnames import NO_NAMESPACES, declare
 
 
 class _Open:
-    __slots__ = ("_text", "attributes", "children", "name", "namespaces")
+    __slots__ = ("_text", "children", "namespaces", "start")
 
-    def __init__(
-        self, name: str, attributes: Mapping[str, str], namespaces: Namespaces | None
-    ) -> None:
-        self.name = name
-        self.attributes = attributes
+    def __init__(self, start: StartElement, namespaces: Namespaces | None) -> None:
+        self.start = start
         self.namespaces = namespaces
         self.children: list[Element | str] = []
         # The pieces of the text after the last child element, joined once: ``+=`` on a
@@ -42,7 +39,17 @@ class _Open:
 
     def element(self) -> Element:
         self._end_text()
-        return Element(self.name, self.attributes, tuple(self.children), self.namespaces)
+        start, children = self.start, tuple(self.children)
+        if start.local_name is None:
+            return Element(start.name, start.attributes, children)
+        return Element(
+            start.name,
+            start.attributes,
+            children,
+            self.namespaces,
+            start.namespace,
+            start.local_name,
+        )
 
     def _end_text(self) -> None:
         if self._text:
@@ -94,7 +101,7 @@ class Collector:
                 return
             self._size = 0
         namespaces = (scope or NO_NAMESPACES) if strict else None
-        self._stack.append(_Open(event.name, event.attributes, namespaces))
+        self._stack.append(_Open(event, namespaces))
         size = js_length(event.name)
         for key, value in event.attributes.items():
             size += js_length(key) + js_length(value)
@@ -128,7 +135,7 @@ class Collector:
         if self._size > self._max_element_size:
             raise XmlError(
                 "Limit",
-                f"element <{self._stack[0].name}> exceeds maxElementSize of "
+                f"element <{self._stack[0].start.name}> exceeds maxElementSize of "
                 f"{_limit(self._max_element_size)}",
             )
 
