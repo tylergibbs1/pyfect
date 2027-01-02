@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from pyfect.cause import Cause
     from pyfect.channel._channel import Channel
     from pyfect.logger import Severity
-    from pyfect.result import Result
+    from pyfect.result import Ok, Result
     from pyfect.schedule import Schedule
     from pyfect.schedule._model import SetInputType
 
@@ -152,7 +152,21 @@ class ErrorMethods(
         return _errors.catch_if(self, predicate, f, or_else)
 
     @overload
-    def catch_filter[EB, O2, X = Never, E2 = Never, D2 = None, R2 = Never](
+    def catch_filter[EB, O2, E2 = Never, D2 = None, R2 = Never](
+        self,
+        filter: Callable[[OutErr_co], Ok[EB]],
+        f: Callable[[EB], Channel[O2, E2, D2, InElem_contra, InErr_contra, InDone_contra, R2]],
+    ) -> Channel[
+        OutElem_co | O2,
+        E2,
+        OutDone_co | D2,
+        InElem_contra,
+        InErr_contra,
+        InDone_contra,
+        Env_co | R2,
+    ]: ...
+    @overload
+    def catch_filter[EB, X, O2, E2 = Never, D2 = None, R2 = Never](
         self,
         filter: Callable[[OutErr_co], Result[EB, X]],
         f: Callable[[EB], Channel[O2, E2, D2, InElem_contra, InErr_contra, InDone_contra, R2]],

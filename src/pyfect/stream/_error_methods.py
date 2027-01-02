@@ -86,7 +86,11 @@ class ErrorMethods(StreamBase[A_co, E_co, R_co]):
         return _catch.catch_if(self, predicate, f, or_else)
 
     @overload
-    def catch_filter[EB, B, X = Never, E2 = Never, R2 = Never](
+    def catch_filter[EB, B, E2 = Never, R2 = Never](
+        self, filter: Callable[[E_co], Ok[EB]], f: Callable[[EB], Stream[B, E2, R2]]
+    ) -> Stream[A_co | B, E2, R_co | R2]: ...
+    @overload
+    def catch_filter[EB, X, B, E2 = Never, R2 = Never](
         self, filter: Callable[[E_co], Result[EB, X]], f: Callable[[EB], Stream[B, E2, R2]]
     ) -> Stream[A_co | B, X | E2, R_co | R2]: ...
     @overload

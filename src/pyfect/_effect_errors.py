@@ -78,7 +78,11 @@ class ErrorMethods(EffectBase[A_co, E_co, R_co]):
         return _core._MatchCause(as_effect(self), _catching_if(predicate, f, or_else), None)
 
     @overload
-    def catch_filter[EB, B, X = Never, E2 = Never, R2 = Never](
+    def catch_filter[EB, B, E2 = Never, R2 = Never](
+        self, filter: Callable[[E_co], Ok[EB]], f: Callable[[EB], Effect[B, E2, R2]]
+    ) -> Effect[A_co | B, E2, R_co | R2]: ...
+    @overload
+    def catch_filter[EB, X, B, E2 = Never, R2 = Never](
         self, filter: Callable[[E_co], Result[EB, X]], f: Callable[[EB], Effect[B, E2, R2]]
     ) -> Effect[A_co | B, X | E2, R_co | R2]: ...
     @overload

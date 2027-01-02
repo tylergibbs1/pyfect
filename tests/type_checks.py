@@ -3346,6 +3346,10 @@ def check_channel_catch_filters(
         _Ch[int | str, Invalid, str | None, object, object, object, Replica],
     )
     assert_type(
+        source.catch_filter(lambda e: fx.Ok(str(e)), fx.channel.succeed),
+        _Ch[int | str, Never, str | None, object, object, object, Replica],
+    )
+    assert_type(
         source.catch_filter(
             not_found, lambda e: fx.channel.succeed(e.key), or_else=lambda _: fx.channel.empty
         ),
@@ -3745,6 +3749,10 @@ def check_stream_operators(
     assert_type(
         source.catch_filter(lambda e: fx.Ok(e) if e.args else fx.Err(e), lambda _: other),
         _St[int | str, ValueError | KeyError, Replica],
+    )
+    assert_type(
+        source.catch_filter(lambda e: fx.Ok(str(e)), fx.stream.succeed),
+        _St[int | str, Never, Replica],
     )
 
 

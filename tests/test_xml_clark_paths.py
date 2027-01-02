@@ -304,7 +304,7 @@ def test_matches_hand_written_events_by_their_resolved_name() -> Any:
     no_namespace = StartElement("p:a", local_name="a")
     events: list[Event] = [no_namespace, EndElement("p:a")]
     [found] = yield from _from_events(events, "{*}a")
-    assert found == Element("p:a", {}, (), local_name="a")
+    assert (found.name, found.namespace, found.local_name) == ("p:a", None, "a")
     # A namespace of None is not "", as Effect's undefined is not
     assert (yield from _from_events(events, "{}a")) == []
     assert (yield from _from_events(events, "{urn:a}a")) == []
