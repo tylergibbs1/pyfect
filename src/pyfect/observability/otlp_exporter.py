@@ -45,7 +45,7 @@ from pyfect.http.request import HttpClientRequest
 from pyfect.http.response import HttpClientResponse, with_body_limit
 from pyfect.latch import Latch
 from pyfect.layer import Layer
-from pyfect.observability._otlp_batches import Batches, Timer
+from pyfect.observability._otlp_batches import Batches, ExportTimer, flush_every
 from pyfect.observability._otlp_workers import Workers
 from pyfect.result import Ok
 from pyfect.schedule import Metadata, forever
@@ -268,7 +268,7 @@ def make(
             concurrency=_resolve_concurrency(concurrency),
             snapshots=snapshots,
         )
-        timer = Timer(batches, armed=Latch(snapshots), keep_armed=snapshots)
+        timer = ExportTimer(batches, armed=Latch(snapshots), keep_armed=snapshots)
         workers = Workers(batches, timer, send, label=label, runtime=runtime, clock=clock)
         flush: Effect[None] = _WithFiber(workers.drain)
 
@@ -284,7 +284,7 @@ def make(
             yield from inner.add_finalizer(lambda _exit: shut_down)
             # An infinite interval never fires: no loop waits for it (Effect #10556).
             if interval.is_finite():
-                yield from timer.loop(interval, flush).fork_in(inner)
+                yield from flush_every(interval, timer, flush).fork_in(inner)
             yield from flusher.register(flush).pipe(provide(inner))
 
         # An interrupted build leaves no part of it in the scope.

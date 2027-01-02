@@ -15,7 +15,7 @@ from pyfect.cause import Cause
 from pyfect.clock import ClockService, now_millis_unsafe
 from pyfect.effect import Effect, succeed, suspend, sync
 from pyfect.logger import log_warning
-from pyfect.observability._otlp_batches import Batches, Timer
+from pyfect.observability._otlp_batches import Batches, ExportTimer
 from pyfect.scheduler import Scheduler
 
 _COOLDOWN_MILLIS: Final = 60_000
@@ -68,7 +68,7 @@ class Workers:
     def __init__(
         self,
         batches: Batches,
-        timer: Timer,
+        timer: ExportTimer,
         send: Callable[[list[Any]], Effect[None, Any]],
         *,
         label: str,

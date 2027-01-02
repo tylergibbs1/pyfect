@@ -153,7 +153,7 @@ class Batches:
 
 
 @dataclass(frozen=True, slots=True)
-class Timer:
+class ExportTimer:
     """The export interval: ``armed`` is open while there is something to
     export. A push from any thread queues its item before opening it, and a
     disarm checks the queue again after closing it, so no push is stranded.
@@ -175,15 +175,18 @@ class Timer:
         else:
             self.armed.open_unsafe()
 
-    def loop(self, interval: Duration, flush: Effect[None]) -> Effect[Never]:
-        @gen
-        def run():
-            while True:
-                self.wake.close_unsafe()
-                yield from self.armed.wait()
-                expired = yield from sleep(interval).as_(True).race(self.wake.wait().as_(False))
-                if expired:
-                    yield from flush
-                    self.disarm_if_idle()
 
-        return run
+def flush_every(interval: Duration, timer: ExportTimer, flush: Effect[None]) -> Effect[Never]:
+    """Flush once ``interval`` has passed since ``timer`` was armed, over and over."""
+
+    @gen
+    def run():
+        while True:
+            timer.wake.close_unsafe()
+            yield from timer.armed.wait()
+            expired = yield from sleep(interval).as_(True).race(timer.wake.wait().as_(False))
+            if expired:
+                yield from flush
+                timer.disarm_if_idle()
+
+    return run
