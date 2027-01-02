@@ -1247,6 +1247,14 @@ _amplified(
     "a" * _BIG,
     guards=Guard("ef8f293a", "big-decimal-exponent-converted"),
 )
+_amplified(yaml.parse, "yaml.parse: a deep indentation", yaml.parse, " " * _BIG + "a", "a" * _BIG)
+_amplified(
+    yaml.parse,
+    "yaml.parse: a run of blanks before a value",
+    yaml.parse,
+    "a: " + " " * _BIG + "b",
+    "a: " + "b" * _BIG,
+)
 
 
 # ------------------------------------------------------------------------- not measured

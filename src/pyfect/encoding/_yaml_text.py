@@ -16,6 +16,7 @@ _BLANK_RUN = re.compile("[ \t]*")
 _BLANK_OR_INDICATOR = re.compile(r"[ \t,\[\]{}]")
 _ESCAPE_OR_QUOTE = re.compile(r'["\\]')
 _TOKEN_BREAK = re.compile(r"[:#,\]}]")
+_TOKEN_START = re.compile("[^ \t]")
 _INVALID_PLAIN_START = re.compile(r"[,\]}#|>%@`]")
 
 
@@ -93,15 +94,13 @@ def find_indicators(  # noqa: PLR0912 - one branch per indicator
     separator = -1
     index = 0
     while index < len(text):
-        if not token_start:
-            found = _TOKEN_BREAK.search(text, index)
-            if found is None:
-                break
-            after_json_node = after_json_node and is_blank(text[index : found.start()])
-            index = found.start()
+        found = (_TOKEN_START if token_start else _TOKEN_BREAK).search(text, index)
+        if found is None:
+            break
+        after_json_node = after_json_node and is_blank(text[index : found.start()])
+        index = found.start()
         character = text[index]
-        ends_json_key = after_json_node
-        after_json_node = after_json_node and character in BLANKS
+        ends_json_key, after_json_node = after_json_node, False
         if token_start and character in "'\"":
             index = closing_quote(text, character, index + 1)
             if index == -1:
@@ -126,7 +125,7 @@ def find_indicators(  # noqa: PLR0912 - one branch per indicator
             token_start = depth == 0 or ends_json_key or ends_token(text, index + 1)
         elif token_start and text.startswith(("- ", "-\t"), index):
             pass
-        elif character not in BLANKS:
+        else:
             token_start = False
         index += 1
     return Indicators(-1, separator)

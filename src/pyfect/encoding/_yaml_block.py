@@ -78,15 +78,16 @@ class _Line:
 
 def _make_line(raw: str, number: int) -> _Line:
     indent = len(raw) - len(raw.lstrip(" "))
-    comment, separator = find_indicators(raw)
+    text = raw[indent:]
+    comment, separator = find_indicators(text)
     return _Line(
         raw=raw,
-        text=raw[indent:] if comment == -1 else raw[indent:comment].rstrip(BLANKS),
+        text=text if comment == -1 else text[:comment].rstrip(BLANKS),
         indent=indent,
         number=number,
         tab_indent=raw.startswith("\t", indent),
         commented=comment != -1,
-        separator=separator if separator == -1 else separator - indent,
+        separator=separator,
     )
 
 
