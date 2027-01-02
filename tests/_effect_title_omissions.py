@@ -16,7 +16,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
-import _effect_titles_080
 import _effect_titles_m20_ai
 import _effect_titles_m20_core
 import _effect_titles_m20_http
@@ -108,11 +107,6 @@ OMISSIONS: tuple[Omission, ...] = (
     *_listed(M19_REASON, M19_TITLES),
     *(omission for area in M20_AREAS for omission in _listed(M20_REASON, area.TITLES)),
     *(omission for area in M21_AREAS for omission in _listed(M21_REASON, area.TITLES)),
-    *(
-        omission
-        for change, titles in _effect_titles_080.TITLES.items()
-        for omission in _listed(f"NOT_PORTED waits for 0.8.0 (Effect #{change})", titles)
-    ),
     *_whole(
         _TS_TOOLING,
         "tools/*/test/**",

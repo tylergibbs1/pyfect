@@ -35,6 +35,10 @@ class ShardingConfigService:
     runner_listen_address: RunnerAddress | None
     runner_shard_weight: int
     available_shard_groups: tuple[str, ...]
+    """Every shard group of the cluster. Give all runners the same list: on
+    PostgreSQL a shard's advisory lock is numbered by its group's place in it,
+    so runners with different lists can own one shard at the same time. Stop
+    every runner before you add or remove a group."""
     assigned_shard_groups: tuple[str, ...]
     shards_per_group: int
     shard_lock_refresh_interval: Duration

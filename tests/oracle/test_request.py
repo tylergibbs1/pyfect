@@ -24,8 +24,8 @@ Adapted, with the reason:
 - "compares StructuralProto values when hashes collide": ``hash(-1) ==
   hash(-2)`` in CPython gives two requests with equal hashes.
 - "persisted logs ${operation} failures and delivers resolver results": only
-  the ``setMany`` case; a failed read still fails the requests (PARITY.md, until
-  0.8.0).
+  the ``setMany`` case; a failed read still fails the requests (PARITY.md: Effect
+  moved that change to its next minor release).
 - "persisted stores synchronous resolver failures": the resolver raises
   ``RuntimeError("backend defect")`` (a defect must be an exception), and
   the stored defect comes back as the same

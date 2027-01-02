@@ -76,8 +76,8 @@
     "sha256": "feca842cec5ad6063ad0134a43d9b97919541ceb0ca95ddee97365f978e20ecd"
   },
   "cluster": {
-    "date": "2026-12-08",
-    "sha256": "66402e50c11aff88640ca30b1877cc80661887dc4d2c7d8705c144650db4688e"
+    "date": "2027-01-02",
+    "sha256": "4a21f551967c5f2e5ccf433009a4a7fe22cb3aa32e2587875c4349b99c26ee66"
   },
   "concurrency": {
     "date": "2027-01-02",
@@ -176,8 +176,8 @@
     "sha256": "06044a1f06d652ea50f8feb20e7fef67df525fceda8ad1d7901c7ecb10080ae4"
   },
   "postgres": {
-    "date": "2027-01-01",
-    "sha256": "240d75201334188fde97d293d2d7be008190d2f58af1a9666a8afd0bfb534b1a"
+    "date": "2027-01-02",
+    "sha256": "31c2cb8ad2cb9a69100d78a94d1cabbac9138615b9100dd07fd1de7f41508f54"
   },
   "pydantic-msgspec": {
     "date": "2026-11-25",
@@ -240,7 +240,7 @@
     "sha256": "d48e44bf7d1e021e8b9abcb175bb4b5cf34ad1fcc0b611601874c9e594bb6c6c"
   },
   "workflows": {
-    "date": "2026-12-08",
-    "sha256": "9bbea7d62c75c217b05636d9681244fc765511e9e11199d00dafafd9c82854d3"
+    "date": "2027-01-02",
+    "sha256": "f77458e1b563a8386082a8f293c839b3594bfd258a73071fe0c6141008020f4e"
   }
 }

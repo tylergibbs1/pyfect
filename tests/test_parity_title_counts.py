@@ -8,7 +8,6 @@ import functools
 import re
 from pathlib import Path
 
-import _effect_titles_080
 import _effect_titles_m19
 import _effect_titles_m20_ai
 import _effect_titles_m21_ai
@@ -30,20 +29,12 @@ PLACES = {
         "titles that were then missing, ",
         " are open, listed by area in `tests/_effect_titles_m20_{",
     ),
-    "0.8.0 titles, in M20's paragraph": (
-        "core}.py`; ",
-        " are open until 0.8.0, listed by Effect change in `tests/_effect_titles_080.py`",
-    ),
     "M20 titles, in the open titles": (
         "_m21_*.py`), ",
         " new in Effect 4.1.7 (M20, listed by area in `tests/_effect_titles_m20_*.py`)",
     ),
-    "0.8.0 titles, in the open titles": (
-        "_m20_*.py`), ",
-        " that wait for 0.8.0 (`tests/_effect_titles_080.py`)",
-    ),
     "M19 titles, in the open titles": (
-        "_080.py`), ",
+        "_m20_*.py`), ",
         " new in Effect 4.1.5 (M19, listed by file in `tests/_effect_titles_m19.py`",
     ),
     "M19's Codegen titles, in the open titles": (
@@ -108,12 +99,6 @@ def test_a_count_that_is_not_in_its_one_place_fails(name: str, change: str) -> N
             ("a.test.ts", ("one", "two")),
             ["M20 titles, in M20's paragraph", "M20 titles, in the open titles"],
             id="m20",
-        ),
-        pytest.param(
-            _effect_titles_080.TITLES,
-            (1, {"a.test.ts": ("one",), "b.test.ts": ("two",)}),
-            ["0.8.0 titles, in M20's paragraph", "0.8.0 titles, in the open titles"],
-            id="080",
         ),
         pytest.param(
             _effect_titles_m19.TITLES,
