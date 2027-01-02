@@ -16,11 +16,19 @@ from pyfect._js import text_encode
 from pyfect._json_text import PARSE_ERRORS, STRINGIFY_ERRORS, Json, parse, stringify
 from pyfect._json_value import JsonValue
 from pyfect.crypto.crypto_error import CryptoError
+from pyfect.crypto.crypto_error import InvalidKey as CryptoInvalidKey
 from pyfect.duration import Duration, DurationObject, from_input, to_millis
 from pyfect.duration import Input as DurationInput
 from pyfect.effect import fail as fail_effect
 from pyfect.effect import succeed
-from pyfect.jose.jose_error import AnyReason, InvalidArgument, InvalidKey, InvalidToken, JoseError
+from pyfect.jose.jose_error import (
+    AnyReason,
+    CryptoFailed,
+    InvalidArgument,
+    InvalidKey,
+    InvalidToken,
+    JoseError,
+)
 from pyfect.redacted import Redacted
 from pyfect.redacted import value as redacted_value
 from pyfect.result import Ok
@@ -51,8 +59,15 @@ def invalid_argument(description: str, cause: object = None) -> Effect[Never, Jo
 
 
 def crypto_failure(description: str) -> Callable[[CryptoError], JoseError]:
-    """A ``CryptoError`` as an ``InvalidKey`` that keeps none of its detail."""
-    return lambda _error: JoseError(InvalidKey(description))
+    """A ``CryptoError`` without its description or cause, which may describe the secret: a
+    rejected key as an ``InvalidKey``, anything else as a ``CryptoFailed``."""
+
+    def failure(error: CryptoError) -> JoseError:
+        if isinstance(error.reason, CryptoInvalidKey):
+            return JoseError(InvalidKey(description))
+        return JoseError(CryptoFailed(description, error.module, error.method, error.reason.tag))
+
+    return failure
 
 
 def public_key_failure(error: CryptoError) -> JoseError:

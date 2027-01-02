@@ -14,11 +14,17 @@ import pytest
 import pyfect as fx
 from pyfect import schema as S
 from pyfect import testing
-from pyfect.crypto.crypto_error import CryptoError, InvalidArgument
+from pyfect.crypto.crypto_error import (
+    CryptoError,
+    CryptoErrorReason,
+    InvalidKey,
+    Unsupported,
+)
 from pyfect.crypto.mac import Mac, MacService
 from pyfect.crypto.signature import Signature
 from pyfect.jose import jwk, jws
-from pyfect.jose.jose_error import JoseError
+from pyfect.jose.jose_error import CryptoFailed, JoseError, is_jose_error_reason
+from pyfect.jose.jose_error import InvalidKey as JoseInvalidKey
 from pyfect.jose.jwk import PrivateJwk, PublicJwk, SecretJwk
 from pyfect.jose.jwks import Jwks, JwksService, Selection
 from pyfect.layer import succeed as layer_succeed
@@ -371,40 +377,55 @@ def _chain(error: BaseException) -> str:
     return "\n".join(parts)
 
 
-@testing.effect
-def test_never_exposes_crypto_backend_diagnostics():
-    """never exposes crypto backend diagnostics
+def _mac_failing_with(reason: CryptoErrorReason) -> fx.Layer[Mac]:
+    def failure(method: str) -> fx.Effect[Any, CryptoError]:
+        return fx.fail(CryptoError(module="Mac", method=method, reason=reason))
 
-    Effect #10922 (4.1.7) replaced this title: some failures get a ``CryptoFailed`` reason.
-    That waits for 0.8.0, so this pins what 0.7.x does."""
-    marker = "backend-secret-marker"
-    failure = fx.fail(
-        CryptoError(
-            module="Mac",
-            method="verify",
-            reason=InvalidArgument(description=marker, cause=Exception(marker)),
-        )
-    )
-    failing = layer_succeed(
+    return layer_succeed(
         Mac,
         MacService(
-            generate_key=lambda _algorithm: failure,
-            sign=lambda _key, _data: failure,
-            verify=lambda _key, _signature, _data: failure,
+            generate_key=lambda _algorithm: failure("generateKey"),
+            sign=lambda _key, _data: failure("sign"),
+            verify=lambda _key, _signature, _data: failure("verify"),
         ),
     )
+
+
+@testing.effect
+def test_maps_crypto_backend_failures_without_exposing_diagnostics():
+    """maps crypto backend failures without exposing diagnostics"""
+    marker = "backend-secret-marker"
+    unsupported = _mac_failing_with(Unsupported(description=marker, cause=Exception(marker)))
+    invalid_key = _mac_failing_with(InvalidKey(description=marker, cause=Exception(marker)))
 
     @fx.gen
     def program():
         key = yield from jwk.import_hmac(redacted(HS256_JWK), "HS256")
-        operations: list[fx.Effect[object, JoseError, Mac]] = [
-            jws.verify(HS256_TOKEN, key),
-            jws.sign(utf8("payload"), key),
+        sign, verify = jws.sign(utf8("payload"), key), jws.verify(HS256_TOKEN, key)
+        operations: list[tuple[fx.Effect[object, JoseError, Mac], str, str]] = [
+            (sign, "sign", "Could not sign with the key"),
+            (verify, "verify", "Could not verify with the key"),
         ]
-        for operation in operations:
-            error = yield from operation.pipe(fx.provide(failing)).flip()
-            assert isinstance(error, JoseError)
+        for operation, method, description in operations:
+            error = yield from operation.pipe(fx.provide(unsupported)).flip()
+            reason = assert_reason(error, "CryptoFailed").reason
+            assert is_jose_error_reason(reason)
+            assert isinstance(reason, CryptoFailed)
+            assert (reason.description, reason.module, reason.method, reason.reason) == (
+                description,
+                "Mac",
+                method,
+                "Unsupported",
+            )
+            assert error.message == f"{description} (Mac.{method}: Unsupported)"
             assert error.cause is None
             assert marker not in _chain(error)
+
+        error = yield from sign.pipe(fx.provide(invalid_key)).flip()
+        reason = assert_reason(error, "InvalidKey").reason
+        assert isinstance(reason, JoseInvalidKey)
+        assert reason.description == error.message == "Could not sign with the key"
+        assert error.cause is None
+        assert marker not in _chain(error)
 
     return program.pipe(fx.provide(layer))

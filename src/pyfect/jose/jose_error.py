@@ -1,9 +1,9 @@
 """The ``JoseError`` every ``pyfect.jose`` module fails with (Effect's
 ``effect/jose/JoseError``).
 
-``reason`` says what went wrong. Crypto failures become ``InvalidKey``
-without the crypto error's detail, so a token's verifier never learns why
-a backend rejected a key. Match a reason with ``catch_reason``::
+``reason`` says what went wrong. A crypto backend's failure becomes
+``InvalidKey`` or ``CryptoFailed`` without the backend's own message, so a
+token's verifier never learns why it rejected a key. Match a reason with ``catch_reason``::
 
     jws.verify(token, key).pipe(
         fx.catch_reason(JoseError, SignatureVerificationFailed, lambda _r, _e: fx.succeed(None))
@@ -15,11 +15,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
+from pyfect.crypto.crypto_error import ReasonTag as CryptoReasonTag
 from pyfect.errors import TaggedError
 
 type ReasonTag = Literal[
     "InvalidToken",
     "InvalidKey",
+    "CryptoFailed",
     "InvalidArgument",
     "AlgorithmNotAllowed",
     "SignatureVerificationFailed",
@@ -61,8 +63,7 @@ class InvalidToken(JoseErrorReason):
 
 @dataclass(eq=False)
 class InvalidKey(JoseErrorReason):
-    """Key material or metadata rejected, or a crypto operation on the key
-    that failed."""
+    """Key material or metadata rejected."""
 
     description: str
     cause: object = None
@@ -72,6 +73,25 @@ class InvalidKey(JoseErrorReason):
     @property
     def message(self) -> str:
         return self.description
+
+
+@dataclass(eq=False)
+class CryptoFailed(JoseErrorReason):
+    """A crypto backend's failure other than a rejected key, such as an
+    algorithm it does not support. ``module``, ``method`` and ``reason`` name
+    the operation and the ``CryptoError``'s reason; its message and cause are
+    left out, as they may describe the secret."""
+
+    description: str
+    module: str
+    method: str
+    reason: CryptoReasonTag
+
+    tag: ClassVar[ReasonTag] = "CryptoFailed"
+
+    @property
+    def message(self) -> str:
+        return f"{self.description} ({self.module}.{self.method}: {self.reason})"
 
 
 @dataclass(eq=False)
@@ -174,6 +194,7 @@ class ClaimValidationFailed(JoseErrorReason):
 type AnyReason = (
     InvalidToken
     | InvalidKey
+    | CryptoFailed
     | InvalidArgument
     | AlgorithmNotAllowed
     | SignatureVerificationFailed
@@ -224,6 +245,7 @@ __all__ = [
     "Claim",
     "ClaimFailure",
     "ClaimValidationFailed",
+    "CryptoFailed",
     "DecryptionFailed",
     "InvalidArgument",
     "InvalidKey",
