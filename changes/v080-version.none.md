@@ -1,1 +1,0 @@
-- The development version is 0.8.0, so Changed and Removed fragments are accepted on this branch.
